@@ -1,0 +1,16 @@
+# OPPO USB Music
+
+A music server and a USB player that turn the OPPO UDP-205 into the DAC of a Roon-like system: the library (FLAC,
+DSF, SACD disc images played natively, multichannel), Tidal, internet radio, a signal path view, parametric EQ and
+upsampling, volume, power and Pure Audio control, from a web page and an Android app.
+
+- `server/`: the web app (one Python file, no dependencies to install by hand) in a Docker container, next to the
+  music (NAS, Unraid…).
+- `player/`: the USB player, a small Linux computer (Raspberry Pi 4 or 5, mini PC…) plugged into the OPPO's USB DAC
+  input: MPD with native SACD disc images and our channel-layout patches, an agent, CamillaDSP, and optional AirPlay,
+  UPnP and Spotify Connect renderers.
+- `android/`: the Android app (lock-screen controls, the phone's volume keys).
+
+The OPPO runs the multichannel USB firmware [OPPO UDP-205 USB DAC 7.1](https://github.com/run51/oppo-udp205-usb-dac-7.1).
+
+Work in progress: installation guide and screenshots to come.

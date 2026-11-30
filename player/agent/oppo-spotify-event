@@ -1,0 +1,23 @@
+#!/usr/bin/env python3
+"""librespot's onevent hook (raspotify): PLAYER_EVENT and the track in the environment -> oppo-pi-agent."""
+import json, os, urllib.request
+ev = os.environ.get("PLAYER_EVENT", "")
+kind = {"session_connected": "start", "playing": "start", "started": "start", "loading": "start",
+        "session_disconnected": "stop", "stopped": "stop", "paused": "pause"}.get(ev, "meta")
+meta = {}
+if os.environ.get("NAME"):
+    covers = (os.environ.get("COVERS") or "").split("\n")
+    meta = {"title": os.environ.get("NAME"), "artist": (os.environ.get("ARTISTS") or "").replace("\n", ", "),
+            "album": os.environ.get("ALBUM"), "coverUrl": covers[0] if covers and covers[0] else None,
+            "duration": int(os.environ.get("DURATION_MS") or 0) // 1000 or None}
+if kind == "pause":
+    meta["paused"], kind = True, "meta"
+elif kind == "start":
+    meta["paused"] = False
+if ev == "session_connected" and os.environ.get("USER_NAME"):
+    meta["device"] = os.environ.get("USER_NAME")
+body = json.dumps({"source": "spotify", "event": kind, "meta": meta or None}).encode()
+try:
+    urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:8095/event", data=body, headers={"Content-Type": "application/json"}), timeout=8).read()
+except Exception:
+    pass

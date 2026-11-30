@@ -1,0 +1,17 @@
+[Unit]
+Description=MPD (SACD build) for the OPPO UDP-205 USB DAC 7.1
+After=network-online.target sound.target remote-fs.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+User=oppo
+Group=audio
+ExecStart=/usr/local/bin/mpd --systemd /usr/local/etc/mpd.conf
+Restart=on-failure
+LimitRTPRIO=40
+LimitRTTIME=infinity
+LimitMEMLOCK=64M
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,168 @@
+diff --git a/src/decoder/plugins/SacdIsoDecoderPlugin.cxx b/src/decoder/plugins/SacdIsoDecoderPlugin.cxx
+index f150b25..2cf1503 100644
+--- a/src/decoder/plugins/SacdIsoDecoderPlugin.cxx
++++ b/src/decoder/plugins/SacdIsoDecoderPlugin.cxx
+@@ -301,7 +301,19 @@ file_decode(DecoderClient &client, Path path_fs) {
+ 	std::vector<uint8_t> dsx_buf;
+ 
+ 	// initialize decoder
+-	AudioFormat audio_format = CheckAudioFormat(dsd_samplerate / 8, SampleFormat::DSD, dsd_channels);
++	/* areas of 3, 4 or 5 channels go out as 5.1, each channel in its
++	   own position (L R C / L R LS RS / L R C LS RS) and DSD silence
++	   elsewhere: multichannel DACs offer 6 channels, not 3 to 5 */
++	static constexpr uint8_t upmix3[] = {0, 1, 2};
++	static constexpr uint8_t upmix4[] = {0, 1, 4, 5};
++	static constexpr uint8_t upmix5[] = {0, 1, 2, 4, 5};
++	const uint8_t *upmix = dsd_channels == 3 ? upmix3
++		: dsd_channels == 4 ? upmix4
++		: dsd_channels == 5 ? upmix5
++		: nullptr;
++	const unsigned out_channels = upmix != nullptr ? 6 : dsd_channels;
++	std::vector<uint8_t> upmix_buf;
++	AudioFormat audio_format = CheckAudioFormat(dsd_samplerate / 8, SampleFormat::DSD, out_channels);
+ 	SongTime songtime = SongTime::FromS(sacd_reader->get_duration(track));
+ 	client.Ready(audio_format, true, songtime);
+ 
+@@ -350,7 +362,18 @@ file_decode(DecoderClient &client, Path path_fs) {
+ 				bit_reverse_buffer(dsx_buf.data(), dsx_buf.data() + dsx_buf.size());
+ 			}
+ 			auto kbit_rate = dsd_channels * dsd_samplerate / 1000;
+-			auto cmd = client.SubmitAudio(nullptr, std::span{ dsx_buf.data(), dsx_buf.size() }, kbit_rate);
++			std::span<const uint8_t> out{ dsx_buf.data(), dsx_buf.size() };
++			if (upmix != nullptr) {
++				const size_t frames = dsx_buf.size() / dsd_channels;
++				upmix_buf.assign(frames * out_channels, param_lsbitfirst ? 0x96 : 0x69);
++				const uint8_t *src = dsx_buf.data();
++				uint8_t *dest = upmix_buf.data();
++				for (size_t f = 0; f < frames; ++f, src += dsd_channels, dest += out_channels)
++					for (unsigned c = 0; c < dsd_channels; ++c)
++						dest[upmix[c]] = src[c];
++				out = std::span<const uint8_t>{ upmix_buf.data(), upmix_buf.size() };
++			}
++			auto cmd = client.SubmitAudio(nullptr, out, kbit_rate);
+ 			if (cmd == DecoderCommand::SEEK) {
+ 				auto seconds = client.GetSeekTime().ToDoubleS();
+ 				if (sacd_reader->seek(seconds)) {
+diff --git a/src/lib/alsa/HwSetup.cxx b/src/lib/alsa/HwSetup.cxx
+index ab3482c..40ba645 100644
+--- a/src/lib/alsa/HwSetup.cxx
++++ b/src/lib/alsa/HwSetup.cxx
+@@ -179,14 +179,22 @@ SetupHw(snd_pcm_t *pcm,
+ 	if (err < 0)
+ 		throw Alsa::MakeError(err, "snd_pcm_hw_params_set_access() failed");
+ 
+-	err = SetupSampleFormat(pcm, hwparams,
+-				audio_format.format, params);
+-	if (err < 0)
+-		throw Alsa::MakeError(err,
+-				      FmtBuffer<256>("Failed to configure format {}",
+-						     audio_format.format));
+-
++	/* channels first, so the sample format is chosen among those
++	   the device offers with this channel count (a multichannel
++	   USB DAC can offer different formats per channel count); if
++	   the exact count is not offered, take the smallest larger one
++	   (filled by position by the channel converter) instead of the
++	   nearest one, which may be stereo */
+ 	unsigned int channels = audio_format.channels;
++	if (snd_pcm_hw_params_test_channels(pcm, hwparams, channels) != 0) {
++		for (unsigned c = channels + 1; c <= 8; ++c) {
++			if (snd_pcm_hw_params_test_channels(pcm, hwparams, c) == 0) {
++				channels = c;
++				break;
++			}
++		}
++	}
++
+ 	err = snd_pcm_hw_params_set_channels_near(pcm, hwparams,
+ 						  &channels);
+ 	if (err < 0)
+@@ -196,6 +204,14 @@ SetupHw(snd_pcm_t *pcm,
+ 
+ 	audio_format.channels = (int8_t)channels;
+ 
++	err = SetupSampleFormat(pcm, hwparams,
++				audio_format.format, params);
++	if (err < 0)
++		throw Alsa::MakeError(err,
++				      FmtBuffer<256>("Failed to configure format {}",
++						     audio_format.format));
++
++
+ 	const unsigned requested_sample_rate =
+ 		params.CalcOutputSampleRate(audio_format.sample_rate);
+ 	unsigned output_sample_rate = requested_sample_rate;
+diff --git a/src/pcm/PcmChannels.cxx b/src/pcm/PcmChannels.cxx
+index 4d96c3d..005fa05 100644
+--- a/src/pcm/PcmChannels.cxx
++++ b/src/pcm/PcmChannels.cxx
+@@ -11,6 +11,7 @@
+ #include <array>
+ #include <algorithm>
+ #include <cassert>
++#include <cstdint>
+ 
+ template<typename D, typename S>
+ static void
+@@ -196,6 +197,52 @@ NToM(typename Traits::pointer dest,
+ 	return dest;
+ }
+ 
++/*
++ * Layout-aware upmix: each channel of a smaller standard layout goes
++ * to its own position in a larger one, silence elsewhere (plain MPD
++ * copies the channels to the first positions, or mixes them to mono).
++ * Channel orders of FLAC, WAVE, DSF and SACD (the order MPD uses):
++ *   3: FL FR FC            4: FL FR RL RR        5: FL FR FC RL RR
++ *   6: FL FR FC LFE RL RR  8: FL FR FC LFE RL RR SL SR
++ */
++static constexpr const uint8_t *
++UpmixPositions(unsigned src_channels, unsigned dest_channels) noexcept
++{
++	static constexpr uint8_t from3[] = {0, 1, 2};
++	static constexpr uint8_t from4[] = {0, 1, 4, 5};
++	static constexpr uint8_t from5[] = {0, 1, 2, 4, 5};
++	static constexpr uint8_t from6[] = {0, 1, 2, 3, 4, 5};
++
++	if (dest_channels != 6 && dest_channels != 8)
++		return nullptr;
++
++	switch (src_channels) {
++	case 3: return from3;
++	case 4: return from4;
++	case 5: return from5;
++	case 6: return dest_channels == 8 ? from6 : nullptr;
++	default: return nullptr;
++	}
++}
++
++template<SampleFormat F, AnySampleTraits Traits=SampleTraits<F>>
++static typename Traits::pointer
++UpmixLayout(typename Traits::pointer dest, unsigned dest_channels,
++	    unsigned src_channels, const uint8_t *positions,
++	    std::span<const typename Traits::value_type> _src) noexcept
++{
++	assert(_src.size() % src_channels == 0);
++
++	for (auto src = _src.begin(), end = _src.end(); src != end;) {
++		std::fill_n(dest, dest_channels, Traits::SILENCE);
++		for (unsigned c = 0; c < src_channels; ++c)
++			dest[positions[c]] = *src++;
++		dest += dest_channels;
++	}
++
++	return dest;
++}
++
+ template<SampleFormat F, AnySampleTraits Traits=SampleTraits<F>>
+ static std::span<const typename Traits::value_type>
+ ConvertChannels(PcmBuffer &buffer,
+@@ -216,6 +263,8 @@ ConvertChannels(PcmBuffer &buffer,
+ 		NToStereo<F, Traits>(dest, src_channels, src);
+ 	else if (src_channels == 2 && dest_channels > 2)
+ 		StereoToN<F, Traits>(dest, dest_channels, src);
++	else if (const auto *positions = UpmixPositions(src_channels, dest_channels))
++		UpmixLayout<F, Traits>(dest, dest_channels, src_channels, positions, src);
+ 	else
+ 		NToM<F, Traits>(dest, dest_channels, src_channels, src);
+ 

@@ -1,0 +1,505 @@
+#!/usr/bin/env python3
+"""oppo-pi-agent: who plays on the OPPO's USB DAC input from the Pi, and handing it over.
+
+The USB link to the OPPO takes one player at a time (bit-perfect: nothing is mixed): MPD (OPPO Music), AirPlay
+(shairport-sync), Spotify Connect (librespot / raspotify) and Tidal Connect. The last one started takes the DAC:
+  - a renderer about to play (its hook calls POST /event {source, event: "start"}): MPD is stopped, or the renderer
+    holding the DAC is restarted (its session drops), then the hook returns and the renderer opens the DAC;
+  - OPPO Music about to play with MPD: POST /release {for: "mpd"} frees the DAC the same way.
+OPPO Music is told of every change (POST <OPPO_MUSIC_URL>/api/pi/source) so it wakes the OPPO, sets its USB input
+and the amplifier's, and shows what plays; it can also ask GET /status. AirPlay's titles and cover come from
+shairport-sync's metadata pipe, Spotify's from librespot's events; Tidal Connect taken when a phone connects to it.
+It also keeps OPPO Music's libraries in MPD's music folder (POST /libraries {names}: a link made for each new one).
+Standard library only. Port 8095 (LAN): /status, /cover/<source>, /event (from this machine), /release, /libraries, /dsp.
+"""
+import base64, json, os, re, socket, subprocess, threading, time, urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+CONF = {"PORT": "8095", "CARD": "O71", "OPPO_MUSIC_URL": "", "AIRPLAY_PIPE": "/tmp/shairport-sync-metadata",
+        "MPD": "127.0.0.1:6600", "MUSIC_MOUNT": "/mnt/musique", "MPD_MUSIC": "/var/lib/mpd/music"}
+try:
+    with open("/etc/default/oppo-pi-agent", encoding="utf-8") as f:
+        for line in f:
+            k, sep, v = line.strip().partition("=")
+            if sep and not k.startswith("#"):
+                CONF[k.strip()] = v.strip().strip('"')
+except OSError:
+    pass
+STATUS = "/proc/asound/%s/pcm0p/sub0/status" % CONF["CARD"]
+UNITS = {"airplay": "shairport-sync", "spotify": "raspotify", "tidal": "tidal-connect"}
+COMMS = {"mpd": "mpd", "shairport-sync": "airplay", "librespot": "spotify", "tidal_connect_a": "tidal"}
+NAMES = {"mpd": "MPD", "airplay": "AirPlay", "spotify": "Spotify Connect", "tidal": "Tidal Connect", "upnp": "UPnP"}
+
+lock = threading.Lock()
+state = {"source": None, "since": 0, "renderers": {k: {"active": False, "meta": {}} for k in ("airplay", "spotify", "tidal")}}
+covers = {}                                  # source -> (content type, bytes)
+
+
+def log(*a):
+    print(time.strftime("%H:%M:%S"), *a, flush=True)
+
+
+def owner():
+    """Who has the DAC open: "mpd", "airplay", "spotify", "tidal", "other", or None."""
+    try:
+        text = open(STATUS).read()
+    except OSError:
+        return None
+    m = re.search(r"owner_pid\s*:\s*(\d+)", text)
+    if "closed" in text or not m:
+        return None
+    try:
+        comm = open("/proc/%s/comm" % m.group(1)).read().strip()
+    except OSError:
+        return "other"
+    return COMMS.get(comm, "other")
+
+
+def mpd(cmd):
+    host, _, port = CONF["MPD"].rpartition(":")
+    with socket.create_connection((host, int(port)), timeout=3) as s:
+        f = s.makefile("rwb")
+        f.readline()
+        f.write((cmd + "\n").encode()); f.flush()
+        return f.readline().decode().strip()
+
+
+def mpd_quote(arg):
+    return '"' + str(arg).replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def ensure_libraries(names):
+    """OPPO Music's libraries in MPD's music folder: a link to each one (a folder at the top of the share, mounted at
+    MUSIC_MOUNT), made when missing, then MPD's database updated for it. Returns what MPD sees, made and lacks."""
+    seen, made, missing = [], [], []
+    for name in names or []:
+        name = str(name).strip().strip("/")
+        if not name or "/" in name or name.startswith("."):
+            continue
+        target, link = os.path.join(CONF["MUSIC_MOUNT"], name), os.path.join(CONF["MPD_MUSIC"], name)
+        if os.path.lexists(link):
+            seen.append(name)
+        elif os.path.isdir(target):
+            os.symlink(target, link)
+            made.append(name)
+            seen.append(name)
+        else:
+            missing.append(name)
+    for name in made:
+        try:
+            log("library", name, "added to MPD:", mpd("update " + mpd_quote(name)))
+        except Exception as ex:                  # noqa: BLE001 - MPD finds it at its next update
+            log("MPD update of", name, "failed:", ex)
+    return {"seen": seen, "made": made, "missing": missing}
+
+
+def free_for(newcomer):
+    """Frees the DAC for newcomer: stops MPD, or restarts the renderer holding it; waits until it is closed."""
+    holder = owner()
+    if holder in (None, newcomer):
+        return holder
+    log("DAC held by", holder, "-> freed for", newcomer)
+    try:
+        if holder == "mpd":
+            mpd("stop")
+        elif holder in UNITS:
+            subprocess.run(["systemctl", "restart", UNITS[holder]], timeout=15, check=False)
+            with lock:
+                state["renderers"][holder]["active"] = False
+    except Exception as ex:                  # noqa: BLE001 - try anyway, the newcomer reports its own failure
+        log("could not free the DAC:", ex)
+    for _ in range(40):
+        if owner() in (None, newcomer):
+            break
+        time.sleep(0.1)
+    return holder
+
+
+def notify():
+    """Tells OPPO Music what plays now (in the background: a hook must not wait for it)."""
+    url = CONF.get("OPPO_MUSIC_URL")
+    if not url:
+        return
+    body = json.dumps(view()).encode()
+
+    def send():
+        try:
+            req = urllib.request.Request(url.rstrip("/") + "/api/pi/source", data=body, headers={"Content-Type": "application/json"})
+            urllib.request.urlopen(req, timeout=5).read()
+        except Exception as ex:              # noqa: BLE001 - OPPO Music may be down: it asks /status when it comes back
+            log("OPPO Music not told:", ex)
+    threading.Thread(target=send, daemon=True).start()
+
+
+def view():
+    with lock:
+        out = json.loads(json.dumps(state))
+    out["owner"] = owner()
+    for k, r in out["renderers"].items():
+        r["name"] = NAMES[k]
+        if k in covers:
+            r["meta"]["cover"] = "/cover/%s?v=%d" % (k, covers[k][2])
+    return out
+
+
+def event(source, ev, meta=None):
+    """A renderer's hook: start (about to play), stop (play ended), meta (titles)."""
+    if source not in state["renderers"]:
+        return
+    if ev == "start":
+        free_for(source)
+        with lock:
+            state["renderers"][source]["active"] = True
+            state["source"], state["since"] = source, int(time.time())
+    elif ev == "stop":
+        with lock:
+            state["renderers"][source]["active"] = False
+            if state["source"] == source:
+                state["source"] = None
+    if meta:
+        with lock:
+            state["renderers"][source]["meta"].update({k: v for k, v in meta.items() if v is not None})
+    log("event", source, ev, json.dumps(meta or {}, ensure_ascii=False)[:160])
+    notify()
+
+
+# ------------------------------------------------------------------ AirPlay: shairport-sync's metadata pipe
+def airplay_metadata():
+    item = re.compile(rb"<item><type>([0-9a-f]{8})</type><code>([0-9a-f]{8})</code><length>(\d+)</length>(?:\s*<data encoding=\"base64\">\s*(.*?)</data>)?</item>", re.S)
+    pending = {}
+    while True:
+        try:
+            with open(CONF["AIRPLAY_PIPE"], "rb") as f:
+                buf = b""
+                while True:
+                    chunk = f.read1(65536) if hasattr(f, "read1") else f.read(4096)
+                    if not chunk:
+                        break
+                    buf += chunk
+                    while True:
+                        m = item.search(buf)
+                        if not m:
+                            buf = buf[-200000:]
+                            break
+                        buf = buf[m.end():]
+                        code = bytes.fromhex(m.group(2).decode()).decode("latin-1")
+                        data = base64.b64decode(m.group(4)) if m.group(4) else b""
+                        if code in ("minm", "asar", "asal"):
+                            pending[{"minm": "title", "asar": "artist", "asal": "album"}[code]] = data.decode("utf-8", "replace")
+                        elif code == "snam":
+                            pending["device"] = data.decode("utf-8", "replace")
+                        elif code == "PICT" and data:
+                            ctype = "image/png" if data[:8] == b"\x89PNG\r\n\x1a\n" else "image/jpeg"
+                            covers["airplay"] = (ctype, data, int(time.time() * 1000))
+                            pending["_cover"] = True
+                        elif code == "mden" and pending:   # end of a metadata bundle
+                            pending.pop("_cover", None)
+                            event("airplay", "meta", dict(pending))
+                            pending = {}
+                        elif code == "pend":
+                            covers.pop("airplay", None)
+        except FileNotFoundError:
+            time.sleep(5)
+        except Exception as ex:              # noqa: BLE001
+            log("airplay metadata:", ex)
+            time.sleep(2)
+
+
+# ------------------------------------------------------------------ Tidal Connect: a phone connected to it (no hooks)
+def tidal_watch():
+    """Tidal Connect has no hooks: a phone that takes it holds a connection to its port (2019): taken when one
+    appears, left when none remains."""
+    port = int(CONF.get("TIDAL_PORT", "2019"))
+    had = False
+    while True:
+        n = 0
+        for table in ("/proc/net/tcp", "/proc/net/tcp6"):
+            try:
+                with open(table) as f:
+                    next(f)
+                    for line in f:
+                        parts = line.split()
+                        if parts[3] == "01" and int(parts[1].rsplit(":", 1)[1], 16) == port:
+                            n += 1
+            except (OSError, StopIteration, ValueError, IndexError):
+                pass
+        if n and not had:
+            event("tidal", "start")
+        elif had and not n:
+            event("tidal", "stop")
+        had = bool(n)
+        time.sleep(1)
+
+
+def owner_watch():
+    """The DAC changing hands outside the hooks (a renderer starting to play, MPD stopping): OPPO Music is told."""
+    last = owner()
+    while True:
+        time.sleep(1)
+        now = owner()
+        if now != last:
+            log("DAC:", last, "->", now)
+            last = now
+            notify()
+
+
+# --- DSP (CamillaDSP via the alsa_cdsp plugin) ------------------------------
+# OPPO Music owns the DSP config; we write the plugin's config_in template from it
+# and, while a stream plays, push the filters live over CamillaDSP's websocket so
+# the EQ changes without a gap. The devices block keeps the plugin's $tokens$ (format,
+# samplerate, channels get substituted per stream); only filters/pipeline are ours.
+DSP_DIR = "/usr/local/etc/camilladsp"
+DSP_TEMPLATE = DSP_DIR + "/template.yml"
+DSP_ACTIVE = DSP_DIR + "/active.yml"
+DSP_SETTINGS = DSP_DIR + "/settings.json"     # read by cdsp-config, once per stream
+DSP_WS = ("127.0.0.1", 1234)
+DSP_UPSAMPLE = (96000, 192000, 384000)   # fixed PCM targets the OPPO DAC accepts
+
+
+def dsp_devices(cfg):
+    """The CamillaDSP `devices:` block (with the plugin's $tokens$). When upsampling is set,
+    capture stays at the source rate ($samplerate$) and playback runs at the fixed target via
+    an async resampler; otherwise playback matches the source (bit-exact passthrough)."""
+    try:
+        up = int(cfg.get("upsample") or 0)
+    except (TypeError, ValueError):
+        up = 0
+    head = ("# Managed by OPPO Music. Passthrough is bit-exact; filters/pipeline are the EQ.\n"
+            "devices:\n")
+    if up in DSP_UPSAMPLE:
+        head += ("  samplerate: %d\n"
+                 "  capture_samplerate: $samplerate$\n"
+                 "  resampler:\n    type: AsyncSinc\n    profile: Balanced\n" % up)
+    else:
+        head += "  samplerate: $samplerate$\n"
+    head += ("  chunksize: 2048\n"
+             "  queuelimit: 1\n"
+             "  capture:\n"
+             "    type: Stdin\n"
+             "    channels: $channels$\n"
+             "    format: $format$\n"
+             "  playback:\n"
+             "    type: Alsa\n"
+             "    channels: $channels$\n"
+             '    device: "hw:CARD=%s,DEV=0"\n'
+             "    format: S32_LE\n") % CONF["CARD"]
+    return head
+
+
+DSP_BIQUAD = {"peaking": "Peaking", "lowshelf": "Lowshelf", "highshelf": "Highshelf",
+              "lowpass": "Lowpass", "highpass": "Highpass", "notch": "Notch"}
+
+
+def dsp_build(cfg):
+    """A DSP config {headroom, bands:[{on,type,freq,gain,q}]} -> CamillaDSP filters + pipeline."""
+    filters, names = {}, []
+    try:
+        hr = float(cfg.get("headroom") or 0.0)
+    except (TypeError, ValueError):
+        hr = 0.0
+    if abs(hr) > 1e-6:
+        filters["headroom"] = {"type": "Gain", "parameters": {"gain": round(hr, 3), "inverted": False, "mute": False}}
+        names.append("headroom")
+    for i, b in enumerate(cfg.get("bands") or []):
+        if not isinstance(b, dict) or not b.get("on", True):
+            continue
+        bt = DSP_BIQUAD.get(str(b.get("type", "peaking")).lower())
+        if not bt:
+            continue
+        try:
+            freq = min(max(float(b.get("freq")), 10.0), 22000.0)
+            q = min(max(float(b.get("q") or 0.707), 0.1), 20.0)
+            gain = float(b.get("gain") or 0.0)
+        except (TypeError, ValueError):
+            continue
+        params = {"type": bt, "freq": round(freq, 3), "q": round(q, 4)}
+        if bt in ("Peaking", "Lowshelf", "Highshelf"):
+            params["gain"] = round(gain, 3)
+        nm = "band_%d" % (i + 1)
+        filters[nm] = {"type": "Biquad", "parameters": params}
+        names.append(nm)
+    pipeline = [{"type": "Filter", "channels": [0, 1], "names": names}] if names else []
+    return filters, pipeline
+
+
+def dsp_config_text(devices_head, filters, pipeline):
+    # filters/pipeline as JSON flow style: valid YAML, and numbers stay numbers.
+    return (devices_head
+            + "filters: " + json.dumps(filters) + "\n"
+            + "mixers: {}\n"
+            + "pipeline: " + json.dumps(pipeline) + "\n")
+
+
+def dsp_write_template(cfg):
+    """settings.json for cdsp-config (the alsa_cdsp plugin's config_cmd: the devices block is made per stream, the
+    upsampling target in the source's family), and template.yml for a plugin still set up with config_in."""
+    filters, pipeline = dsp_build(cfg)
+    os.makedirs(DSP_DIR, exist_ok=True)
+    try:
+        up = int(cfg.get("upsample") or 0)
+    except (TypeError, ValueError):
+        up = 0
+    settings = {"upsample": up if up in DSP_UPSAMPLE else 0, "filters": filters, "pipeline": pipeline,
+                "device": "hw:CARD=%s,DEV=0" % CONF["CARD"]}
+    tmp = DSP_SETTINGS + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(settings, f)
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, DSP_SETTINGS)
+    tmp = DSP_TEMPLATE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(dsp_config_text(dsp_devices(cfg), filters, pipeline))
+    os.replace(tmp, DSP_TEMPLATE)
+    return filters, pipeline
+
+
+def dsp_running():
+    try:
+        return subprocess.run(["pgrep", "-x", "camilladsp"], capture_output=True, timeout=3).returncode == 0
+    except Exception:                        # noqa: BLE001
+        return False
+
+
+def _ws_frame(payload, opcode=0x1):
+    import struct
+    mask = os.urandom(4)
+    masked = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+    n, hdr = len(payload), bytes([0x80 | opcode])
+    if n < 126:
+        hdr += bytes([0x80 | n])
+    elif n < 65536:
+        hdr += bytes([0x80 | 126]) + struct.pack(">H", n)
+    else:
+        hdr += bytes([0x80 | 127]) + struct.pack(">Q", n)
+    return hdr + mask + masked
+
+
+def _ws_read(s, buf):
+    import struct
+
+    def need(k):
+        nonlocal buf
+        while len(buf) < k:
+            d = s.recv(4096)
+            if not d:
+                raise OSError("ws closed")
+            buf += d
+    need(2)
+    ln, idx = buf[1] & 0x7f, 2
+    if ln == 126:
+        need(4); ln, idx = struct.unpack(">H", buf[2:4])[0], 4
+    elif ln == 127:
+        need(10); ln, idx = struct.unpack(">Q", buf[2:10])[0], 10
+    need(idx + ln)
+    return buf[idx:idx + ln].decode("utf-8", "replace"), buf[idx + ln:]
+
+
+def cdsp_ws(messages, timeout=4):
+    """Minimal stdlib WebSocket client for CamillaDSP's control socket. Returns the replies."""
+    import base64
+    key = base64.b64encode(os.urandom(16)).decode()
+    s = socket.create_connection(DSP_WS, timeout=timeout)
+    try:
+        s.settimeout(timeout)
+        s.sendall(("GET / HTTP/1.1\r\nHost: %s:%d\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                   "Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n"
+                   % (DSP_WS[0], DSP_WS[1], key)).encode())
+        buf = b""
+        while b"\r\n\r\n" not in buf:
+            d = s.recv(4096)
+            if not d:
+                raise OSError("ws handshake closed")
+            buf += d
+        if b" 101 " not in buf.split(b"\r\n", 1)[0]:
+            raise OSError("ws handshake refused")
+        buf = buf.split(b"\r\n\r\n", 1)[1]
+        replies = []
+        for msg in messages:
+            s.sendall(_ws_frame(msg.encode()))
+            reply, buf = _ws_read(s, buf)
+            replies.append(reply)
+        return replies
+    finally:
+        try:
+            s.close()
+        except OSError:
+            pass
+
+
+def dsp_live(filters, pipeline):
+    """Push the filters to a running CamillaDSP without restarting audio (same devices block)."""
+    try:
+        with open(DSP_ACTIVE, encoding="utf-8") as f:
+            head = f.read().split("\nfilters:", 1)[0] + "\n"
+    except OSError:
+        return False
+    cfg = dsp_config_text(head, filters, pipeline)
+    try:
+        cdsp_ws([json.dumps({"SetConfig": cfg})])
+        return True
+    except OSError as ex:
+        log("DSP live push failed:", ex)
+        return False
+
+
+def dsp_apply(cfg):
+    filters, pipeline = dsp_write_template(cfg)
+    live = dsp_live(filters, pipeline) if dsp_running() else False
+    names = pipeline[0]["names"] if pipeline else []
+    return {"ok": True, "running": dsp_running(), "live": live, "bands": len(names)}
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def send(self, code, body, ctype="application/json"):
+        data = body if isinstance(body, bytes) else json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-cache" if ctype == "application/json" else "public, max-age=86400")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        path = self.path.split("?")[0]
+        if path == "/status":
+            return self.send(200, view())
+        if path.startswith("/cover/") and path[7:] in covers:
+            ctype, data, _ = covers[path[7:]]
+            return self.send(200, data, ctype)
+        if path == "/dsp":
+            return self.send(200, {"running": dsp_running()})
+        return self.send(404, {"error": "not_found"})
+
+    def do_POST(self):
+        try:
+            body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        except ValueError:
+            return self.send(400, {"error": "bad_request"})
+        if self.path == "/event":
+            if self.client_address[0] not in ("127.0.0.1", "::1"):
+                return self.send(403, {"error": "local_only"})
+            event(str(body.get("source")), str(body.get("event")), body.get("meta"))
+            return self.send(200, {"ok": True})
+        if self.path == "/libraries":
+            return self.send(200, ensure_libraries(body.get("names") if isinstance(body.get("names"), list) else []))
+        if self.path == "/release":
+            held = free_for(str(body.get("for") or "mpd"))
+            with lock:
+                if state["source"] in UNITS:
+                    state["renderers"][state["source"]]["active"] = False
+                state["source"], state["since"] = None, int(time.time())
+            return self.send(200, {"ok": True, "freed": held, "owner": owner()})
+        if self.path == "/dsp":
+            return self.send(200, dsp_apply(body if isinstance(body, dict) else {}))
+        return self.send(404, {"error": "not_found"})
+
+
+if __name__ == "__main__":
+    threading.Thread(target=airplay_metadata, daemon=True).start()
+    threading.Thread(target=tidal_watch, daemon=True).start()
+    threading.Thread(target=owner_watch, daemon=True).start()
+    log("oppo-pi-agent on port", CONF["PORT"], "DAC", CONF["CARD"], "OPPO Music", CONF.get("OPPO_MUSIC_URL") or "-")
+    ThreadingHTTPServer(("0.0.0.0", int(CONF["PORT"])), Handler).serve_forever()

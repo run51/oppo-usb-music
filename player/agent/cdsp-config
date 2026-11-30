@@ -1,0 +1,53 @@
+#!/usr/bin/python3
+"""CamillaDSP configuration for one stream, called by the alsa_cdsp plugin (config_cmd) with "format rate channels"
+each time MPD opens the OPPO (DSP) output. Reads the settings OPPO Music's agent wrote (settings.json: the EQ's
+filters and pipeline, the upsampling factor, the DAC) and writes the active configuration.
+
+Upsampling stays in the source's family and never goes down: with factor x4 (setting 192000), 44.1 kHz becomes
+176.4 kHz and 48 kHz becomes 192 kHz; a source already at or above the target keeps its rate (no resampler: bit-exact
+apart from the EQ). The resampler is CamillaDSP's synchronous one: MPD feeds it through stdin, so both sides share the
+DAC's clock and the ratio is exact."""
+import json, os, sys
+
+DIR = "/usr/local/etc/camilladsp"
+SETTINGS = DIR + "/settings.json"
+ACTIVE = DIR + "/active.yml"
+FACTOR = {96000: 2, 192000: 4, 384000: 8}        # the setting names the 48 kHz family's rate
+
+
+def target(rate, up):
+    mult = FACTOR.get(up)
+    if not mult:
+        return rate
+    base = 44100 if rate % 11025 == 0 else 48000 if rate % 8000 == 0 else None
+    want = base * mult if base else up
+    return max(want, rate)
+
+
+def main():
+    fmt, rate, channels = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+    try:
+        with open(SETTINGS, encoding="utf-8") as f:
+            s = json.load(f)
+    except (OSError, ValueError):
+        s = {}
+    out_rate = target(rate, int(s.get("upsample") or 0))
+    lines = ["# Written by cdsp-config (OPPO Music) for a %d Hz %s %d-channel stream." % (rate, fmt, channels),
+             "devices:", "  samplerate: %d" % out_rate]
+    if out_rate != rate:
+        lines += ["  capture_samplerate: %d" % rate, "  resampler:", "    type: Synchronous"]
+    lines += ["  chunksize: 2048", "  queuelimit: 1",
+              "  capture:", "    type: Stdin", "    channels: %d" % channels, "    format: %s" % fmt,
+              "  playback:", "    type: Alsa", "    channels: %d" % channels,
+              '    device: "%s"' % s.get("device", "hw:CARD=O71,DEV=0"), "    format: S32_LE",
+              "filters: " + json.dumps(s.get("filters") or {}), "mixers: {}",
+              "pipeline: " + json.dumps(s.get("pipeline") or [])]
+    tmp = ACTIVE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    os.replace(tmp, ACTIVE)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

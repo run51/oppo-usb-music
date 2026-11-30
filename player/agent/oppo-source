@@ -1,0 +1,4 @@
+#!/bin/sh
+# A renderer's hook: oppo-source <airplay|spotify|tidal> <start|stop>. Frees the OPPO's DAC (start) and tells OPPO Music.
+curl -s -m 8 -X POST -H 'Content-Type: application/json' -d "{\"source\":\"$1\",\"event\":\"$2\"}" http://127.0.0.1:8095/event >/dev/null 2>&1
+exit 0

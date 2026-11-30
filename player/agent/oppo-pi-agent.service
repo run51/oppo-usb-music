@@ -1,0 +1,12 @@
+[Unit]
+Description=OPPO Pi agent: hands the OPPO's USB DAC over between MPD, AirPlay, Spotify Connect and Tidal Connect
+After=network-online.target sound.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 /usr/local/lib/oppo-pi-agent/oppo-pi-agent.py
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
