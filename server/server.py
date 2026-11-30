@@ -9602,9 +9602,11 @@ class OppoPatch:
                                              headers={"Accept": "application/vnd.github+json", "User-Agent": "OPPO-USB-Music/" + VERSION})
                 with urllib.request.urlopen(req, timeout=20) as r:
                     rel = json.load(r)
-                url = next(a["browser_download_url"] for a in rel.get("assets") or [] if str(a.get("name", "")).endswith(".zip"))
+                asset = next(a for a in rel.get("assets") or [] if str(a.get("name", "")).endswith(".zip"))
+                url = asset["browser_download_url"]
+                stamp = "%s %s" % (asset.get("updated_at"), asset.get("size"))   # a release's zip is rebuilt in place
                 old = cls.meta() or {}
-                if old.get("source") == url and os.path.isfile(os.path.join(cls.DIR, "bundle.tar.gz")):
+                if old.get("source") == url and old.get("stamp") == stamp and os.path.isfile(os.path.join(cls.DIR, "bundle.tar.gz")):
                     old["checked"] = int(time.time())
                     write_json_file(os.path.join(cls.DIR, "meta.json"), old)
                     return old
@@ -9625,6 +9627,8 @@ class OppoPatch:
                     with open(p, "wb") as f:
                         f.write(content)
                 meta = cls.build(files, url)
+                meta["stamp"] = stamp
+                write_json_file(os.path.join(cls.DIR, "meta.json"), meta)
                 shutil.rmtree(os.path.join(cls.DIR, "AutoScript"), ignore_errors=True)
                 os.replace(staging, os.path.join(cls.DIR, "AutoScript"))
                 log("player patch %s from %s" % (meta["version"], url))
