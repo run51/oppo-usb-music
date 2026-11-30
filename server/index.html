@@ -3869,10 +3869,17 @@ details.ps-log pre { margin: 10px 0 0; padding: 12px; border-radius: 12px; backg
       rows.push(andV ? row(t('upd_android'), andV, andBehind ? u.latest : null, andBehind ? dl : null) : row(t('upd_android'), u.latest, null, dl));
     }
     var card = el('div', { 'class': 'card upd-card' }, rows);
-    var notes = String(u.notes || '').split(/\r?\n/).map(function (l) { return l.trim(); }).filter(Boolean).slice(0, 12);
+    var notes = [];          // what's new: the lines up to the notes' first heading (then comes the install text)
+    String(u.notes || '').split(/\r?\n/).some(function (l) {
+      l = l.trim();
+      if (/^#{1,6}\s/.test(l)) return notes.length > 0;
+      if (l) notes.push(l.replace(/\*\*|`/g, ''));
+      return false;
+    });
+    notes = notes.slice(0, 12);
     if (notes.length && u.available) {
       var ul = el('ul');
-      notes.forEach(function (l) { if (!/^#/.test(l)) ul.appendChild(el('li', { text: l.replace(/^[-*]\s*/, '') })); });
+      notes.forEach(function (l) { ul.appendChild(el('li', { text: l.replace(/^[-*]\s*/, '') })); });
       card.appendChild(el('div', { 'class': 'upd-new' }, [el('b', { text: t('upd_news', u.latest) }), ul]));
     }
     if (u.available && !u.git) card.appendChild(el('button', { 'class': 'btn primary upd-all', type: 'button', text: t('upd_all'),

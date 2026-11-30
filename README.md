@@ -63,7 +63,9 @@ path down to the OPPO's DAC, and drives the OPPO, the amplifier and the volume.
 
 1. **The OPPO**: install the USB DAC firmware and the player patch from the
    [firmware's release](https://github.com/run51/oppo-udp205-usb-dac-7.1/releases/latest) (all-in-one zip).
-2. **The server**: on Unraid, `sh install.sh` (in `server/`) downloads the app and adds its Docker template; elsewhere,
+2. **The server**: on Unraid, in its terminal,
+   `wget -qO- https://raw.githubusercontent.com/run51/oppo-usb-music/main/server/install.sh | sh` installs the app
+   and adds its Docker template (Docker → Add Container → "oppo-usb-music"); elsewhere,
    run `python:3.13-alpine` with this repository's `server/` folder on `/app` and its `player/` folder on
    `/app/player`, your music on `/music` and a data folder on `/data` (`python /app/server.py`, port 8098). Then open
    the page: the settings are there.

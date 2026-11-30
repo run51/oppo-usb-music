@@ -1,11 +1,18 @@
-# A tag vX.Y.Z makes the GitHub release: its notes are the CHANGELOG's section of that version, and the signed Android
-# app is attached from the "android-apk" branch (oppo-usb-music-X.Y.Z.apk, signed where the key is). The app's update
-# check reads the latest release.
+# The GitHub release of a version. A tag vX.Y.Z makes it; a push to main that changes the changelog, the install text
+# or this workflow refreshes the release of the version in server.py (its notes and files). Notes: the CHANGELOG's
+# section of the version, then .github/release-install.md. Files, made from the tag: the app's archive (server and
+# player), the Unraid template, and the signed Android app from the "android-apk" branch (signed where the key is).
+# The app's update check reads the latest release.
 name: Release
 
 on:
   push:
     tags: ["v*"]
+    branches: [main]
+    paths:
+      - CHANGELOG.md
+      - .github/release-install.md
+      - .github/workflows/release.yml
 
 permissions:
   contents: write
@@ -15,19 +22,37 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Notes, Android app, release
+        with:
+          fetch-depth: 0
+      - name: Notes, files, release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          V=${GITHUB_REF_NAME#v}
-          grep -qx "VERSION = \"$V\"" server/server.py || { echo "server/server.py is not version $V"; exit 1; }
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            TAG=$GITHUB_REF_NAME
+          else
+            TAG=v$(sed -n 's/^VERSION = "\(.*\)"$/\1/p' server/server.py)
+            git rev-parse -q --verify "refs/tags/$TAG" >/dev/null || { echo "no tag $TAG yet: nothing to refresh"; exit 0; }
+          fi
+          V=${TAG#v}
+          git show "$TAG:server/server.py" | grep -qx "VERSION = \"$V\"" || { echo "server/server.py at $TAG is not version $V"; exit 1; }
           awk -v v="$V" '/^## / {p = ($2 == v); next} p' CHANGELOG.md | sed '/./,$!d' > notes.md
           [ -s notes.md ] || { echo "no section for $V in CHANGELOG.md"; exit 1; }
-          files=""
+          sed "s/{V}/$V/g" .github/release-install.md >> notes.md
+          git archive --format=tar.gz --prefix="oppo-usb-music-$V/" -o "oppo-usb-music-$V.tar.gz" "$TAG" \
+            server player LICENSE README.md CHANGELOG.md
+          git show "$TAG:server/unraid/oppo-usb-music.xml" > oppo-usb-music.xml
+          files="oppo-usb-music-$V.tar.gz oppo-usb-music.xml"
           if git fetch -q origin android-apk && git show "origin/android-apk:oppo-usb-music-$V.apk" >"oppo-usb-music-$V.apk"; then
-            files="oppo-usb-music-$V.apk"
+            files="$files oppo-usb-music-$V.apk"
           else
             rm -f "oppo-usb-music-$V.apk"; echo "::warning::no oppo-usb-music-$V.apk on the android-apk branch"
           fi
-          gh release create "$GITHUB_REF_NAME" --title "OPPO USB Music $V" --notes-file notes.md --latest $files
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "OPPO USB Music $V" --notes-file notes.md
+            gh release upload "$TAG" $files --clobber
+          else
+            gh release create "$TAG" --title "OPPO USB Music $V" --notes-file notes.md --latest $files
+          fi
+          gh release view "$TAG" --json assets --jq '.assets[].name'
