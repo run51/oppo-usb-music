@@ -6676,10 +6676,8 @@ def power_chain(action, target="all"):
         try:
             if plan["oppo"] == "off":
                 try:
-                    if pi_active():
+                    if PI:
                         PI.key("stop")
-                    elif OPPO.get_status().get("state") in Oppo.BUSY:
-                        OPPO.key("stop")
                 except Exception as ex:          # noqa: BLE001 - the standby comes anyway
                     log("power off: stop:", repr(ex))
                 time.sleep(0.8)
@@ -8976,8 +8974,8 @@ PI = PiPlayer(SETTINGS["pi_host"]) if SETTINGS["pi_host"] else None
 
 
 def pi_active():
-    """The Pi is the player: set up, and the Zidoo not playing through the OPPO's USB input at the same time."""
-    return bool(PI) and not zidoo_active()
+    """The USB player is set up (it is the player: the OPPO is its DAC)."""
+    return bool(PI)
 
 
 # ------------------------------------------------------------------------------------ Internet radio (Radio Browser)
@@ -14362,16 +14360,14 @@ class Handler(BaseHTTPRequestHandler):
         """POST /api/tidal/play {kind: album|playlist|mix|track|tracks|track_radio, id | ids, start}."""
         kind, ident, ids = str(body.get("kind") or ""), str(body.get("id") or ""), body.get("ids")
         log("play: Tidal", kind, ident or "%d tracks" % len(ids if isinstance(ids, list) else []), "| start", body.get("start"))
-        OPPO.play_requested = time.time()
+        if not PI:
+            return self.send_json({"error": "not_configured"}, 409)
         started = time.time()
         try:
-            if pi_active():
-                result = PI.play_tidal(kind, ident, ids, body.get("start") or 0, shuffle=bool(body.get("shuffle")),
-                                       start_id=str(body.get("startId") or "") or None)
-                log("play: started on the Pi in %.1f s" % (time.time() - started))
-                return self.send_json(result)
-            result = TIDAL_PLAYER.play(kind, ident, ids, body.get("start") or 0, shuffle=bool(body.get("shuffle")),
-                                       start_id=str(body.get("startId") or "") or None)
+            result = PI.play_tidal(kind, ident, ids, body.get("start") or 0, shuffle=bool(body.get("shuffle")),
+                                   start_id=str(body.get("startId") or "") or None)
+            log("play: started on the USB player in %.1f s" % (time.time() - started))
+            return self.send_json(result)
         except MpdError as ex:
             log("Pi error:", ex)
             return self.send_json({"error": "pi_unreachable"}, 502)
@@ -14385,8 +14381,6 @@ class Handler(BaseHTTPRequestHandler):
             code, status = TIDAL.error(ex)
             log("request failed: /api/tidal/play ->", code)
             return self.send_json({"error": code}, status)
-        log("play: started in %.1f s" % (time.time() - started))
-        return self.send_json(result)
 
     def radio_get(self, url, q):
         """GET /api/radio/home?country=, /search?q=&hq=1, /tag/<tag>?hq=1, /favorites, /logo/<id>."""
@@ -14432,8 +14426,8 @@ class Handler(BaseHTTPRequestHandler):
         name = url.path[len("/api/radio/"):]
         try:
             if name == "play":
-                if not pi_active():
-                    return self.send_json({"error": "radio_needs_pi"}, 409)
+                if not PI:
+                    return self.send_json({"error": "not_configured"}, 409)
                 st = RADIO.get(body.get("id"))
                 if not st:
                     return self.send_json({"error": "not_found"}, 404)
@@ -14475,9 +14469,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"error": "bad_request"}, 400)
         log("queue:", name, json.dumps(body, ensure_ascii=False)[:200])
         try:
-            if pi_active():
-                return self.send_json(getattr(PI, "play_uid" if name == "play" else name)(body))
-            return self.send_json(getattr(QUEUE, name)(body))
+            if not PI:
+                return self.send_json({"error": "not_configured"}, 409)
+            return self.send_json(getattr(PI, "play_uid" if name == "play" else name)(body))
         except QueueError as ex:
             return self.send_json({"error": ex.code}, ex.status)
         except MpdError as ex:
@@ -14622,12 +14616,6 @@ class Handler(BaseHTTPRequestHandler):
         url = urllib.parse.urlsplit(self.path)
         if url.path.startswith("/pi/tidal/"):
             return self.send_pi_tidal(url.path, body=False)
-        if url.path.startswith("/dlna/"):
-            return self.send_disc(url.path, body=False)
-        if url.path.startswith("/stream/"):
-            return self.send_stream(url.path, body=False)
-        if url.path.startswith("/silence/"):
-            return self.send_silence(url.path, body=False)
         self.send_response(404)
         self.send_header("Content-Length", "0")
         self.end_headers()
@@ -14637,12 +14625,6 @@ class Handler(BaseHTTPRequestHandler):
         q = urllib.parse.parse_qs(url.query)
         if url.path.startswith("/pi/tidal/"):
             return self.send_pi_tidal(url.path)
-        if url.path.startswith("/dlna/"):
-            return self.send_disc(url.path)
-        if url.path.startswith("/stream/"):
-            return self.send_stream(url.path)
-        if url.path.startswith("/silence/"):
-            return self.send_silence(url.path)
         if url.path.startswith("/fonts/"):
             name = url.path[len("/fonts/"):]
             path = os.path.join(HERE, "fonts", name)
@@ -14765,11 +14747,6 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(info)
         if url.path.startswith(("/api/tidal/", "/api/cover/t")):
             return self.tidal_get(url, q)
-        if url.path.startswith("/api/cover/z") and ZIDOO and url.path[len("/api/cover/z"):].isdigit():
-            path = ZIDOO.image("album", int(url.path[len("/api/cover/z"):]), 600 if q.get("s", ["300"])[0] == "600" else 300)
-            if not path:
-                return self.send_json({"error": "not_found"}, 404)
-            return self.send_file(path, "image/jpeg", "public, max-age=604800")
         if url.path.startswith("/api/cover/"):
             album = LIB.album(url.path.rsplit("/", 1)[1])
             if not album or not album["cover"]:
@@ -14819,31 +14796,15 @@ class Handler(BaseHTTPRequestHandler):
                 by_key = PI._library_by_key()
                 out["similar"] = [{"key": k, "weight": w, "library": (by_key.get(k) or {}).get("name")} for k, w in SimGraph.similar(name, 40)]
             return self.send_json(out)
-        if url.path == "/api/status" and pi_active():
-            st = PI.status()
-            if ZIDOO:
-                st["zidoo"] = ZIDOO.brief()
-            return self.send_json(st)
         if url.path == "/api/status":
-            if not CONFIGURED:
-                return self.send_json({"reachable": False, "configured": False}
-                                      | ({"zidoo": ZIDOO.brief()} if ZIDOO else {}))
-            st = OPPO.get_status()
-            if not ZIDOO:
-                return self.send_json(st)
-            st = dict(st, zidoo=ZIDOO.brief())
-            if zidoo_active(st):
-                st.update(player="zidoo", media=zidoo_media(st["zidoo"]))
-                if (self.headers.get("User-Agent") or "").startswith("Dalvik"):
-                    st.update(st["media"])          # the Android app's controls, in the background: they follow the Zidoo
-            else:
-                st["player"] = "oppo"
-            return self.send_json(st)
+            if not PI:
+                return self.send_json({"reachable": False, "configured": False})
+            return self.send_json(PI.status())
         if url.path == "/api/queue":
             try:
-                if pi_active():
-                    return self.send_json(PI.view((q.get("from") or [None])[0], (q.get("limit") or [None])[0]))
-                return self.send_json(QUEUE.view((q.get("from") or [None])[0], (q.get("limit") or [None])[0]))
+                if not PI:
+                    return self.send_json({"error": "not_configured"}, 409)
+                return self.send_json(PI.view((q.get("from") or [None])[0], (q.get("limit") or [None])[0]))
             except ValueError as ex:
                 return self.send_json({"error": str(ex)}, 400)
         if url.path == "/api/settings":
@@ -14869,16 +14830,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(LIB.stats())
         if url.path == "/api/sacd":
             try:
-                if pi_active():
-                    return self.send_json({"priority": PI.sacd_priority()})
-                return self.send_json({"priority": OPPO.sacd_priority()})
+                return self.send_json({"priority": PI.sacd_priority() if PI else None})
             except (OSError, RuntimeError, sqlite3.Error) as ex:
                 log("SACD priority unavailable:", repr(ex))
                 return self.send_json({"priority": None})
         if url.path == "/api/events":
             return self.send_json(list(PUSH_EVENTS))
-        if url.path.startswith("/api/zidoo/"):
-            return self.zidoo_get(url, q)
         return self.send_json({"error": "not_found"}, 404)
 
     def do_POST(self):
@@ -14890,8 +14847,6 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"error": "bad_request"}, 400)
         if url.path.startswith("/api/tidal/"):
             return self.tidal_post(url, body)
-        if url.path.startswith("/api/zidoo/"):
-            return self.zidoo_post(url, body)
         if url.path.startswith("/api/queue/"):
             return self.queue_post(url, body)
         if url.path.startswith("/api/radio/"):
@@ -14910,37 +14865,25 @@ class Handler(BaseHTTPRequestHandler):
                 if track is not None and not (1 <= int(track) <= count):
                     return self.send_json({"error": "bad_track"}, 400)
                 log("play:", album["artist"], "-", album["title"], "| disc", disc, "| track", track)
-                if pi_active():
-                    started = time.time()
-                    PI.play(album, None if disc is None else int(disc), None if track is None else int(track))
-                    log("play: started on the Pi in %.1f s" % (time.time() - started))
-                    remember_played(album["id"])
-                    return self.send_json({"ok": True, "player": "pi"})
-                OPPO.play_requested = time.time()
+                if not PI:
+                    return self.send_json({"error": "not_configured"}, 409)
                 started = time.time()
-                OPPO.play(album, None if disc is None else int(disc), None if track is None else int(track))
-                log("play: started in %.1f s" % (time.time() - started))
+                PI.play(album, None if disc is None else int(disc), None if track is None else int(track))
+                log("play: started on the USB player in %.1f s" % (time.time() - started))
                 remember_played(album["id"])
-                return self.send_json({"ok": True})
-            if url.path == "/api/sacd" and pi_active():
-                return self.send_json({"ok": True, "restarted": PI.set_sacd_priority(str(body.get("priority", "")))})
+                return self.send_json({"ok": True, "player": "pi"})
+            if url.path in ("/api/sacd", "/api/seek") and not PI:
+                return self.send_json({"error": "not_configured"}, 409)
             if url.path == "/api/sacd":
-                return self.send_json({"ok": True, "restarted": OPPO.set_sacd_priority(str(body.get("priority", "")))})
-            if url.path == "/api/seek" and pi_active():
+                return self.send_json({"ok": True, "restarted": PI.set_sacd_priority(str(body.get("priority", "")))})
+            if url.path == "/api/seek":
                 PI.seek(float(body.get("position", 0)))
                 return self.send_json({"ok": True})
-            if url.path == "/api/key" and pi_active() and str(body.get("key", "")) in (
+            if url.path == "/api/key" and PI and str(body.get("key", "")) in (
                     "toggle", "play", "pause", "next", "prev", "stop", "repeat_all", "repeat_one", "repeat_off", "shuffle"):
-                log("key for the Pi:", body.get("key"))
+                log("key for the USB player:", body.get("key"))
                 return self.send_json({"ok": True, "reply": PI.key(str(body.get("key"))), "player": "pi"})
-            if url.path == "/api/seek":
-                OPPO.seek(float(body.get("position", 0)))
-                return self.send_json({"ok": True})
-            if url.path == "/api/key" and str(body.get("key", "")) in ("toggle", "play", "pause", "next", "prev", "stop") and zidoo_active():
-                log("key for the Zidoo (it is what plays):", body.get("key"))
-                ZIDOO.key(str(body.get("key")))
-                return self.send_json({"ok": True, "reply": "OK", "player": "zidoo"})
-            if url.path == "/api/key":
+            if url.path == "/api/key":                # the OPPO's remote keys (power, Pure Audio, menus…)
                 agent = self.headers.get("User-Agent") or ""
                 origin = ("android app" if "OppoMusicAndroid" in agent else "android notification" if "Dalvik" in agent
                           else "page" if "Mozilla" in agent else "other client (%s)" % agent[:40])
@@ -15044,12 +14987,6 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json({"error": str(ex) or "pure_failed"}, 409)
             if url.path == "/api/oppo/source":
                 return self.send_json({"ok": True, "source": OPPO.set_source(body.get("id") if isinstance(body, dict) else None)})
-            if url.path == "/api/oppo/restart":
-                return self.send_json(OppoSsh.restart())
-            if url.path == "/api/test/ssh":
-                uptime = OppoSsh.run("uptime", password=str(body.get("ssh_password") or "") or None)
-                use_telnet = OppoSsh.run("grep -s '^USE_TELNET' /mnt/ubi_boot/jb_overlay/config.ini || true", password=str(body.get("ssh_password") or "") or None)
-                return self.send_json({"code": "ok", "uptime": uptime, "telnet": use_telnet.strip().endswith("1")})
             if url.path == "/api/test/pi":
                 address = str(body.get("pi_host") or "").strip()
                 if not address:
@@ -15120,12 +15057,6 @@ class Handler(BaseHTTPRequestHandler):
                 if not address:
                     return self.send_json({"error": "denon_address:required"}, 400)
                 return self.send_json(probe_denon(address))
-            if url.path == "/api/test/share":
-                host, server = str(body.get("oppo_host") or "").strip(), str(body.get("nfs_server") or "").strip()
-                export = str(body.get("nfs_export") or "").strip()
-                if not host or not server or not export.strip("/"):
-                    return self.send_json({"error": "required"}, 400)
-                return self.send_json(test_share(host, server, export))
             if url.path == "/api/rescan":
                 threading.Thread(target=lambda: (LIB.scan(), Watch.after_scan(), PI and PI.library_changed()), daemon=True).start()
                 return self.send_json({"ok": True})
