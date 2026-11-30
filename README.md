@@ -27,6 +27,12 @@ path down to the OPPO's DAC, and drives the OPPO, the amplifier and the volume.
   or off in one tap; Pure Audio; the OPPO's remote.
 - **Phones**: the Android app adds lock-screen controls and the phone's **volume keys**. Optional AirPlay, Spotify
   Connect and UPnP renderers on the USB player play through the same chain.
+- **Installs itself.** Prepare the Raspberry Pi's SD card with Raspberry Pi Imager, plug the Pi in, then in the app:
+  *Install a USB player*. The app finds the Pi on your network, checks it, finds your music share and installs
+  everything in about five minutes (MPD with SACD support comes ready-built). The Android app finds the server by
+  itself too: no terminal, no address to type.
+- **Keeps itself up to date.** The app checks for new versions once a day and says so on the home page; one button
+  updates the app and the USB player.
 - English and French.
 
 ## How it fits together
@@ -86,6 +92,12 @@ On a phone:
 |---|---|---|---|
 | ![Home](docs/screenshots/phone-home.jpg) | ![Now playing](docs/screenshots/phone-now-playing.jpg) | ![Signal path](docs/screenshots/phone-signal-chain.jpg) | ![SACD album](docs/screenshots/phone-album-sacd.jpg) |
 | ![Library](docs/screenshots/phone-library.jpg) | ![Radio](docs/screenshots/phone-radio.jpg) | ![Remote](docs/screenshots/phone-remote.jpg) | ![Equalizer](docs/screenshots/phone-equalizer.jpg) |
+
+Installing the USB player from the app, and updates:
+
+| | | | |
+|---|---|---|---|
+| ![Finding the Pi](docs/screenshots/phone-install-find.jpg) | ![Checks, music share, renderers](docs/screenshots/phone-install-setup.jpg) | ![Installing](docs/screenshots/phone-install-progress.jpg) | ![A new version](docs/screenshots/phone-update.jpg) |
 
 ## Credits
 
