@@ -1,0 +1,291 @@
+#!/bin/bash
+# OPPO USB Music - USB player installer (Raspberry Pi OS Lite 64-bit / Debian 12-13, arm64 or amd64).
+#
+#   sudo ./install.sh --server http://192.168.1.20:8098 --music nfs://192.168.1.20/volume1/music [options]
+#
+# Installs, on a computer plugged into the OPPO UDP-205's USB DAC input (multichannel USB firmware):
+#   - MPD with SACD / DVD-Audio disc images (Maxim Anisiutkin's build) and this project's channel-layout patch,
+#     built from source here (about 30-60 min on a Raspberry Pi 4), its configuration and service;
+#   - the music share, read only, where OPPO USB Music's libraries are (NFS or SMB);
+#   - the agent (port 8095), which hands the DAC over between MPD and the renderers and tells the server;
+#   - CamillaDSP and its ALSA plugin (parametric EQ, upsampling), unless --no-dsp;
+#   - optional renderers: AirPlay (--airplay), Spotify Connect (--spotify), UPnP (--upnp).
+# Run it again to update or to add a renderer: what is already there is kept or refreshed.
+#
+# Options:
+#   --server URL       OPPO USB Music's address, e.g. http://192.168.1.20:8098
+#   --music URL        the music share: nfs://host/export/path or smb://host/share[/path]
+#   --smb-user NAME    SMB user (asked for its password; without it the share is mounted as a guest)
+#   --name NAME        the name AirPlay, Spotify and UPnP show (default: OPPO UDP-205)
+#   --airplay --spotify --upnp   the renderers to install
+#   --no-dsp           no CamillaDSP
+#   --yes              no questions (the missing values are an error)
+set -euo pipefail
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+LOG=/var/log/oppo-usb-music-install.log
+SERVER="" MUSIC="" SMB_USER="" NAME="OPPO UDP-205" AIRPLAY=0 SPOTIFY=0 UPNP=0 DSP=1 YES=0
+MOUNT=/mnt/music MPD_USER=mpd CARD=O71
+CAMILLA_VERSION=4.1.3
+ALSA_CDSP_REV=1a1b0a3e452f87372881ffaa9391a11d0ff6d541
+
+say()  { printf '\n\033[1m== %s\033[0m\n' "$*"; echo "== $*" >>"$LOG"; }
+info() { printf '   %s\n' "$*"; echo "   $*" >>"$LOG"; }
+warn() { printf '\033[33m   ! %s\033[0m\n' "$*"; echo "   ! $*" >>"$LOG"; }
+die()  { printf '\033[31m   x %s\033[0m\n' "$*" >&2; echo "   x $*" >>"$LOG"; exit 1; }
+ask()  { local v; [ "$YES" = 1 ] && die "missing: $1 (see --help)"; read -r -p "   $1: " v </dev/tty; echo "$v"; }
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --server) SERVER=${2:-}; shift ;;
+    --music) MUSIC=${2:-}; shift ;;
+    --smb-user) SMB_USER=${2:-}; shift ;;
+    --name) NAME=${2:-}; shift ;;
+    --airplay) AIRPLAY=1 ;;
+    --spotify) SPOTIFY=1 ;;
+    --upnp) UPNP=1 ;;
+    --no-dsp) DSP=0 ;;
+    --yes) YES=1 ;;
+    -h|--help) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) die "unknown option $1 (see --help)" ;;
+  esac
+  shift
+done
+
+[ "$(id -u)" = 0 ] || die "run it with sudo"
+: >>"$LOG"
+echo "---- $(date) install.sh $*" >>"$LOG"
+
+# ---------------------------------------------------------------------------------------------- checks
+say "Checking this computer"
+# read in a subshell: os-release defines NAME, which would replace the renderers' name
+OS_ID=$(. /etc/os-release; echo "${ID:-}")
+OS_CODENAME=$(. /etc/os-release; echo "${VERSION_CODENAME:-}")
+OS_PRETTY=$(. /etc/os-release; echo "${PRETTY_NAME:-unknown}")
+case "$OS_ID" in debian|raspbian) ;; *) warn "made for Debian / Raspberry Pi OS; this is $OS_PRETTY" ;; esac
+case "$OS_CODENAME" in bookworm|trixie) ;; *) warn "tested on Debian 12 (bookworm) and 13 (trixie); this is ${OS_CODENAME:-?}" ;; esac
+ARCH=$(uname -m)
+case "$ARCH" in aarch64) CAMILLA_ARCH=aarch64 ;; x86_64) CAMILLA_ARCH=amd64 ;; *) die "64-bit only (arm64 or amd64); this is $ARCH" ;; esac
+command -v systemctl >/dev/null || die "systemd is needed"
+info "$OS_PRETTY, $ARCH"
+if grep -q "$CARD" /proc/asound/cards 2>/dev/null; then
+  info "the OPPO's USB DAC is there: $(grep "\[$CARD" /proc/asound/cards | sed 's/^ *//')"
+else
+  warn "the OPPO's USB DAC (card $CARD) is not seen now: switch the OPPO on, on its USB DAC input; the install goes on"
+fi
+
+[ -n "$SERVER" ] || SERVER=$(ask "OPPO USB Music's address (e.g. http://192.168.1.20:8098)")
+[ -n "$MUSIC" ] || MUSIC=$(ask "the music share (nfs://host/export or smb://host/share)")
+SERVER=${SERVER%/}
+case "$SERVER" in http://*|https://*) ;; *) SERVER="http://$SERVER" ;; esac
+case "$MUSIC" in nfs://*|smb://*) ;; *) die "--music: nfs://host/export or smb://host/share" ;; esac
+# ---------------------------------------------------------------------------------------------- packages
+say "Installing the packages (build tools for MPD included)"
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq >>"$LOG" 2>&1
+apt-get install -y -qq --no-install-recommends \
+  git ca-certificates curl make python3 alsa-utils mpc nfs-common cifs-utils gnupg \
+  meson ninja-build g++ pkg-config libfmt-dev libasound2-dev libflac-dev libid3tag0-dev libsqlite3-dev \
+  libcurl4-gnutls-dev libnfs-dev libupnp-dev libsoxr-dev libsystemd-dev libmpg123-dev libvorbis-dev libopus-dev \
+  libavformat-dev libavcodec-dev libavutil-dev libicu-dev libpcre2-dev libexpat1-dev libsamplerate0-dev \
+  libwavpack-dev libsndfile1-dev >>"$LOG" 2>&1 || die "apt-get failed (see $LOG)"
+info "done"
+if curl -s -m 5 "$SERVER/api/library" -o /dev/null; then info "OPPO USB Music answers at $SERVER"; else warn "OPPO USB Music does not answer at $SERVER (the install goes on)"; fi
+
+# ---------------------------------------------------------------------------------------------- user, folders
+id "$MPD_USER" >/dev/null 2>&1 || useradd --system --home-dir /var/lib/mpd --no-create-home --shell /usr/sbin/nologin "$MPD_USER"
+usermod -a -G audio "$MPD_USER"
+install -d -o "$MPD_USER" -g audio /var/lib/mpd /var/lib/mpd/music /var/lib/mpd/playlists
+install -d "$MOUNT"
+
+# ---------------------------------------------------------------------------------------------- music share
+say "Mounting the music share ($MUSIC), read only"
+REST=${MUSIC#*://}; HOST=${REST%%/*}; PATH_PART=/${REST#*/}
+[ "$PATH_PART" != "/$REST" ] || die "--music: the share's path is missing ($MUSIC)"
+sed -i "\#[[:space:]]$MOUNT[[:space:]]#d" /etc/fstab
+case "$MUSIC" in
+  nfs://*)
+    echo "$HOST:$PATH_PART $MOUNT nfs ro,soft,nofail,_netdev,x-systemd.automount 0 0" >>/etc/fstab ;;
+  smb://*)
+    CRED=/etc/oppo-usb-music-smb
+    if [ -n "$SMB_USER" ]; then
+      read -r -s -p "   SMB password for $SMB_USER: " SMB_PASS </dev/tty; echo
+      umask 077; printf 'username=%s\npassword=%s\n' "$SMB_USER" "$SMB_PASS" >"$CRED"; umask 022
+      OPTS="credentials=$CRED"
+    else
+      OPTS="guest"
+    fi
+    echo "//$HOST$PATH_PART $MOUNT cifs ro,$OPTS,iocharset=utf8,nofail,_netdev,x-systemd.automount 0 0" >>/etc/fstab ;;
+esac
+systemctl daemon-reload
+umount "$MOUNT" 2>/dev/null || true
+if mount "$MOUNT" >>"$LOG" 2>&1 && [ -n "$(ls -A "$MOUNT" 2>/dev/null)" ]; then
+  info "mounted: $(ls "$MOUNT" | head -8 | tr '\n' ' ')"
+else
+  warn "the share could not be mounted now (see $LOG); it is in /etc/fstab and mounted on first use"
+fi
+
+# ---------------------------------------------------------------------------------------------- MPD (SACD build)
+say "MPD with SACD disc images (built from source: 30-60 min on a Raspberry Pi 4)"
+if /usr/local/bin/mpd --version 2>/dev/null | grep -q sacdiso && [ -z "${REBUILD_MPD:-}" ]; then
+  info "already installed: $(/usr/local/bin/mpd --version | head -1) (REBUILD_MPD=1 to build it again)"
+else
+  MPD_SRC=/usr/local/src/MPD-sacd sh "$HERE/build-mpd-sacd.sh" >>"$LOG" 2>&1 || die "MPD did not build (see $LOG)"
+  info "$(/usr/local/bin/mpd --version | head -1)"
+fi
+install -d /usr/local/etc
+install -m 644 "$HERE/mpd.conf" /usr/local/etc/mpd.conf
+if [ "$DSP" = 1 ]; then
+  cat >>/usr/local/etc/mpd.conf <<'EOF'
+
+# The DSP path (CamillaDSP through its ALSA plugin), off by default: the output above stays bit-perfect and
+# DSD native. OPPO USB Music switches between the two, track by track (PCM through the DSP, DSD always direct).
+audio_output {
+    type            "alsa"
+    name            "OPPO (DSP)"
+    device          "camilladsp"
+    mixer_type      "none"
+    dop             "no"
+    auto_resample   "no"
+    auto_channels   "no"
+    auto_format     "no"
+    enabled         "no"
+}
+EOF
+fi
+sed "s/^User=.*/User=$MPD_USER/" "$HERE/mpd.service" >/etc/systemd/system/mpd.service
+systemctl disable --now mpd.socket >/dev/null 2>&1 || true
+
+# ---------------------------------------------------------------------------------------------- the agent
+say "The agent (port 8095)"
+install -d /usr/local/lib/oppo-pi-agent
+install -m 755 "$HERE/agent/oppo-pi-agent.py" "$HERE/agent/cdsp-config" /usr/local/lib/oppo-pi-agent/
+install -m 755 "$HERE/agent/oppo-source" "$HERE/agent/oppo-spotify-event" /usr/local/bin/
+cat >/etc/default/oppo-pi-agent <<EOF
+# oppo-pi-agent (written by install.sh)
+OPPO_MUSIC_URL=$SERVER
+CARD=$CARD
+MUSIC_MOUNT=$MOUNT
+EOF
+install -m 644 "$HERE/agent/oppo-pi-agent.service" /etc/systemd/system/oppo-pi-agent.service
+
+# ---------------------------------------------------------------------------------------------- CamillaDSP
+if [ "$DSP" = 1 ]; then
+  say "CamillaDSP $CAMILLA_VERSION and its ALSA plugin"
+  if ! /usr/local/bin/camilladsp --version 2>/dev/null | grep -q "$CAMILLA_VERSION"; then
+    TMP=$(mktemp -d)
+    curl -fsSL -o "$TMP/c.tar.gz" "https://github.com/HEnquist/camilladsp/releases/download/v$CAMILLA_VERSION/camilladsp-linux-$CAMILLA_ARCH.tar.gz" \
+      || die "CamillaDSP could not be downloaded"
+    tar -xzf "$TMP/c.tar.gz" -C "$TMP" && install -m 755 "$TMP/camilladsp" /usr/local/bin/camilladsp
+    rm -rf "$TMP"
+  fi
+  info "$(/usr/local/bin/camilladsp --version)"
+  SRC=/usr/local/src/alsa_cdsp
+  [ -d "$SRC/.git" ] || git clone -q https://github.com/scripple/alsa_cdsp.git "$SRC"
+  git -C "$SRC" checkout -q -f "$ALSA_CDSP_REV"
+  git -C "$SRC" apply "$HERE/dsp/alsa_cdsp-v4-formats.patch"     # CamillaDSP 2+ sample format names
+  make -C "$SRC" >>"$LOG" 2>&1 || die "the CamillaDSP ALSA plugin did not build (see $LOG)"
+  PLUGDIR=$(pkg-config --variable=libdir alsa)/alsa-lib
+  install -d "$PLUGDIR"
+  install -m 644 "$SRC/libasound_module_pcm_cdsp.so" "$PLUGDIR/"
+  install -d -o "$MPD_USER" -g audio /usr/local/etc/camilladsp
+  if [ -f /etc/asound.conf ] && ! grep -q "pcm.camilladsp" /etc/asound.conf; then cp /etc/asound.conf /etc/asound.conf.before-oppo-usb-music; fi
+  install -m 644 "$HERE/dsp/asound.conf" /etc/asound.conf
+  info "plugin in $PLUGDIR, ALSA device \"camilladsp\""
+fi
+
+# ---------------------------------------------------------------------------------------------- renderers
+if [ "$AIRPLAY" = 1 ]; then
+  say "AirPlay (shairport-sync)"
+  apt-get install -y -qq shairport-sync >>"$LOG" 2>&1 || die "shairport-sync did not install"
+  [ -f /etc/shairport-sync.conf.orig ] || cp /etc/shairport-sync.conf /etc/shairport-sync.conf.orig
+  cat >/etc/shairport-sync.conf <<EOF
+// OPPO USB Music: AirPlay to the OPPO UDP-205's USB DAC (the original file: /etc/shairport-sync.conf.orig)
+general = {
+	name = "$NAME";
+	output_backend = "alsa";
+	ignore_volume_control = "yes";   // the amplifier sets the volume: the DAC gets the full signal
+};
+sessioncontrol = {
+	run_this_before_play_begins = "/usr/local/bin/oppo-source airplay start";
+	run_this_after_play_ends = "/usr/local/bin/oppo-source airplay stop";
+	wait_for_completion = "yes";
+	allow_session_interruption = "yes";
+	session_timeout = 20;
+};
+alsa = {
+	output_device = "hw:CARD=$CARD,DEV=0";
+	output_format = "S32";
+};
+metadata = {
+	enabled = "yes";
+	include_cover_art = "yes";
+	pipe_name = "/tmp/shairport-sync-metadata";
+	pipe_timeout = 5000;
+};
+EOF
+  systemctl enable shairport-sync >/dev/null 2>&1
+fi
+
+if [ "$SPOTIFY" = 1 ]; then
+  say "Spotify Connect (raspotify)"
+  if ! dpkg -s raspotify >/dev/null 2>&1; then
+    curl -fsSL https://dtcooper.github.io/raspotify/key.asc -o /usr/share/keyrings/raspotify_key.asc
+    echo "deb [signed-by=/usr/share/keyrings/raspotify_key.asc] https://dtcooper.github.io/raspotify raspotify main" >/etc/apt/sources.list.d/raspotify.list
+    apt-get update -qq >>"$LOG" 2>&1
+    apt-get install -y -qq raspotify >>"$LOG" 2>&1 || die "raspotify did not install"
+  fi
+  [ -f /etc/raspotify/conf.orig ] || cp /etc/raspotify/conf /etc/raspotify/conf.orig
+  cat >/etc/raspotify/conf <<EOF
+# OPPO USB Music: Spotify Connect to the OPPO UDP-205's USB DAC (the original file: /etc/raspotify/conf.orig)
+LIBRESPOT_NAME="$NAME"
+LIBRESPOT_BACKEND=alsa
+LIBRESPOT_DEVICE=hw:CARD=$CARD,DEV=0
+LIBRESPOT_FORMAT=S32
+LIBRESPOT_BITRATE=320
+LIBRESPOT_DEVICE_TYPE=avr
+LIBRESPOT_VOLUME_CTRL=fixed
+LIBRESPOT_ONEVENT=/usr/local/bin/oppo-spotify-event
+LIBRESPOT_QUIET=
+LIBRESPOT_DISABLE_AUDIO_CACHE=
+LIBRESPOT_DISABLE_CREDENTIAL_CACHE=
+TMPDIR=/tmp
+EOF
+  systemctl enable raspotify >/dev/null 2>&1
+fi
+
+if [ "$UPNP" = 1 ]; then
+  say "UPnP renderer (upmpdcli)"
+  if ! dpkg -s upmpdcli >/dev/null 2>&1; then
+    case "$OS_ID" in raspbian) DIST=raspbian ;; *) [ "$ARCH" = aarch64 ] && DIST=raspbian || DIST=debian ;; esac
+    curl -fsSL https://www.lesbonscomptes.com/pages/lesbonscomptes.gpg -o /usr/share/keyrings/lesbonscomptes.gpg
+    printf 'Types: deb\nURIs: http://www.lesbonscomptes.com/upmpdcli/downloads/%s/\nSuites: %s\nComponents: main\nSigned-By: /usr/share/keyrings/lesbonscomptes.gpg\n' \
+      "$DIST" "$OS_CODENAME" >/etc/apt/sources.list.d/upmpdcli.sources
+    # only what is asked for from that repository (it also has an mpd package: ours is built from source)
+    printf 'Package: *\nPin: origin www.lesbonscomptes.com\nPin-Priority: 100\n' >/etc/apt/preferences.d/lesbonscomptes
+    apt-get update -qq >>"$LOG" 2>&1
+    apt-get install -y -qq upmpdcli >>"$LOG" 2>&1 || die "upmpdcli did not install"
+  fi
+  SED_NAME=$(printf '%s' "$NAME" | sed 's/[\\/&|]/\\&/g')
+  sed -i "s|^#\?\s*friendlyname\s*=.*|friendlyname = $SED_NAME|; s/^#\?\s*mpdhost\s*=.*/mpdhost = localhost/; s/^#\?\s*mpdport\s*=.*/mpdport = 6600/; s/^#\?\s*checkcontentformat\s*=.*/checkcontentformat = 0/" /etc/upmpdcli.conf
+  systemctl enable upmpdcli >/dev/null 2>&1
+fi
+
+# ---------------------------------------------------------------------------------------------- start
+say "Starting"
+systemctl daemon-reload
+systemctl enable mpd oppo-pi-agent >/dev/null 2>&1
+systemctl restart mpd oppo-pi-agent
+for s in shairport-sync raspotify upmpdcli; do systemctl is-enabled "$s" >/dev/null 2>&1 && systemctl restart "$s" || true; done
+sleep 3
+OK=1
+systemctl is-active --quiet mpd && info "MPD: running ($(mpc version 2>/dev/null || echo '?'))" || { warn "MPD is not running: journalctl -u mpd"; OK=0; }
+systemctl is-active --quiet oppo-pi-agent && curl -s -m 3 http://127.0.0.1:8095/status >/dev/null \
+  && info "agent: running" || { warn "the agent does not answer: journalctl -u oppo-pi-agent"; OK=0; }
+mpc outputs 2>/dev/null | sed 's/^/   /' || true
+
+IP=$(hostname -I 2>/dev/null | awk '{print $1}')
+say "Done"
+info "In OPPO USB Music: Settings > USB player > address: $(hostname).local or $IP, then Test and Save."
+info "The libraries you tick there are linked into MPD's music folder by the agent and indexed by themselves."
+[ "$OK" = 1 ] || warn "something did not start: see above and $LOG"

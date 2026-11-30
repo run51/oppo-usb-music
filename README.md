@@ -59,8 +59,10 @@ path down to the OPPO's DAC, and drives the OPPO, the amplifier and the volume.
 2. **The server**: on Unraid, `sh install.sh` from `server/` adds the app and its Docker template; elsewhere, run
    `python:3.13-alpine` with `server/` mounted on `/app`, your music on `/music` and a data folder on `/data`
    (`python /app/server.py`, port 8098). Then open the page: the settings are there.
-3. **The USB player**: a one-step installer is on its way (MPD with SACD support built for you, the agent, CamillaDSP,
-   the optional renderers). Until then, `player/README.md` describes the setup.
+3. **The USB player**: on a fresh Raspberry Pi OS Lite (64-bit) or Debian, clone this repository and run
+   `sudo ./install.sh --server http://<server>:8098 --music nfs://<nas>/<music>` from `player/` (add `--airplay`,
+   `--spotify`, `--upnp` for the renderers). It builds MPD with SACD support and installs the agent and CamillaDSP;
+   see [`player/README.md`](player/README.md). Then give the app the player's address in Settings > USB player.
 4. **The Android app** (optional): the APK comes with each release.
 
 ## Screenshots

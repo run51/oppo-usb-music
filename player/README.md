@@ -1,33 +1,50 @@
-# Raspberry Pi with MPD for OPPO USB Music
+# The USB player
 
-A Raspberry Pi (a Pi 4 is enough) plugged by USB into the OPPO UDP-205's USB DAC input, with the multichannel USB
-firmware ([OPPO UDP-205 USB DAC 7.1](https://github.com/run51/oppo-udp205-usb-dac-7.1)): MPD plays everything that
-OPPO USB Music starts (library files, SACD disc images in either area, Tidal), the OPPO being the DAC. OPPO USB Music only
-needs the Pi's address (setting `pi_host`, e.g. `oppo-pi.localdomain`).
+A small 64-bit Linux computer (a Raspberry Pi 4 or 5 is enough, or a mini PC) plugged by USB into the OPPO UDP-205's
+USB DAC input, with the multichannel USB firmware
+([OPPO UDP-205 USB DAC 7.1](https://github.com/run51/oppo-udp205-usb-dac-7.1)). MPD plays everything OPPO USB Music
+starts (library files, SACD disc images in either area, Tidal, radio), the OPPO being the DAC.
 
-## What runs on the Pi
+## Installation
 
-- Raspberry Pi OS Lite (64-bit), Ethernet, SSH.
-- The music share mounted read-only, and a folder with links named like OPPO USB Music's libraries, so that MPD's URIs are
-  the tracks' paths relative to the music root:
+On a fresh Raspberry Pi OS Lite (64-bit) or Debian 12/13, on Ethernet, with SSH:
 
-      # /etc/fstab
-      192.168.1.20:/volume1/music /mnt/musique nfs ro,soft,nofail,_netdev,x-systemd.automount,vers=4.2 0 0
+    sudo apt install -y git
+    git clone https://github.com/run51/oppo-usb-music.git
+    cd oppo-usb-music/player
+    sudo ./install.sh --server http://192.168.1.20:8098 --music nfs://192.168.1.20/volume1/music
 
-      sudo install -d -o $USER -g audio /var/lib/mpd /var/lib/mpd/playlists /var/lib/mpd/music
-      ln -s "/mnt/musique/Music MCH" "/var/lib/mpd/music/Music MCH"     # one link per library
+Then, in OPPO USB Music: Settings > USB player > the address the installer prints, Test, Save.
 
-- MPD, SACD build ([manisiutkin/MPD](https://github.com/manisiutkin/MPD), by the author of foobar2000's SACD decoder)
-  with `mpd-oppo.patch`, built by `build-mpd-sacd.sh` (build dependencies: git meson ninja-build g++ pkg-config
-  libfmt-dev libasound2-dev libflac-dev libid3tag0-dev libsqlite3-dev libcurl4-gnutls-dev libnfs-dev libupnp-dev
-  libsoxr-dev libsystemd-dev libmpg123-dev libvorbis-dev libopus-dev libavformat-dev libavcodec-dev libavutil-dev
-  libicu-dev libpcre2-dev libexpat1-dev libsamplerate0-dev libwavpack-dev libsndfile1-dev).
-- `mpd.conf` in /usr/local/etc (ALSA output on the OPPO, no software volume, native DSD, never DoP) and `mpd.service`
-  in /etc/systemd/system.
+| Option | |
+|---|---|
+| `--server URL` | OPPO USB Music's address |
+| `--music URL` | the music share, read only: `nfs://host/export/path` or `smb://host/share[/path]` |
+| `--smb-user NAME` | SMB user (its password is asked; without it the share is mounted as a guest) |
+| `--name NAME` | the name AirPlay, Spotify and UPnP show (default: OPPO UDP-205) |
+| `--airplay` `--spotify` `--upnp` | optional renderers: shairport-sync, raspotify, upmpdcli |
+| `--no-dsp` | no CamillaDSP |
+| `--yes` | no questions |
+
+What it installs:
+
+- the music share in `/etc/fstab`, mounted on `/mnt/music` on first use;
+- MPD with SACD and DVD-Audio disc images, built from source with this project's patch (`build-mpd-sacd.sh`, about
+  30 to 60 minutes on a Raspberry Pi 4), `mpd.conf` in `/usr/local/etc` and its service, run as the `mpd` user;
+- the agent (port 8095), which links OPPO USB Music's libraries into MPD's music folder, hands the DAC over between
+  MPD and the renderers, and tells the server;
+- CamillaDSP 4.1.3 and its ALSA plugin (`dsp/`): the parametric EQ and the upsampling, used only for the tracks that
+  need them; DSD always goes straight to the OPPO;
+- the renderers asked for.
+
+Run it again to update, or to add a renderer: what is there is kept or refreshed (`REBUILD_MPD=1` builds MPD again).
+Its log is `/var/log/oppo-usb-music-install.log`.
 
 A Pi 4 decodes DST multichannel SACD areas with about a third of its CPU; give it a heatsink.
 
 ## mpd-oppo.patch
+
+Applied to [manisiutkin/MPD](https://github.com/manisiutkin/MPD) (by the author of foobar2000's SACD decoder):
 
 1. ALSA: the channel count is chosen before the sample format (a multichannel USB DAC offers different formats per
    channel count), and when the exact count is not offered, the smallest larger one instead of the nearest one (4.0
