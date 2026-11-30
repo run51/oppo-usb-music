@@ -11,6 +11,13 @@ on:
       - .github/ci/fakepi/**
       - .github/ci/test-assistant.sh
       - .github/workflows/assistant.yml
+  # A change of player/mpd-oppo.patch (or of the MPD build) makes new packages: until they are published, the
+  # installer builds MPD itself and the test fails ("MPD did not come from the package"). The test runs again
+  # once they are.
+  workflow_run:
+    workflows: ["MPD packages"]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -24,6 +31,7 @@ jobs:
   assistant:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     steps:
       - uses: actions/checkout@v4
       - name: The MPD packages of the release
