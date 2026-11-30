@@ -9531,6 +9531,182 @@ class Updates:
 
 
 
+# ------------------------------------------------------------------------------------------ first-setup assistant
+
+def setup_prefixes(client_host=""):
+    """The /24 networks to look into: the page's own (the address it opened the server with), then the settings'."""
+    out = []
+    if re.match(r"^\d+\.\d+\.\d+\.\d+$", client_host or "") and not client_host.startswith(("127.", "172.17.")):
+        out.append(client_host.rsplit(".", 1)[0])
+    for p in lan_prefixes():
+        if p not in out:
+            out.append(p)
+    return out[:3]
+
+
+def setup_probe23(ip):
+    """What answers on port 23 at ip: the OPPO's IP control (#QPW), a Denon's (PW?), a Telnet server, or nothing."""
+    try:
+        s = socket.create_connection((ip, 23), timeout=0.6)
+    except OSError:
+        return None
+    with s:
+        try:
+            s.settimeout(1.2)
+            s.sendall(b"#QPW\r")
+            data = b""
+            end = time.time() + 1.2
+            while time.time() < end:
+                try:
+                    chunk = s.recv(512)
+                except socket.timeout:
+                    break
+                if not chunk:
+                    break
+                data += chunk
+                if data[:1] == b"\xff":
+                    return {"ip": ip, "kind": "telnet"}
+                if b"@QPW" in data or b"@OK" in data:
+                    text = data.decode("latin-1")
+                    return {"ip": ip, "kind": "oppo", "power": "on" if " ON" in text.upper() else "off"}
+            s.sendall(b"PW?\r")
+            end = time.time() + 1.2
+            while time.time() < end:
+                try:
+                    chunk = s.recv(512)
+                except socket.timeout:
+                    break
+                if not chunk:
+                    break
+                data += chunk
+                text = data.decode("latin-1")
+                if "PW" in text and ("ON" in text or "STANDBY" in text):
+                    return {"ip": ip, "kind": "denon", "power": "on" if "PWON" in text else "standby"}
+        except OSError:
+            pass
+    return {"ip": ip, "kind": "other"}
+
+
+def port_open(ip, port, timeout=0.8):
+    try:
+        with socket.create_connection((ip, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def oppo_checks(ip):
+    """What the assistant says about an OPPO: IP control, the player patch (vidinfo / its /dac71 route), SSH."""
+    log_lines, out = [], {"ip": ip}
+    r = probe_ip_control(ip, "")
+    out["ip_control"] = r.get("code")
+    out["power"] = r.get("power")
+    log_lines.append("%s:23  #QPW → %s" % (ip, r.get("detail") or r.get("code")))
+    out["vidinfo"] = port_open(ip, VIDINFO_PORT or 8436)
+    out["patch"] = None
+    if out["vidinfo"]:
+        try:
+            with urllib.request.urlopen("http://%s:%d/dac71" % (ip, VIDINFO_PORT or 8436), timeout=3) as resp:
+                out["patch"] = json.load(resp)
+            log_lines.append("GET :%d/dac71 → %s" % (VIDINFO_PORT or 8436, json.dumps(out["patch"])))
+        except Exception as ex:          # noqa: BLE001 - an older vidinfo, or oppo-dv-mkv's: no /dac71 route
+            log_lines.append("GET :%d/dac71 → %s (vidinfo answers)" % (VIDINFO_PORT or 8436, getattr(ex, "code", "no route")))
+    else:
+        log_lines.append("port %d (vidinfo) → closed" % (VIDINFO_PORT or 8436))
+    out["ssh"] = port_open(ip, 22)
+    log_lines.append("port 22 (SSH of the jailbreak) → %s" % ("open" if out["ssh"] else "closed"))
+    out["log"] = log_lines
+    return out
+
+
+class FirstSetup:
+    """The first-setup assistant (#/setup): finds the OPPO and a Denon on port 23, checks them, and saves the
+    settings it gathered in one go (the USB player has its own assistant, PlayerSetup)."""
+    lock = threading.Lock()
+    state = {"phase": "idle"}
+
+    @classmethod
+    def scan(cls, client_host):
+        with cls.lock:
+            if cls.state.get("phase") == "scanning":
+                return dict(cls.state)
+            cls.state = {"phase": "scanning", "started": time.time()}
+
+        def work():
+            prefixes = setup_prefixes(client_host)
+            ips = ["%s.%d" % (p, i) for p in prefixes for i in range(1, 255)]
+            found = []
+            with concurrent.futures.ThreadPoolExecutor(64) as pool:
+                for r in pool.map(setup_probe23, ips):
+                    if r and r["kind"] != "other":
+                        found.append(r)
+            log_lines = ["look on %s, port 23 (IP control)" % ", ".join(p + ".0/24" for p in prefixes) if prefixes
+                         else "no network to look into: give the OPPO's address"]
+            log_lines += ["%s:23 → %s%s" % (r["ip"], r["kind"], (" (" + r["power"] + ")") if r.get("power") else "") for r in found]
+            oppos = [r for r in found if r["kind"] == "oppo"]
+            checks = oppo_checks(oppos[0]["ip"]) if oppos else None
+            if checks:
+                log_lines += checks.pop("log")
+            with cls.lock:
+                cls.state = {"phase": "scanned", "prefixes": prefixes, "oppos": oppos,
+                             "denons": [r for r in found if r["kind"] == "denon"],
+                             "telnet": [r["ip"] for r in found if r["kind"] == "telnet"], "oppo": checks,
+                             "log": log_lines, "finished": time.time()}
+        threading.Thread(target=work, daemon=True).start()
+        return dict(cls.state)
+
+    @classmethod
+    def check_oppo(cls, ip):
+        checks = oppo_checks(ip)
+        with cls.lock:
+            cls.state = dict(cls.state, oppo=dict(checks), log=(cls.state.get("log") or []) + checks["log"])
+        return dict(cls.state)
+
+    @classmethod
+    def view(cls):
+        with cls.lock:
+            return dict(cls.state)
+
+
+def setup_state():
+    """Settings > Installation state, and the assistant's starting point: what is set up and how it is."""
+    st = {k: SETTINGS[k] for k in DEFAULTS}
+    out = {"configured": CONFIGURED, "settings": st, "folders": music_folders(), "version": VERSION,
+           "denon_sources": list(DENON_SOURCES)}
+    if OPPO_HOST:
+        out["oppo"] = oppo_checks(OPPO_HOST)
+    player = {"host": SETTINGS["pi_host"] or None, "version": Updates.player_version(), "agent": None}
+    if PI:
+        try:
+            player["agent"] = PI.agent_call("/status")
+        except Exception:                # noqa: BLE001
+            player["agent"] = None
+    a = player["agent"] or {}
+    player["usb_dac"] = a.get("usb_dac")
+    player["usb_dac_known"] = "usb_dac" in a          # an older agent does not say
+    if a.get("version"):
+        player["version"] = a["version"]
+    out["player"] = player
+    if DENON:
+        out["denon"] = probe_denon(SETTINGS["denon_address"])
+    return out
+
+
+def setup_save(body):
+    """The assistant's settings, over the current ones, checked like the settings page's, then saved (restart)."""
+    current = read_json_file(SETTINGS_FILE, None) or {k: SETTINGS[k] for k in DEFAULTS}
+    merged = dict(current)
+    for key in ("oppo_host", "libraries", "denon_address", "denon_analog_input", "denon_multich_input",
+                "volume_control", "tidal_enabled", "radio_country"):
+        if key in body:
+            merged[key] = body[key]
+    settings, error = clean_settings(merged)
+    if error:
+        return None, error
+    save_settings_and_restart(settings)
+    return settings, None
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "OppoMusic/" + VERSION
 
@@ -10036,6 +10212,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(settings_view())
         if url.path == "/api/player/setup":
             return self.send_json(PlayerSetup.view())
+        if url.path == "/api/setup/state":
+            return self.send_json(setup_state())
+        if url.path == "/api/setup/scan":
+            return self.send_json(FirstSetup.view())
         if url.path == "/api/updates":
             return self.send_json(Updates.view())
         if url.path == "/api/favorites":
@@ -10166,6 +10346,18 @@ class Handler(BaseHTTPRequestHandler):
                           else "page" if "Mozilla" in agent else "other client (%s)" % agent[:40])
                 log("key from the %s:" % origin, str(body.get("key", ""))[:20])
                 return self.send_json({"ok": True, "reply": OPPO.key(str(body.get("key", "")))})
+            if url.path == "/api/setup/scan":
+                return self.send_json(FirstSetup.scan(str(body.get("host") or "")))
+            if url.path == "/api/setup/oppo":
+                ip = str(body.get("ip") or "").strip()
+                if not HOST_RE.match(ip):
+                    return self.send_json({"error": "bad_address"}, 400)
+                return self.send_json(FirstSetup.check_oppo(ip))
+            if url.path == "/api/setup/save":
+                settings, error = setup_save(body)
+                if error:
+                    return self.send_json({"error": error}, 400)
+                return self.send_json({"ok": True, "restarting": True})
             if url.path == "/api/pi/hello":
                 return self.send_json(pi_hello(body, self.client_address[0]))
             if url.path.startswith("/api/player/"):

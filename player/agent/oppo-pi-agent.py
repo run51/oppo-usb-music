@@ -136,6 +136,30 @@ def notify():
     threading.Thread(target=send, daemon=True).start()
 
 
+def usb_dac():
+    """The OPPO's USB chip as the USB bus sees it: its product name and firmware version (bcdDevice), e.g.
+    "OPPO UDP-205 USB DAC 7.1" 3.40 (this project's firmware) or OPPO's own 1.18."""
+    base = "/sys/bus/usb/devices"
+    try:
+        for d in os.listdir(base):
+            p = os.path.join(base, d)
+            try:
+                with open(os.path.join(p, "idVendor")) as f:
+                    if f.read().strip().lower() != "22d9":
+                        continue
+                with open(os.path.join(p, "bcdDevice")) as f:
+                    bcd = f.read().strip()
+                with open(os.path.join(p, "product")) as f:
+                    product = f.read().strip()
+            except OSError:
+                continue
+            return {"product": product, "version": "%d.%02d" % (int(bcd[:2]), int(bcd[2:])) if len(bcd) == 4 and bcd.isdigit() else bcd,
+                    "multichannel": "7.1" in product}
+    except OSError:
+        pass
+    return None
+
+
 def hello():
     """At start: tells OPPO USB Music this player is here and its version (a new player shows up by itself in its
     settings). Tried for a while: the server may start later."""
@@ -486,7 +510,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.split("?")[0]
         if path == "/status":
-            return self.send(200, dict(view(), version=VERSION))
+            return self.send(200, dict(view(), version=VERSION, usb_dac=usb_dac()))
         if path.startswith("/cover/") and path[7:] in covers:
             ctype, data, _ = covers[path[7:]]
             return self.send(200, data, ctype)
