@@ -1,6 +1,7 @@
 # Builds MPD (SACD build + mpd-oppo.patch) as Debian packages, so that install.sh does not compile it on the player.
-# Each package is built in a clean Debian container, then installed and run in another one. The packages go to the
-# "mpd-packages" release (install.sh downloads them from there); the result of each run goes to the "ci-status" branch.
+# Each package is built in a clean Debian container, installed and run in another one, and install.sh is run with it
+# in a third one. The packages go to the "mpd-packages" release (install.sh downloads them from there); the result of
+# each run goes to the "ci-status" branch. Debian 13 (trixie) only: MPD 0.25 needs gcc 13+, Debian 12 has gcc 12.
 name: MPD packages
 
 on:
@@ -13,6 +14,8 @@ on:
       - player/mpd-deb.sh
       - player/mpd-pkg-id.sh
       - .github/ci/test-mpd-package.sh
+      - .github/ci/test-installer.sh
+      - player/install.sh
       - .github/workflows/mpd-packages.yml
   workflow_dispatch:
 
@@ -29,11 +32,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        release: [trixie, bookworm]
+        release: [trixie]
         arch: [arm64, amd64]
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
-    # Debian 12 is a trial: MPD 0.25 wants C++23 and Debian 12 has gcc 12
-    continue-on-error: ${{ matrix.release == 'bookworm' }}
     timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
@@ -56,10 +57,41 @@ jobs:
           path: out/
           if-no-files-found: ignore
 
-  publish:
+  installer:
     needs: build
+    name: install.sh ${{ matrix.release }} ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        release: [trixie]
+        arch: [arm64, amd64]
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: mpd-${{ matrix.release }}-${{ matrix.arch }}
+          path: out
+      - name: Run install.sh in a clean Debian
+        run: |
+          set -o pipefail
+          mkdir -p log
+          docker run --rm -v "$PWD:/src:ro" -v "$PWD/out:/out:ro" debian:${{ matrix.release }} \
+            sh /src/.github/ci/test-installer.sh ${{ matrix.release }} ${{ matrix.arch }} \
+            2>&1 | tee log/installer-${{ matrix.release }}-${{ matrix.arch }}.log
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer-${{ matrix.release }}-${{ matrix.arch }}
+          path: log/
+          if-no-files-found: ignore
+
+  publish:
+    needs: [build, installer]
     runs-on: ubuntu-24.04
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           pattern: mpd-*
@@ -70,6 +102,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
+          REV=$(sed -n 's/^REV="\([0-9a-f]*\)".*/\1/p' player/build-mpd-sacd.sh)
           cd dist
           # only the packages whose test passed
           debs=""
@@ -85,20 +118,23 @@ jobs:
             echo "\`player/install.sh\` downloads the package of the player's Debian release and architecture from here."
             echo
             for d in $debs; do echo "- \`$d\`: $(sed -n 's/^version: *//p' "${d%.deb}.txt")"; done
+            echo
+            echo "Source: [manisiutkin/MPD](https://github.com/manisiutkin/MPD) at \`$REV\` with \`player/mpd-oppo.patch\`,"
+            echo "built by \`player/build-mpd-sacd.sh\` (MPD is GPL-2.0-or-later)."
           } > notes.md
           gh release delete mpd-packages --yes --cleanup-tag || true
           gh release create mpd-packages --target "$GITHUB_SHA" --title "MPD packages (SACD build)" \
             --latest=false --notes-file notes.md $debs SHA256SUMS
 
   status:
-    needs: [build, publish]
+    needs: [build, installer, publish]
     if: always()
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          pattern: mpd-*
+          pattern: '*-trixie-*'
           path: dist
           merge-multiple: true
       - name: Write the result to the ci-status branch
@@ -108,9 +144,9 @@ jobs:
             echo "# MPD packages"
             echo
             echo "Run $GITHUB_RUN_ID, commit $GITHUB_SHA, $(date -u '+%F %H:%M UTC')"
-            echo "build: ${{ needs.build.result }}, publish: ${{ needs.publish.result }}"
+            echo "build: ${{ needs.build.result }}, install.sh: ${{ needs.installer.result }}, publish: ${{ needs.publish.result }}"
             for i in dist/*.txt; do [ -f "$i" ] && { echo; echo '```'; cat "$i"; echo '```'; }; done
-            for t in dist/test-*.log; do [ -f "$t" ] && { echo; echo "## $(basename "$t")"; echo '```'; tail -20 "$t"; echo '```'; }; done
+            for t in dist/test-*.log dist/installer-*.log; do [ -f "$t" ] && { echo; echo "## $(basename "$t")"; echo '```'; tail -20 "$t"; echo '```'; }; done
             for b in dist/build-*.log; do [ -f "$b" ] && { echo; echo "## $(basename "$b") (end)"; echo '```'; tail -25 "$b"; echo '```'; }; done
           } > /tmp/status/STATUS.md
           for f in dist/*.log; do [ -f "$f" ] && tail -400 "$f" > "/tmp/status/logs/$(basename "$f")"; done

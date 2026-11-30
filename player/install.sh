@@ -1,5 +1,5 @@
 #!/bin/bash
-# OPPO USB Music - USB player installer (Raspberry Pi OS Lite 64-bit / Debian 12-13, arm64 or amd64).
+# OPPO USB Music - USB player installer (Raspberry Pi OS Lite 64-bit / Debian 13 or later, arm64 or amd64).
 #
 #   sudo ./install.sh --server http://192.168.1.20:8098 --music nfs://192.168.1.20/volume1/music [options]
 #
@@ -67,7 +67,12 @@ OS_ID=$(. /etc/os-release; echo "${ID:-}")
 OS_CODENAME=$(. /etc/os-release; echo "${VERSION_CODENAME:-}")
 OS_PRETTY=$(. /etc/os-release; echo "${PRETTY_NAME:-unknown}")
 case "$OS_ID" in debian|raspbian) ;; *) warn "made for Debian / Raspberry Pi OS; this is $OS_PRETTY" ;; esac
-case "$OS_CODENAME" in bookworm|trixie) ;; *) warn "tested on Debian 12 (bookworm) and 13 (trixie); this is ${OS_CODENAME:-?}" ;; esac
+case "$OS_CODENAME" in
+  trixie) ;;
+  buster|bullseye|bookworm)   # MPD 0.25 is C++23: gcc 13 or later
+    die "Debian 13 (trixie) or later is needed, this is $OS_PRETTY (on a Raspberry Pi: the current Raspberry Pi OS Lite 64-bit)" ;;
+  *) warn "tested on Debian 13 (trixie); this is ${OS_CODENAME:-?}" ;;
+esac
 DEB_ARCH=$(dpkg --print-architecture)    # not uname: a 32-bit Raspberry Pi OS can run a 64-bit kernel
 case "$DEB_ARCH" in
   arm64) CAMILLA_ARCH=aarch64 ;;

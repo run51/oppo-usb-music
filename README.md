@@ -46,7 +46,8 @@ path down to the OPPO's DAC, and drives the OPPO, the amplifier and the volume.
 - **An OPPO UDP-205** (the UDP-203 has no USB DAC) running the multichannel USB firmware
   [OPPO UDP-205 USB DAC 7.1](https://github.com/run51/oppo-udp205-usb-dac-7.1), and its player patch for channels
   3–8 (jailbroken player). The patch also brings `vidinfo`, which the signal path reads.
-- **A USB player**: a Raspberry Pi 4 or 5 (2 GB is plenty; give it a heatsink) or any small 64-bit Linux computer,
+- **A USB player**: a Raspberry Pi 4 or 5 (2 GB is plenty; give it a heatsink) or any small 64-bit computer, with
+  Raspberry Pi OS Lite 64-bit or Debian 13 or later,
   on Ethernet, plugged into the OPPO's USB DAC input.
 - **A server for the app**: any Docker host that sees your music (a NAS, Unraid: a template is included).
 - **Your music shared read-only** (NFS or SMB) so the USB player reads the same folder.
@@ -59,10 +60,11 @@ path down to the OPPO's DAC, and drives the OPPO, the amplifier and the volume.
 2. **The server**: on Unraid, `sh install.sh` from `server/` adds the app and its Docker template; elsewhere, run
    `python:3.13-alpine` with `server/` mounted on `/app`, your music on `/music` and a data folder on `/data`
    (`python /app/server.py`, port 8098). Then open the page: the settings are there.
-3. **The USB player**: on a fresh Raspberry Pi OS Lite (64-bit) or Debian, clone this repository and run
+3. **The USB player**: on a fresh Raspberry Pi OS Lite (64-bit) or Debian 13, clone this repository and run
    `sudo ./install.sh --server http://<server>:8098 --music nfs://<nas>/<music>` from `player/` (add `--airplay`,
-   `--spotify`, `--upnp` for the renderers). It builds MPD with SACD support and installs the agent and CamillaDSP;
-   see [`player/README.md`](player/README.md). Then give the app the player's address in Settings > USB player.
+   `--spotify`, `--upnp` for the renderers). It installs MPD with SACD support (a prebuilt package), the agent and
+   CamillaDSP; see [`player/README.md`](player/README.md). Then give the app the player's address in Settings > USB
+   player.
 4. **The Android app** (optional): the APK comes with each release.
 
 ## Screenshots

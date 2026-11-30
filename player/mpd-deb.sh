@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds the MPD package (mpd-sacd-oppo_<release>_<arch>.deb) for this Debian release and architecture, into OUT
-# (default ./out). As root, on a clean Debian 12/13 or Raspberry Pi OS (a container is fine): it installs the build
+# (default ./out). As root, on a clean Debian 13 or later / Raspberry Pi OS (a container is fine): it installs the build
 # dependencies. GitHub Actions runs it for each release and architecture (.github/workflows/mpd-packages.yml).
 #   sh player/mpd-deb.sh [OUT]
 set -eu
@@ -14,12 +14,6 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends ca-certificates dpkg-dev binutils file \
   $(grep -v '^#' "$HERE/mpd-build-deps.txt") >/dev/null
-# MPD 0.25 needs meson 1.2 or later (Debian 12 has 1.0)
-if ! meson --version | awk -F. '{exit !($1 > 1 || ($1 == 1 && $2 >= 2))}'; then
-  apt-get install -y -qq --no-install-recommends python3-pip >/dev/null
-  pip3 install -q --break-system-packages 'meson>=1.2'
-  hash -r
-fi
 echo "meson $(meson --version), $(g++ --version | head -1)"
 
 WORK=$(mktemp -d)

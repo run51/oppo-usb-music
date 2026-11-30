@@ -7,7 +7,8 @@ starts (library files, SACD disc images in either area, Tidal, radio), the OPPO 
 
 ## Installation
 
-On a fresh Raspberry Pi OS Lite (64-bit) or Debian 12/13, on Ethernet, with SSH:
+On a fresh Raspberry Pi OS Lite (64-bit) or Debian 13 or later, on Ethernet, with SSH (MPD 0.25 needs a C++23
+compiler: Debian 12 / Raspberry Pi OS bookworm is too old):
 
     sudo apt install -y git
     git clone https://github.com/run51/oppo-usb-music.git
@@ -48,7 +49,7 @@ Its log is `/var/log/oppo-usb-music-install.log`.
 
 GitHub Actions builds them (`.github/workflows/mpd-packages.yml`) whenever the build changes: `mpd-deb.sh` in a clean
 Debian container for each release and architecture, then a test that installs the package in another clean
-container and runs it. The package's version carries the id of the build (`mpd-pkg-id.sh`: a hash of
+container and runs it, and install.sh is run with it in a third one. The package's version carries the id of the build (`mpd-pkg-id.sh`: a hash of
 `build-mpd-sacd.sh`, `mpd-oppo.patch` and `mpd-build-deps.txt`), and the installer only takes a package whose id is
 its own. To make one yourself, as root on the player or in a container: `sh mpd-deb.sh out`.
 
