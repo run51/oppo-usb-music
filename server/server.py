@@ -4814,11 +4814,16 @@ class PiPlayer:
     def index_progress(self):
         """MPD indexing on the player (the first time, an hour or more): how far, for the page's progress lines.
         MPD walks the libraries in order, folder after folder; this server knows how many folders each one has.
-        Asked at most every 10 s, on a connection of its own."""
-        now = time.time()
-        cached = getattr(self, "_index", None)
-        if cached and now - cached[0] < 10:
-            return cached[1]
+        Measured in the background at most every 10 s, on a connection of its own: the page never waits for it (a
+        player switched off would hold it for seconds)."""
+        cached = getattr(self, "_index", None) or (0.0, {"running": False})
+        if time.time() - cached[0] >= 10 and not getattr(self, "_indexing_probe", False):
+            self._indexing_probe = True
+            self._index = (time.time(), cached[1])
+            threading.Thread(target=self._index_measure, daemon=True).start()
+        return cached[1]
+
+    def _index_measure(self):
         out = {"running": False}
         client = MpdClient(self.host, self.port, timeout=5)
         try:
@@ -4830,8 +4835,11 @@ class PiPlayer:
                         mine = sum(1 for e in os.scandir(os.path.join(MUSIC_ROOT, lib)) if e.is_dir() and not e.name.startswith((".", "@")))
                     except OSError:
                         mine = 0
-                    seen = [v for k, v in client.command("lsinfo", lib)
-                            if k == "directory" and not v.rsplit("/", 1)[-1].startswith((".", "@"))] if mine else []
+                    try:                  # a library MPD has not reached yet: "No such directory"
+                        seen = [v for k, v in client.command("lsinfo", lib)
+                                if k == "directory" and not v.rsplit("/", 1)[-1].startswith((".", "@"))] if mine else []
+                    except MpdError:
+                        seen = []
                     total += mine
                     done += min(len(seen), mine)
                     if seen:
@@ -4841,8 +4849,8 @@ class PiPlayer:
             pass
         finally:
             client._drop()
-        self._index = (now, out)
-        return out
+            self._indexing_probe = False
+        self._index = (time.time(), out)
 
     def ensure_libraries(self):
         """This service's libraries in MPD's music folder on the Pi (the agent makes a link for a new one and updates
