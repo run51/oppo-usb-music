@@ -10792,7 +10792,7 @@ class Handler(BaseHTTPRequestHandler):
             mb_flat = [names_ for medium in mb_tracks for names_ in medium]
 
             def mb_composers(disc, n):
-                if album["discs"]:
+                if album["discs"] and disc is not None:      # a track of a disc image
                     if [len(m) for m in mb_tracks] == AlbumInfo.our_counts(album) and 0 < n <= len(mb_tracks[disc]):
                         return ", ".join(mb_tracks[disc][n - 1])
                 elif len(mb_flat) == len(album["tracks"]) and 0 < n <= len(mb_flat):
