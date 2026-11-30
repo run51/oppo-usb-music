@@ -1903,7 +1903,7 @@ class Covers:
     kept in DATA_DIR/covers/<album id>.jpg: the music folders are not modified. One request per second, as
     MusicBrainz asks."""
     running, done, found, total, lock = False, 0, 0, 0, threading.Lock()
-    AGENT = "OppoMusic/%s" % VERSION
+    AGENT = "OPPO-USB-Music/%s ( https://github.com/run51/oppo-usb-music )" % VERSION   # MusicBrainz asks for a contact
 
     @classmethod
     def state(cls):
@@ -3250,6 +3250,41 @@ class Appears:
             cls.data, cls.at = None, 0.0
 
 
+class LookupBackoff:
+    """Lookups that keep failing (MusicBrainz answering 503 to some searches, every time): each failure is kept in
+    DATA_DIR/lookup-failures.json and the next try waits 1 hour, then 1, 2, 4, 7 days. It holds across restarts (on
+    2026-11-30 the same 13 albums were asked about 48 times each, the background lookups starting again at every
+    restart). A success forgets it; a lookup asked from the page is not held back."""
+    PATH = os.path.join(DATA_DIR, "lookup-failures.json")
+    DELAYS = (3600, 86400, 2 * 86400, 4 * 86400, 7 * 86400)
+    lock = threading.Lock()
+    data = None
+
+    @classmethod
+    def _load(cls):
+        if cls.data is None:
+            cls.data = read_json_file(cls.PATH, {}) or {}
+        return cls.data
+
+    @classmethod
+    def waiting(cls, key):
+        with cls.lock:
+            f = cls._load().get(key)
+        return bool(f) and time.time() < f["at"] + cls.DELAYS[min(f["n"], len(cls.DELAYS)) - 1]
+
+    @classmethod
+    def mark(cls, key, ok):
+        with cls.lock:
+            d = cls._load()
+            if ok and key not in d:
+                return
+            if ok:
+                d.pop(key, None)
+            else:
+                d[key] = {"n": d.get(key, {}).get("n", 0) + 1, "at": int(time.time())}
+            write_json_file(cls.PATH, d)
+
+
 class Enrich:
     """After a scan, slowly: the artists, then the albums, then the composers never looked up (their pages then
     open at once). What failed (MusicBrainz busy) is tried again five minutes later, pass after pass while there is
@@ -3282,10 +3317,13 @@ class Enrich:
                         ("albums", albums, AlbumInfo.cached, AlbumInfo.get, lambda x: x["artist"] + " - " + x["title"], 2),
                         ("composers", composers, Artists.cached, Artists.get, lambda x: x["name"], 3)):
                     look = Artists.to_look_up if phase != "albums" else AlbumInfo.to_look_up
-                    todo = [x for x in items if look(x, cached(x["id"]))]
+                    kind = "album:" if phase == "albums" else "artist:"
+                    todo = [x for x in items if look(x, cached(x["id"])) and not LookupBackoff.waiting(kind + x["id"])]
                     st.update(phase=phase, done=0, total=len(todo))
                     for x in todo:
-                        failed += cls._one(lambda: get(x), name(x))
+                        bad = cls._one(lambda: get(x), name(x))
+                        LookupBackoff.mark(kind + x["id"], not bad)
+                        failed += bad
                         st["done"] += 1
                         time.sleep(pause)
                 if not failed:
@@ -4772,6 +4810,39 @@ class PiPlayer:
         threading.Thread(target=self.ensure_libraries, daemon=True).start()
         threading.Thread(target=self._dsp_sync, daemon=True).start()
         threading.Thread(target=self._sim_learn, daemon=True).start()
+
+    def index_progress(self):
+        """MPD indexing on the player (the first time, an hour or more): how far, for the page's progress lines.
+        MPD walks the libraries in order, folder after folder; this server knows how many folders each one has.
+        Asked at most every 10 s, on a connection of its own."""
+        now = time.time()
+        cached = getattr(self, "_index", None)
+        if cached and now - cached[0] < 10:
+            return cached[1]
+        out = {"running": False}
+        client = MpdClient(self.host, self.port, timeout=5)
+        try:
+            if "updating_db" in dict(client.command("status")):
+                done = total = 0
+                where = None
+                for lib in sorted(LIBRARIES or []):
+                    try:
+                        mine = sum(1 for e in os.scandir(os.path.join(MUSIC_ROOT, lib)) if e.is_dir() and not e.name.startswith((".", "@")))
+                    except OSError:
+                        mine = 0
+                    seen = [v for k, v in client.command("lsinfo", lib)
+                            if k == "directory" and not v.rsplit("/", 1)[-1].startswith((".", "@"))] if mine else []
+                    total += mine
+                    done += min(len(seen), mine)
+                    if seen:
+                        where = "%s › %s" % (lib, seen[-1].rsplit("/", 1)[-1])
+                out = {"running": True, "done": done, "total": total, "where": where}
+        except (MpdError, OSError):
+            pass
+        finally:
+            client._drop()
+        self._index = (now, out)
+        return out
 
     def ensure_libraries(self):
         """This service's libraries in MPD's music folder on the Pi (the agent makes a link for a new one and updates
@@ -10822,7 +10893,8 @@ class Handler(BaseHTTPRequestHandler):
                                           "done": dr.get("done") or 0, "total": dr.get("total") or 0,
                                           "current": os.path.basename(str(dr.get("current") or ""))},
                                    "info": dict(Enrich.state, running=Enrich.running),
-                                   "learn": dict(getattr(PI, "learn", None) or {}) if PI else {}})
+                                   "learn": dict(getattr(PI, "learn", None) or {}) if PI else {},
+                                   "mpd": PI.index_progress() if PI else {}})
         if url.path == "/api/stats":
             return self.send_json(LIB.stats())
         if url.path == "/api/sacd":

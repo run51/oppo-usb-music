@@ -2323,6 +2323,8 @@ details.su-dbg .su-copy { margin: 6px 12px 12px; height: 30px; padding: 0 12px; 
     if (inf.running && inf.phase && inf.total) lines.push(jobLine(t('jobs_info'), inf.done, inf.total, t('jobs_info_' + inf.phase) + (inf.waiting ? ' · ' + t('jobs_info_wait') : ''), 'dr'));
     else if (inf.running && inf.waiting) lines.push(jobLine(t('jobs_info'), 0, 0, t('jobs_info_wait'), 'dr'));
     if (lr.phase && lr.total) lines.push(jobLine(t('jobs_learn'), lr.done, lr.total, t('jobs_learn_' + lr.phase), 'dr'));
+    var mx = j.mpd || {};                         // MPD indexing on the USB player
+    if (mx.running) lines.push(jobLine(t('jobs_mpd'), mx.done || 0, mx.total || 0, mx.where || '', 'dr'));
     document.querySelectorAll('.jobs-host').forEach(function (h) {
       h.replaceChildren.apply(h, lines.map(function (l) { return l.cloneNode(true); }));
       h.hidden = !lines.length; h.classList.toggle('scan', !!scan.running);
@@ -2334,7 +2336,7 @@ details.su-dbg .su-copy { margin: 6px 12px 12px; height: 30px; padding: 0 12px; 
       var was = JOBS && JOBS.scan && JOBS.scan.running;
       JOBS = j; jobsDraw();
       if (was && !j.scan.running) load().then(function () { if (isTopView()) refresh(); });
-      JOBS_TIMER = setTimeout(jobsWatch, j.scan.running ? 3000 : (j.dr.running || (j.info && j.info.running) || (j.learn && j.learn.phase)) ? 10000 : 30000);
+      JOBS_TIMER = setTimeout(jobsWatch, j.scan.running ? 3000 : (j.dr.running || (j.info && j.info.running) || (j.learn && j.learn.phase) || (j.mpd && j.mpd.running)) ? 10000 : 30000);
     }).catch(function () { JOBS_TIMER = setTimeout(jobsWatch, 30000); });
   }
   function viewLibrary(main) {
@@ -3729,10 +3731,10 @@ details.su-dbg .su-copy { margin: 6px 12px 12px; height: 30px; padding: 0 12px; 
   Object.assign(I18N.fr, { cb_title: 'Pochettes depuis les fichiers', cb_help: '{0} album(s) n’ont pas d’image de pochette dans leur dossier. Pour chacun, l’image contenue dans ses fichiers (tags) devient folder.jpg ; ceux sans image dans leurs fichiers restent tels quels.',
     cb_go: 'Créer les folder.jpg manquants', cb_running: 'En cours… {0} / {1} album(s)', cb_done: 'Terminé : folder.jpg créé pour {0} album(s). {1} sans image dans leurs fichiers. {2} en échec.', cb_ro: 'Le dossier de musique est en lecture seule : rien n’a pu être écrit.', cb_none: 'Tous les albums ont déjà une image de pochette dans leur dossier.' });
   Object.assign(I18N.en, { jobs_info: 'Online info (MusicBrainz)', jobs_info_artists: 'Artists', jobs_info_albums: 'Albums', jobs_info_composers: 'Composers',
-    jobs_info_wait: 'MusicBrainz busy, next try in 5 min', jobs_learn: 'Radio learning', jobs_learn_1: 'Similar artists (ListenBrainz)',
+    jobs_info_wait: 'MusicBrainz busy, next try in 5 min', jobs_mpd: 'Indexing on the USB player', jobs_learn: 'Radio learning', jobs_learn_1: 'Similar artists (ListenBrainz)',
     jobs_learn_2: 'Similar artists (Tidal)', jobs_learn_3: 'Radio of your Tidal favourites', jobs_learn_4: 'Radio of one track per album' });
   Object.assign(I18N.fr, { jobs_info: 'Infos en ligne (MusicBrainz)', jobs_info_artists: 'Artistes', jobs_info_albums: 'Albums', jobs_info_composers: 'Compositeurs',
-    jobs_info_wait: 'MusicBrainz occupé, nouvel essai dans 5 min', jobs_learn: 'Apprentissage de la radio', jobs_learn_1: 'Artistes similaires (ListenBrainz)',
+    jobs_info_wait: 'MusicBrainz occupé, nouvel essai dans 5 min', jobs_mpd: 'Indexation sur le lecteur USB', jobs_learn: 'Apprentissage de la radio', jobs_learn_1: 'Artistes similaires (ListenBrainz)',
     jobs_learn_2: 'Artistes similaires (Tidal)', jobs_learn_3: 'Radio de tes favoris Tidal', jobs_learn_4: 'Radio d’un morceau par album' });
   Object.assign(I18N.en, { artist_radio: 'Radio from this artist', album_radio: 'Radio from this album' });
   Object.assign(I18N.fr, { artist_radio: 'Radio à partir de cet artiste', album_radio: 'Radio à partir de cet album' });

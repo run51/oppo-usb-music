@@ -10,6 +10,8 @@
 - Pause keeps the OPPO's DAC open: playing again is immediate
 - Music share: SMB shares are found too, and come first when the music is on a FUSE disk (NTFS, Unraid's user shares), on which NFS loses its files now and then
 - USB player setup: this server's own shares are tried first, the install's log stays open, the player's dot shows whether it answers, a library reads "being indexed" while MPD indexes
+- MPD's indexing on the USB player shows in the progress lines (how many folders, where it is): the first time, it takes an hour or more
+- MusicBrainz: a lookup that keeps failing waits longer each time (1 hour, then 1 to 7 days), restarts included; the app tells MusicBrainz who it is
 - Fixes: MPD recognised as the DAC's owner (a phone's player could not take the DAC from it); a firmware written was reported as failed
 - The Android app is unchanged (1.0.0-beta)
 
