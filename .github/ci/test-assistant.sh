@@ -56,7 +56,8 @@ echo "-- on the fake Pi"
 docker exec fakepi sh -c 'dpkg-query -W -f="mpd-sacd-oppo \${Version}\n" mpd-sacd-oppo; echo "version: $(cat /etc/oppo-usb-music/version)";
   cat /etc/oppo-usb-music/install.conf; grep -c oppo-usb-music /root/.ssh/authorized_keys; grep "^name" /etc/shairport-sync.conf || true; grep -n "@@\|x " /var/log/oppo-usb-music-install.log | tail -5 || true'
 docker exec fakepi grep -q "installed: Music Player Daemon" /var/log/oppo-usb-music-install.log || { echo "MPD did not come from the package"; exit 1; }
-for i in $(seq 1 30); do api settings >/dev/null 2>&1 && break; sleep 2; done
+# the server saves the player's address and restarts a second after the install: wait for it
+for i in $(seq 1 30); do [ "$(api settings 2>/dev/null | get "d['settings']['pi_host']" 2>/dev/null)" = "$PI_IP" ] && break; sleep 2; done
 api settings | get "'pi_host saved: ' + d['settings']['pi_host']"
 api settings | get "d['settings']['pi_host']" | grep -qx "$PI_IP" || { echo "pi_host not saved"; exit 1; }
 api updates | get "'player: ' + str(d['player'])"
