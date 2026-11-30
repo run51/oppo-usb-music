@@ -53,8 +53,11 @@ def owner():
     m = re.search(r"owner_pid\s*:\s*(\d+)", text)
     if "closed" in text or not m:
         return None
+    pid = m.group(1)
     try:
-        comm = open("/proc/%s/comm" % m.group(1)).read().strip()
+        with open("/proc/%s/status" % pid) as f:     # owner_pid is the thread that opened it (MPD: "output:…")
+            pid = next((line.split()[1] for line in f if line.startswith("Tgid:")), pid)
+        comm = open("/proc/%s/comm" % pid).read().strip()
     except OSError:
         return "other"
     return COMMS.get(comm, "other")
