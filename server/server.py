@@ -9700,9 +9700,13 @@ class OppoPatch:
 
 
 class OppoSession:
-    """SSH to a jailbroken OPPO as root (dropbear of jb_overlay or SuperSub): no password first (ROOT_PWD empty), else
-    the one given. Its dropbear has no SFTP: files go through `cat`. get_transport() lets Ssh.run use it."""
+    """SSH to a jailbroken OPPO as root (dropbear of jb_overlay or SuperSub): the password given, else none (ROOT_PWD
+    empty, SuperSub) and then jb_overlay's default one. Its dropbear has no SFTP: files go through `cat`.
+    get_transport() lets Ssh.run use it. default_password: the default one let it in (worth changing)."""
+    DEFAULT_PASSWORD = "oppo"
+
     def __init__(self, ip, password=None):
+        self.default_password = False
         pk = Ssh.lib()
         try:
             sock = socket.create_connection((ip, 22), timeout=10)
@@ -9714,10 +9718,17 @@ class OppoSession:
             if password:
                 t.auth_password("root", password)
             else:
-                try:
-                    t.auth_none("root")
-                except pk.BadAuthenticationType:
-                    t.auth_password("root", "")
+                for attempt in ("none", "", self.DEFAULT_PASSWORD):
+                    try:
+                        if attempt == "none":
+                            t.auth_none("root")
+                        else:
+                            t.auth_password("root", attempt)
+                    except (pk.BadAuthenticationType, pk.AuthenticationException):
+                        continue
+                    if t.is_authenticated():
+                        self.default_password = attempt == self.DEFAULT_PASSWORD
+                        break
         except pk.AuthenticationException:
             t.close()
             raise RuntimeError("oppo_auth")
@@ -9777,7 +9788,9 @@ class PatchInstall:
                     raise RuntimeError("no_player_patch")
                 add("player patch %s, to %s" % (meta["version"], ip))
                 s = OppoSession(ip, password)
-                add("SSH root@%s: connected" % ip)
+                add("SSH root@%s: connected%s" % (ip, " (jb_overlay's default password)" if s.default_password else ""))
+                with cls.lock:
+                    cls.state["default_password"] = s.default_password
                 with open(bundle_path, "rb") as f:
                     s.put("/tmp/oum-patch.tar.gz", f.read())
                 add("sent: /tmp/oum-patch.tar.gz")
