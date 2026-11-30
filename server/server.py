@@ -9699,6 +9699,121 @@ class OppoPatch:
         return buf.getvalue()
 
 
+class OppoSession:
+    """SSH to a jailbroken OPPO as root (dropbear of jb_overlay or SuperSub): no password first (ROOT_PWD empty), else
+    the one given. Its dropbear has no SFTP: files go through `cat`. get_transport() lets Ssh.run use it."""
+    def __init__(self, ip, password=None):
+        pk = Ssh.lib()
+        try:
+            sock = socket.create_connection((ip, 22), timeout=10)
+        except OSError:
+            raise RuntimeError("no_ssh")
+        t = pk.Transport(sock)
+        try:
+            t.start_client(timeout=15)
+            if password:
+                t.auth_password("root", password)
+            else:
+                try:
+                    t.auth_none("root")
+                except pk.BadAuthenticationType:
+                    t.auth_password("root", "")
+        except pk.AuthenticationException:
+            t.close()
+            raise RuntimeError("oppo_auth")
+        except (pk.SSHException, OSError, EOFError) as ex:
+            t.close()
+            log("OPPO: SSH to %s: %r" % (ip, ex))
+            raise RuntimeError("no_ssh")
+        if not t.is_authenticated():
+            t.close()
+            raise RuntimeError("oppo_auth")
+        self.t = t
+
+    def get_transport(self):
+        return self.t
+
+    def put(self, path, data):
+        chan = self.t.open_session()
+        chan.settimeout(120)
+        chan.exec_command("cat > %s" % shlex.quote(path))
+        chan.sendall(data)
+        chan.shutdown_write()
+        if chan.recv_exit_status() != 0:
+            raise RuntimeError("upload_failed")
+
+    def close(self):
+        self.t.close()
+
+
+class PatchInstall:
+    """Settings / assistant: installs (or installs again) the OPPO's player patch over SSH, with this server's address
+    for its automatic updates: the same installer as the USB stick, run from /tmp."""
+    lock = threading.Lock()
+    state = {"phase": "idle"}
+
+    @classmethod
+    def view(cls):
+        with cls.lock:
+            return dict(cls.state)
+
+    @classmethod
+    def start(cls, ip, password, server_url):
+        with cls.lock:
+            if cls.state.get("phase") == "running":
+                return dict(cls.state)
+            cls.state = {"phase": "running", "ip": ip, "log": [], "started": int(time.time())}
+
+        def add(line):
+            with cls.lock:
+                cls.state.setdefault("log", []).append(ANSI_RE.sub("", line)[:300])
+
+        def work():
+            s = None
+            try:
+                meta = OppoPatch.ensure()
+                bundle_path = os.path.join(OppoPatch.DIR, "bundle.tar.gz")
+                if not meta or not os.path.isfile(bundle_path):
+                    raise RuntimeError("no_player_patch")
+                add("player patch %s, to %s" % (meta["version"], ip))
+                s = OppoSession(ip, password)
+                add("SSH root@%s: connected" % ip)
+                with open(bundle_path, "rb") as f:
+                    s.put("/tmp/oum-patch.tar.gz", f.read())
+                add("sent: /tmp/oum-patch.tar.gz")
+                conf = "# OPPO USB Music: the player patch asks it for its updates at every start\nSERVER=%s\n" % server_url
+                script = ("set -e; rm -rf /tmp/oum-patch; mkdir /tmp/oum-patch; cd /tmp/oum-patch; "
+                          "gunzip -c /tmp/oum-patch.tar.gz | tar -xf -; printf %s > AutoScript/oppo-dac71/server.conf; "
+                          "DAC71_SRC=/tmp/oum-patch/AutoScript DAC71_LOG=/tmp/oum-patch/install.log "
+                          "DAC71_RESULT=/tmp/oum-patch/result.txt DAC71_LOCK=/tmp/oum-patch/lock sh AutoScript/install.sh || true; "
+                          "cat /tmp/oum-patch/install.log; echo \"@@result $(cat /tmp/oum-patch/result.txt)\"; "
+                          "cd /; rm -rf /tmp/oum-patch /tmp/oum-patch.tar.gz" % shlex.quote(conf))
+                code, lines = Ssh.run(s, script, as_root=False, on_line=add, timeout=300)
+                result = next((ln[9:] for ln in lines if ln.startswith("@@result ")), "")
+                ok = "INSTALLED" in result
+                mch = next((ln.split(":", 1)[1].strip() for ln in lines if ln.startswith("patch now:")), "")
+                if ok:
+                    OppoPatch.record("have=%s&mchfix=%s" % (meta["version"], "on" if mch.startswith(("on", "already on")) else mch.replace(" ", "_")),
+                                     ip, "check")
+                    log("player patch %s installed on the OPPO over SSH" % meta["version"])
+                with cls.lock:
+                    cls.state.update(phase="done" if ok else "failed", result=result, error=None if ok else "install_failed",
+                                     version=meta["version"], finished=int(time.time()))
+            except RuntimeError as ex:
+                with cls.lock:
+                    cls.state.update(phase="failed", error=str(ex), finished=int(time.time()))
+                add("error: %s" % ex)
+            except Exception as ex:          # noqa: BLE001
+                with cls.lock:
+                    cls.state.update(phase="failed", error="install_failed", finished=int(time.time()))
+                add("error: %r" % ex)
+            finally:
+                if s:
+                    s.close()
+        threading.Thread(target=work, daemon=True).start()
+        return cls.view()
+
+
 # ------------------------------------------------------------------------------------------ first-setup assistant
 
 def setup_prefixes(client_host=""):
@@ -10420,6 +10535,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"ok": True})
             if url.path == "/api/oppo-patch/info":
                 return self.send_json(dict(meta or {}, oppo=OppoPatch.view()))
+            if url.path == "/api/oppo-patch/install":
+                return self.send_json(PatchInstall.view())
             return self.send_json({"error": "not_found"}, 404)
         if url.path == "/api/setup/state":
             return self.send_json(setup_state())
@@ -10557,6 +10674,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"ok": True, "reply": OPPO.key(str(body.get("key", "")))})
             if url.path == "/api/setup/scan":
                 return self.send_json(FirstSetup.scan(str(body.get("host") or "")))
+            if url.path == "/api/oppo-patch/install":     # the player patch over SSH (jailbroken OPPO with SSH)
+                ip = str(body.get("ip") or OPPO_HOST or "").strip()
+                if not HOST_RE.match(ip):
+                    return self.send_json({"error": "bad_address"}, 400)
+                if playing_now():
+                    return self.send_json({"error": "playing"}, 409)
+                host = self.headers.get("Host") or ""
+                base = ("http://" + host) if re.match(r"^[A-Za-z0-9.\-]+(:\d+)?$", host) and not host.startswith(("localhost", "127.")) else DLNA_BASE
+                return self.send_json(PatchInstall.start(ip, str(body.get("password") or "") or None, base))
             if url.path == "/api/setup/oppo":
                 ip = str(body.get("ip") or "").strip()
                 if not HOST_RE.match(ip):
