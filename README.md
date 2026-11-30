@@ -66,8 +66,10 @@ path down to the OPPO's DAC, and drives the OPPO, the amplifier and the volume.
   Raspberry Pi OS Lite 64-bit or Debian 13 or later,
   on Ethernet, plugged into the OPPO's USB DAC input.
 - **A server for the app**: any Docker host that sees your music (a NAS, Unraid: a template is included).
-- **Your music shared** (NFS or SMB) so the USB player reads the same folder, read only. SMB is the better choice when
-  the disk is NTFS or an Unraid user share: NFS loses files on those now and then.
+- **Your music shared** (NFS or SMB) so the USB player reads the same folder, read only. Most NAS already share over
+  SMB; on Unraid, a disk outside the array (Unassigned Devices) needs its Share switch on. SMB is the better choice
+  when the disk is NTFS or an Unraid user share: NFS loses files on those now and then. A share that asks for a
+  password is typed in once in the assistant (Another share…).
 - Optional: a Denon amplifier (RS-232 bridge or IP control), a Tidal account.
 
 ## Installation
