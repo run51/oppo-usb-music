@@ -1,11 +1,12 @@
 # Changelog
 
-## Unreleased
+## 1.0.3-beta — 2026-12-01
 
 - The player bar at the bottom (wide screens) has a Stop button
 - Fix: an album with a disc image and loose tracks did not open ("Failed to fetch")
 - Fix: the setup assistant's welcome read "A Raspberry Pi 4 or 5" instead of "What you need"
 - The texts name jb_overlay, not the jailbreak, where SSH, Telnet and the root password come from it
+- The Android app is unchanged (1.0.2-beta)
 
 ## 1.0.2-beta — 2026-12-01
 
