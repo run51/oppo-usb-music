@@ -22,7 +22,11 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.TextView;
+import android.widget.Toast;
+
+import java.util.List;
 
 /**
  * "OPPO USB Music" app: shows the music page of the OPPO USB Music service (server.py, port 8098) and mirrors
@@ -90,7 +94,7 @@ public class MainActivity extends Activity {
 
         if (state != null) web.restoreState(state);
         else if (getSharedPreferences(PREFS, MODE_PRIVATE).contains(KEY_SERVER)) load();
-        else askServer(getString(R.string.server_prompt));
+        else findServer();     // first start: look for it on the network, the address typed only if not found
     }
 
     String server() {
@@ -110,6 +114,57 @@ public class MainActivity extends Activity {
         return value;
     }
 
+    private void saveServer(String url) {
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(KEY_SERVER, normalize(url)).apply();
+        errorShown = false;
+        load();
+    }
+
+    /** Looks for the service on the phone's network: one found is used at once, several are offered, none: typed. */
+    private void findServer() {
+        ProgressBar bar = new ProgressBar(this);
+        LinearLayout row = new LinearLayout(this);
+        row.setPadding(56, 40, 56, 16);
+        row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        TextView label = new TextView(this);
+        label.setText(R.string.searching);
+        label.setPadding(32, 0, 0, 0);
+        row.addView(bar);
+        row.addView(label);
+        final boolean[] skipped = {false};
+        final AlertDialog wait = new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                .setTitle(R.string.dialog_title)
+                .setView(row)
+                .setCancelable(false)
+                .setNegativeButton(R.string.enter_address, (d, which) -> {
+                    skipped[0] = true;
+                    askServer(getString(R.string.server_prompt));
+                })
+                .show();
+        new Thread(() -> {
+            final List<String> found = ServerFinder.find(getApplicationContext());
+            runOnUiThread(() -> {
+                if (skipped[0] || isFinishing()) return;
+                wait.dismiss();
+                if (found.size() == 1) {
+                    Toast.makeText(this, getString(R.string.server_found, Uri.parse(found.get(0)).getHost()), Toast.LENGTH_LONG).show();
+                    saveServer(found.get(0));
+                } else if (found.size() > 1) {
+                    final String[] items = new String[found.size()];
+                    for (int i = 0; i < items.length; i++) items[i] = Uri.parse(found.get(i)).getHost();
+                    new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                            .setTitle(R.string.choose_server)
+                            .setCancelable(false)
+                            .setItems(items, (d, which) -> saveServer(found.get(which)))
+                            .setNegativeButton(R.string.enter_address, (d, which) -> askServer(getString(R.string.server_prompt)))
+                            .show();
+                } else {
+                    askServer(getString(R.string.server_not_found));
+                }
+            });
+        }, "server-finder").start();
+    }
+
     private void askServer(String message) {
         final EditText input = new EditText(this);
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
@@ -127,12 +182,8 @@ public class MainActivity extends Activity {
                 .setTitle(R.string.dialog_title)
                 .setView(box)
                 .setCancelable(false)
-                .setPositiveButton(R.string.connect, (d, which) -> {
-                    getSharedPreferences(PREFS, MODE_PRIVATE).edit()
-                            .putString(KEY_SERVER, normalize(input.getText().toString())).apply();
-                    errorShown = false;
-                    load();
-                })
+                .setPositiveButton(R.string.connect, (d, which) -> saveServer(input.getText().toString()))
+                .setNeutralButton(R.string.search, (d, which) -> findServer())
                 .show();
     }
 

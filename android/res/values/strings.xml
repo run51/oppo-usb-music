@@ -12,4 +12,10 @@
     <string name="media_next">Next track</string>
     <string name="media_stop">Stop</string>
     <string name="media_track">Track %1$s</string>
+    <string name="searching">Looking for OPPO USB Music on your network…</string>
+    <string name="enter_address">Enter its address</string>
+    <string name="server_found">OPPO USB Music found: %1$s</string>
+    <string name="choose_server">OPPO USB Music on your network</string>
+    <string name="server_not_found">OPPO USB Music was not found on this network (is the phone on the same Wi-Fi?). Its address (the server where it runs, port 8098):</string>
+    <string name="search">Search</string>
 </resources>
