@@ -70,7 +70,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.0.1-beta"
+VERSION = "1.0.2-beta"
 ENV = os.environ.get
 MUSIC_ROOT = os.path.abspath(ENV("MUSIC_ROOT", "/music"))
 PORT = int(ENV("PORT", "8098"))
@@ -4807,7 +4807,7 @@ class PiPlayer:
         self.mpd.start_idle(self._changed)
         threading.Thread(target=self._dac_poll, daemon=True).start()
         threading.Thread(target=self._agent_poll, daemon=True).start()
-        threading.Thread(target=self.ensure_libraries, daemon=True).start()
+        threading.Thread(target=self._libraries_start, daemon=True).start()
         threading.Thread(target=self._dsp_sync, daemon=True).start()
         threading.Thread(target=self._sim_learn, daemon=True).start()
 
@@ -4851,6 +4851,44 @@ class PiPlayer:
             client._drop()
             self._indexing_probe = False
         self._index = (time.time(), out)
+
+    def _libraries_start(self):
+        self.ensure_libraries()
+        self.resume_indexing()
+
+    def resume_indexing(self, wait=120):
+        """MPD stopped in the middle of its indexing (an update of the player restarts it, a power cut…) keeps only
+        what it had saved, and does not go on by itself: a library with clearly fewer folders in MPD than here is
+        indexed again (MPD reads only what it does not have yet). Nothing while MPD indexes. Returns the libraries."""
+        deadline = time.time() + wait
+        while True:
+            client = MpdClient(self.host, self.port, timeout=5)
+            try:
+                if "updating_db" in dict(client.command("status")):
+                    return []
+                todo = []
+                for lib in LIBRARIES or []:
+                    try:
+                        mine = sum(1 for e in os.scandir(os.path.join(MUSIC_ROOT, lib)) if e.is_dir() and not e.name.startswith((".", "@")))
+                    except OSError:
+                        continue
+                    try:
+                        seen = sum(1 for k, v in client.command("lsinfo", lib) if k == "directory")
+                    except MpdError:
+                        seen = 0                  # not in MPD at all
+                    if mine and seen < mine * 0.9:   # some folders hold no music: MPD leaves them out
+                        todo.append(lib)
+                for lib in todo:
+                    client.command("update", lib)
+                if todo:
+                    log("Pi: MPD's index is short of %s: indexing again" % ", ".join(todo))
+                return todo
+            except (MpdError, OSError):
+                if time.time() > deadline:
+                    return None
+                time.sleep(10)                    # MPD starting again (an update of the player)
+            finally:
+                client._drop()
 
     def ensure_libraries(self):
         """This service's libraries in MPD's music folder on the Pi (the agent makes a link for a new one and updates
@@ -9431,6 +9469,8 @@ rmdir "$d"
                 st.update(phase="done", step=None, host=ip, ok=bool(st.get("result_ok", True)), finished=time.time())
                 write_json_file(SETUP_FILE, {k: v for k, v in st.items() if k not in ("devices", "nas", "shares")})
             log("USB player %s at %s (%s)" % ("updated" if update else "installed", ip, saved.get("version")))
+            if update and PI:                     # MPD restarted: an indexing it was in goes on
+                threading.Thread(target=PI.resume_indexing, kwargs={"wait": 180}, daemon=True).start()
             if not update and SETTINGS["pi_host"] != ip:
                 save_setting("pi_host", ip)       # restarts with the new player
         except Exception as ex:              # noqa: BLE001

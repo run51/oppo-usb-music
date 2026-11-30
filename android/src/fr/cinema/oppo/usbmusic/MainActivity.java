@@ -37,6 +37,7 @@ public class MainActivity extends Activity {
 
     static final String PREFS = "music";
     static final String KEY_SERVER = "server";
+    static final String EXTRA_PATH = "path";        // a page to open, e.g. "#/settings" (from a notification)
     private static final String DEFAULT_SERVER = "http://";
     private static final int NOTIFICATIONS = 1;
     private static final String KEY_NOTIF_ASKED = "notif_asked";
@@ -93,8 +94,26 @@ public class MainActivity extends Activity {
         });
 
         if (state != null) web.restoreState(state);
-        else if (getSharedPreferences(PREFS, MODE_PRIVATE).contains(KEY_SERVER)) load();
+        else if (getSharedPreferences(PREFS, MODE_PRIVATE).contains(KEY_SERVER)) { load(path(getIntent())); watchUpdates(); }
         else findServer();     // first start: look for it on the network, the address typed only if not found
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {        // a notification touched while the app is open
+        super.onNewIntent(intent);
+        String path = path(intent);
+        if (path != null && getSharedPreferences(PREFS, MODE_PRIVATE).contains(KEY_SERVER)) load(path);
+    }
+
+    private static String path(Intent intent) {
+        String p = intent == null ? null : intent.getStringExtra(EXTRA_PATH);
+        return p != null && p.startsWith("#/") ? p : null;
+    }
+
+    /** New versions, the OPPO's patch: told by a notification (UpdateWatch), the permission asked once. */
+    private void watchUpdates() {
+        UpdateWatch.schedule(this);
+        askNotificationsOnce();
     }
 
     String server() {
@@ -102,7 +121,11 @@ public class MainActivity extends Activity {
     }
 
     private void load() {
-        web.loadUrl(server().replaceAll("/+$", "") + "/");
+        load(null);
+    }
+
+    private void load(String path) {
+        web.loadUrl(server().replaceAll("/+$", "") + "/" + (path == null ? "" : path));
     }
 
     /** "192.168.1.10" -> "http://192.168.1.10:8098" (the service's default port when none is given). */
@@ -118,6 +141,7 @@ public class MainActivity extends Activity {
         getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(KEY_SERVER, normalize(url)).apply();
         errorShown = false;
         load();
+        watchUpdates();
     }
 
     /** Looks for the service on the phone's network: one found is used at once, several are offered, none: typed. */

@@ -121,6 +121,11 @@ if curl -s -m 5 "$SERVER/api/library" -o /dev/null; then info "OPPO USB Music an
 id "$MPD_USER" >/dev/null 2>&1 || useradd --system --home-dir /var/lib/mpd --no-create-home --shell /usr/sbin/nologin "$MPD_USER"
 usermod -a -G audio "$MPD_USER"
 install -d -o "$MPD_USER" -g audio /var/lib/mpd /var/lib/mpd/music /var/lib/mpd/playlists
+# what MPD does not index, in every library (MPD carries a folder's .mpdignore down to its sub-folders): a NAS's
+# thumbnails (Synology @eaDir), recycle bins, macOS's resource files. A line starting with # is a comment there:
+# "?recycle" stands for Synology's "#recycle".
+printf '%s\n' '@eaDir' '?recycle' '?snapshot' '$RECYCLE.BIN' 'System Volume Information' '.AppleDouble' '._*' \
+  >/var/lib/mpd/music/.mpdignore
 install -d "$MOUNT"
 
 # ---------------------------------------------------------------------------------------------- music share

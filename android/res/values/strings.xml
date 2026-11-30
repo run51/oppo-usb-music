@@ -18,4 +18,11 @@
     <string name="choose_server">OPPO USB Music on your network</string>
     <string name="server_not_found">OPPO USB Music was not found on this network (is the phone on the same Wi-Fi?). Its address (the server where it runs, port 8098):</string>
     <string name="search">Search</string>
+    <string name="channel_updates">Updates</string>
+    <string name="update_title">OPPO USB Music %1$s is out</string>
+    <string name="update_text">Touch to update the app and the USB player (Settings › Updates).</string>
+    <string name="apk_title">New Android app %1$s</string>
+    <string name="apk_text">Touch to download it (Settings › Updates).</string>
+    <string name="patch_title">The OPPO\'s patch could not update itself</string>
+    <string name="patch_text">Touch to see what happened (Settings › Updates).</string>
 </resources>

@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.2-beta — 2026-12-01
+
+- Android app 1.0.2-beta: notifications for a new version of OPPO USB Music (the app and the USB player), a new Android app, and the OPPO's patch failing to update itself; the phone asks its server every 3 hours, touching one opens Settings › Updates
+- MPD leaves out a NAS's thumbnails and recycle bins (@eaDir, #recycle, $RECYCLE.BIN, .AppleDouble…), in every library
+- An MPD indexing cut short (an update of the USB player, a power cut) goes on by itself
+
 ## 1.0.1-beta — 2026-12-01
 
 - First-setup assistant: finds the OPPO and the amplifier on the network, checks the OPPO's IP control and player patch, then the USB player
