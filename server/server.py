@@ -9349,7 +9349,9 @@ rmdir "$d"
             client = Ssh.connect(saved["host"], saved["user"], password)
         else:
             raise RuntimeError("password_needed")
-        steps = ["check", "packages", "share", "mpd", "agent", "dsp", "start", "done"]
+        o = saved.get("options") or {}
+        steps = ["check", "packages", "share", "mpd", "agent"] + (["dsp"] if o.get("dsp", True) is not False else []) + \
+                [x for x in ("airplay", "spotify", "upnp") if o.get(x)] + ["start", "done"]
         cls.log_lines.clear()
         cls.set(phase="updating", error=None, steps=steps, step=None, done_steps=[], started=time.time(), step_times={},
                 host=saved["host"])

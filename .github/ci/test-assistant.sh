@@ -66,7 +66,7 @@ echo "== 4. update with the app's key (install.sh --reuse)"
 api player/update '{}' >/dev/null
 PH=$(wait_idle 240); show
 [ "$PH" = done ] || exit 1
-docker exec fakepi grep -c "install.sh --reuse" /var/log/oppo-usb-music-install.log
+docker exec fakepi grep "install.sh --reuse" /var/log/oppo-usb-music-install.log || { echo "the update did not run install.sh --reuse"; exit 1; }
 docker logs server >"$OUT/server.log" 2>&1 || true
 docker exec fakepi cat /var/log/oppo-usb-music-install.log >"$OUT/player-install.log" 2>&1 || true
 echo ASSISTANT-OK

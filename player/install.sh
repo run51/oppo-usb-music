@@ -26,6 +26,7 @@
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
+ARGS="$*"                       # for the log (the options are read below)
 LOG=/var/log/oppo-usb-music-install.log
 SERVER="" MUSIC="" SMB_USER="" NAME="OPPO UDP-205" AIRPLAY=0 SPOTIFY=0 UPNP=0 DSP=1 YES=0 MPD_DEB=""
 MOUNT=/mnt/music MPD_USER=mpd CARD=O71
@@ -72,7 +73,7 @@ done
 
 [ "$(id -u)" = 0 ] || die "run it with sudo"
 : >>"$LOG"
-echo "---- $(date) install.sh $*" >>"$LOG"
+echo "---- $(date) install.sh $ARGS" >>"$LOG"
 
 # ---------------------------------------------------------------------------------------------- checks
 say check "Checking this computer"
@@ -355,7 +356,7 @@ install -d "$CONF_DIR"
 } >"$CONF_DIR/install.conf"
 echo "$PLAYER_VERSION" >"$CONF_DIR/version"
 say done "Done"
-info "In OPPO USB Music: Settings > USB player > address: $(hostname).local or $IP, then Test and Save."
+info "OPPO USB Music finds this player by itself (Settings > USB player); its address: $(hostname).local or $IP."
 info "The libraries you tick there are linked into MPD's music folder by the agent and indexed by themselves."
 [ "$OK" = 1 ] || warn "something did not start: see above and $LOG"
 info "USB player $PLAYER_VERSION"
