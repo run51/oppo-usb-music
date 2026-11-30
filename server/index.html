@@ -959,6 +959,85 @@ body:has(#mini:not([hidden])) .save-bar { bottom: calc(146px + env(safe-area-ins
 @media (min-width: 980px) {
   .z-sheet { left: 50%; right: auto; width: 440px; transform: translateX(-50%); bottom: 24px; border-radius: 22px; }
 }
+/* ------------------------------------------------------------ USB player assistant, updates */
+.linkish { color: var(--accent); font-weight: 600; font-size: inherit; padding: 0; background: none; border: 0; cursor: pointer; }
+.ps .card, .pl-card { padding: 18px; }
+.ps .card h3, .pl-card h3 { margin: 0 0 6px; font: 700 21px/1.2 var(--font-display); letter-spacing: -.025em; }
+.ps .lead { color: var(--muted); margin: 0 0 16px; }
+.ps .btn.wide, .pl-card .btn.wide { width: 100%; height: 48px; font-size: 15px; }
+.ps-steps { display: flex; gap: 6px; margin: 2px 0 16px; }
+.ps-steps span { flex: 1; height: 4px; border-radius: 4px; background: var(--tint-2); }
+.ps-steps span.on { background: var(--accent); }
+.ps-stepname { font: 500 10.5px var(--font-spec); letter-spacing: .1em; text-transform: uppercase; color: var(--accent); margin-bottom: 4px; }
+ol.ps-howto { list-style: none; margin: 0 0 18px; padding: 0; display: grid; gap: 10px; }
+ol.ps-howto li { display: flex; gap: 14px; padding: 14px; border-radius: 16px; background: rgba(255, 255, 255, .035); border: 1px solid var(--line); }
+ol.ps-howto .n { flex: none; width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; background: var(--accent); color: var(--accent-ink); font-weight: 700; font-size: 14px; }
+ol.ps-howto b { display: block; margin-bottom: 2px; }
+ol.ps-howto .help b { display: inline; margin: 0; color: var(--text); }
+.ps-scan { display: flex; align-items: center; gap: 12px; padding: 14px; border-radius: 16px; border: 1px dashed rgba(255, 255, 255, .16); color: var(--muted); margin-bottom: 14px; }
+.ps-spin { display: inline-block; width: 16px; height: 16px; border-radius: 50%; border: 2px solid rgba(255, 255, 255, .2); border-top-color: var(--accent); animation: ps-r .8s linear infinite; flex: none; vertical-align: -3px; }
+.btn .ps-spin { border-color: rgba(0, 0, 0, .2); border-top-color: var(--accent-ink); }
+@keyframes ps-r { to { transform: rotate(1turn); } }
+.ps-dev { display: flex; align-items: center; gap: 14px; width: 100%; text-align: left; padding: 12px 14px; border-radius: 16px; border: 1px solid var(--line); background: rgba(255, 255, 255, .035); margin-bottom: 8px; }
+.ps-dev.sel { border-color: color-mix(in srgb, var(--accent) 70%, transparent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.ps-dev.other { opacity: .55; }
+.ps-dev .ico { flex: none; width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; background: rgba(255, 255, 255, .07); }
+.ps-dev .ico svg { width: 22px; height: 22px; }
+.ps-dev .tx { flex: 1; min-width: 0; } .ps-dev .tx b { display: block; }
+.ps-dev .tx span { font: 500 12px var(--font-spec); color: var(--muted); }
+.ps-dev .badge { font: 500 10.5px var(--font-spec); letter-spacing: .06em; text-transform: uppercase; color: var(--ok); }
+.ps input[type=text], .ps input[type=password] { width: 100%; height: 46px; border-radius: 12px; border: 1px solid var(--line); background: rgba(255, 255, 255, .07); color: var(--text); padding: 0 14px; font: inherit; outline: none; }
+.ps-row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+@media (max-width: 440px) { .ps-row2 { grid-template-columns: 1fr; gap: 0; } }
+.ps-group { padding: 2px 14px; border-radius: 16px; border: 1px solid var(--line); background: rgba(255, 255, 255, .035); margin-bottom: 14px; }
+.ps-opt { display: flex; gap: 14px; align-items: center; padding: 12px 0; border-top: 1px solid var(--line); }
+.ps-opt:first-child { border-top: 0; }
+.ps-opt .tx { flex: 1; } .ps-opt .tx b { display: block; font-weight: 600; } .ps-opt .tx span { font-size: 13px; color: var(--muted); }
+.ps-sw { flex: none; width: 46px; height: 28px; border-radius: 999px; background: rgba(255, 255, 255, .14); position: relative; transition: background .2s; }
+.ps-sw::after { content: ""; position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; border-radius: 50%; background: var(--text); transition: transform .2s; }
+.ps-sw[aria-checked="true"] { background: var(--accent); }
+.ps-sw[aria-checked="true"]::after { transform: translateX(18px); background: var(--accent-ink); }
+.ps-bar { height: 6px; border-radius: 6px; background: var(--tint-2); overflow: hidden; margin-bottom: 8px; }
+.ps-bar i { display: block; height: 100%; background: var(--accent); transition: width .6s; }
+ul.ps-prog { list-style: none; margin: 0 0 12px; padding: 0; }
+ul.ps-prog li { display: flex; align-items: center; gap: 12px; padding: 8px 0; color: var(--faint); }
+ul.ps-prog li .m { width: 20px; flex: none; display: grid; place-items: center; font-weight: 700; }
+ul.ps-prog li.done { color: var(--text); } ul.ps-prog li.done .m { color: var(--ok); }
+ul.ps-prog li.now { color: var(--text); font-weight: 600; }
+ul.ps-prog li .d { margin-left: auto; font: 500 11.5px var(--font-spec); color: var(--faint); }
+details.ps-log summary { cursor: pointer; color: var(--muted); font-size: 13.5px; margin-top: 10px; }
+details.ps-log pre { margin: 10px 0 0; padding: 12px; border-radius: 12px; background: #07080b; border: 1px solid var(--line); font: 500 11.5px/1.55 var(--font-spec); color: var(--muted); max-height: 260px; overflow: auto; white-space: pre-wrap; }
+.ps-done { text-align: center; padding: 8px 0 4px; }
+.ps-done .big { width: 72px; height: 72px; border-radius: 50%; margin: 0 auto 14px; display: grid; place-items: center; background: color-mix(in srgb, var(--ok) 18%, transparent); color: var(--ok); font-size: 36px; font-weight: 700; }
+.ps-nav { display: flex; justify-content: space-between; align-items: center; margin-top: 16px; gap: 10px; }
+.pl-card { margin-bottom: 16px; }
+.pl-head { display: flex; align-items: center; gap: 14px; }
+.pl-ico { flex: none; width: 46px; height: 46px; border-radius: 14px; display: grid; place-items: center; background: color-mix(in srgb, var(--ok) 14%, transparent); }
+.pl-ico svg { width: 22px; height: 22px; }
+.pl-tx { min-width: 0; } .pl-tx b { display: block; } .pl-tx .mono { font-size: 12px; color: var(--muted); }
+.pl-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--ok); margin-right: 8px; vertical-align: 1px; }
+.upd-banner { display: flex; gap: 14px; align-items: center; margin: 0 0 16px; padding: 14px 16px; border-radius: 18px;
+  background: color-mix(in srgb, var(--accent) 13%, rgba(255, 255, 255, .04)); border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent); }
+.upd-banner .ic { flex: none; width: 38px; height: 38px; border-radius: 12px; display: grid; place-items: center; background: var(--accent); color: var(--accent-ink); font-weight: 800; font-size: 18px; }
+.upd-banner .tx { flex: 1; min-width: 0; } .upd-banner .tx b { display: block; font-weight: 650; }
+.upd-banner .tx span { font-size: 13px; color: var(--muted); }
+.upd-banner .go { flex: none; height: 34px; padding: 0 14px; border-radius: 999px; background: var(--accent); color: var(--accent-ink); font-weight: 650; font-size: 13.5px; }
+.upd-banner .x { flex: none; width: 28px; height: 28px; border-radius: 50%; color: var(--muted); font-size: 18px; }
+.icon-btn.has-dot { position: relative; }
+.icon-btn.has-dot::after { content: ""; position: absolute; top: 5px; right: 5px; width: 9px; height: 9px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px var(--ink); }
+.upd-card { padding: 6px 16px 14px; }
+.upd-row { display: flex; align-items: center; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.upd-line .upd-row { border-bottom: 0; }
+.upd-row .tx { flex: 1; min-width: 0; } .upd-row .tx b { display: block; font-weight: 600; }
+.upd-row .tx span { font: 500 12px var(--font-spec); color: var(--muted); }
+.upd-row .tx em { font-style: normal; color: var(--accent); }
+.upd-row .ok { font: 500 11px var(--font-spec); letter-spacing: .06em; text-transform: uppercase; color: var(--ok); }
+.upd-row .btn { height: 34px; padding: 0 14px; font-size: 13px; }
+.upd-row .help { max-width: 50%; text-align: right; }
+.upd-new { margin: 14px 0 4px; } .upd-new b { font-weight: 650; }
+.upd-new ul { margin: 6px 0 0; padding-left: 18px; color: var(--muted); font-size: 13.5px; }
+.upd-all { width: 100%; height: 46px; margin-top: 16px; }
+.upd-foot { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 10px; font-size: 13px; color: var(--faint); }
 </style>
 </head>
 <body>
@@ -1022,7 +1101,7 @@ body:has(#mini:not([hidden])) .save-bar { bottom: calc(146px + env(safe-area-ins
       err_cover_not_an_image: 'This file is not an image.', err_cover_no_embedded: 'No picture in the tags of these files.', err_cover_too_big: 'This image is too big (25 MB at most).',
       err_cover_download_failed: 'The cover could not be downloaded.', err_musicbrainz_unreachable: 'MusicBrainz cannot be reached.',
       err_year_bad_number: 'Invalid year.',
-      settings: 'Settings', welcome: 'Welcome! Enter the OPPO\'s address and the NFS share that holds your music, then save. Everything can be changed later here.',
+      settings: 'Settings', welcome: 'Welcome! Enter the OPPO’s address and save, then install the USB player with the button below. Everything can be changed later here.',
       s_player: 'OPPO player', s_oppo_host: 'OPPO address', s_oppo_host_help: 'Give the player a fixed IP address. On the OPPO: Setup > Network Setup > IP Control: On, and Setup > Device Setup > Standby Mode: Network Standby.',
       s_ip_control: 'IP control through (optional)', s_ip_control_help: 'The player accepts a single IP control connection (port 23). If another device controls it too (a remote, Emby…), enter the address of an oppo-multiplexer, e.g. 192.168.1.20:23. Empty: the player itself.',
       s_test: 'Test', s_testing: 'Testing…',
@@ -1097,7 +1176,7 @@ body:has(#mini:not([hidden])) .save-bar { bottom: calc(146px + env(safe-area-ins
       err_cover_not_an_image: 'Ce fichier n\'est pas une image.', err_cover_no_embedded: 'Aucune image dans les tags de ces fichiers.', err_cover_too_big: 'Cette image est trop lourde (25 Mo maximum).',
       err_cover_download_failed: 'La pochette n\'a pas pu être téléchargée.', err_musicbrainz_unreachable: 'MusicBrainz est injoignable.',
       err_year_bad_number: 'Année invalide.',
-      settings: 'Réglages', welcome: 'Bienvenue ! Renseignez l\'adresse de l\'OPPO et le partage NFS qui contient votre musique, puis enregistrez. Tout se modifie ensuite ici.',
+      settings: 'Réglages', welcome: 'Bienvenue ! Renseignez l’adresse de l’OPPO et enregistrez, puis installez le lecteur USB avec le bouton ci-dessous. Tout se modifie ensuite ici.',
       s_player: 'Lecteur OPPO', s_oppo_host: 'Adresse de l\'OPPO', s_oppo_host_help: 'Donnez une adresse IP fixe au lecteur. Sur l\'OPPO : Setup > Network Setup > IP Control : On, et Setup > Device Setup > Standby Mode : Network Standby.',
       s_ip_control: 'Contrôle IP via (facultatif)', s_ip_control_help: 'Le lecteur n\'accepte qu\'une connexion de contrôle IP (port 23). Si un autre appareil le pilote aussi (télécommande, Emby…), indiquez l\'adresse d\'un oppo-multiplexer, par ex. 192.168.1.20:23. Vide : le lecteur lui-même.',
       s_test: 'Tester', s_testing: 'Test en cours…',
@@ -1214,7 +1293,7 @@ body:has(#mini:not([hidden])) .save-bar { bottom: calc(146px + env(safe-area-ins
 
   // Strings of the 0.10.0 page (Tidal, device card)
   Object.assign(I18N.en, {
-    nav_tidal: 'Tidal', nav_radio: 'Radio', rd_title: 'Radio', rd_favorites: 'Favourites', rd_lossless: 'Lossless worldwide', rd_local_lossless: 'Lossless {0}', rd_radio_france: 'Radio France in high quality', rd_big_fr: 'The big French stations', rd_high_world: 'High quality worldwide', rd_explore: 'Explore', rd_explore_sub: 'Every station: by country, genre and quality', rd_in_country: 'In France', rd_others: 'Others', rd_country: 'Country', rd_world: 'Worldwide', rd_genre: 'Genre', rd_all_genres: 'All genres', rd_q_lossless: 'Lossless', rd_q_hires: 'Hi-Res', rd_hires: 'High resolution (24-bit)', rd_q_high: 'High quality', rd_q_all: 'All', rd_high: 'High quality', rd_local: 'In your country', rd_genres: 'Genres', rd_search_ph: 'A station, a city, a style…', rd_hq: 'High quality only', rd_none: 'No station found.', rd_add: 'Add a station by its address', rd_add_name: 'Name', rd_add_url: 'Stream address (http…)', rd_add_ok: 'Station added: you can give it a picture.', rd_add_btn: 'Add', rd_add_title: 'New station', rd_add_sub: 'A stream that is not in the directory, from its address', rd_add_later: 'Once it is added, you can give it a picture.', rd_edit: 'Edit the station', rd_edit_hint: 'Name, address, picture', rd_edit_title: 'Edit the station', rd_image_menu: 'Change the picture', rd_station: 'Station', rd_image: 'Picture', rd_image_pick: 'Choose a picture…', rd_image_addr: 'Address of a picture or of the station’s website', rd_image_use: 'Use', rd_image_remove: 'Remove the picture', rd_image_help: 'A square logo looks best. You can also paste the address of a picture, or just the station’s website: its logo is looked for there.', rd_image_auto: 'Picture found automatically.', rd_image_none: 'No picture: its initials are shown.', rd_image_own: 'Your picture.', rd_image_saved: 'Picture saved.', rd_image_removed: 'Picture removed.', rd_image_looking: 'Looking for the picture…', rd_save: 'Save', rd_saved: 'Station saved.', rd_delete: 'Delete the station', rd_delete_confirm: 'Delete “{0}”?', rd_deleted: 'Station deleted.', err_radio_no_image: 'No picture found at this address.', err_radio_bad_image: 'This picture cannot be read (PNG, JPEG, WebP or GIF, 4 MB at most).', err_not_custom: 'Only a station added by its address can be changed.', rd_live: 'live', rd_kbps: '{0} kbit/s', rd_bitrate: 'Stream bitrate', s_td_cache_pi: 'Where the tracks are written in this container (TIDAL_CACHE); the USB player reads them through this service.', s_lib_update: 'Update the library', s_lib_updating: 'Looking for new albums…', s_lib_updating_pi: 'Looking for new albums… The USB player takes them in as soon as nothing plays.', s_pi_update: 'Update the USB player’s library', s_pi_update_help: 'Refused while it plays (an update can cut the sound); new albums are indexed by themselves when it does not play.', s_pi_updating: 'Update started: MPD reads the libraries again.', err_pi_playing: 'The USB player is playing: stop it before updating its library.', err_pi_not_set: 'Save the USB player’s address first.', pi_t_version: 'MPD {0} answers', pi_t_sacd: ' (SACD version)', pi_t_no_sacd: 'This MPD does not read SACD disc images (the SACD version is needed).', pi_t_output: 'Output: {0}, on', pi_t_no_output: 'No output is on in MPD.', pi_t_db: 'MPD’s database: {0} tracks, {1} albums · updated {2}', pi_t_libs: 'Libraries MPD sees: {0}', pi_t_lib_missing: '“{0}” is not seen by MPD yet: it is added when the settings are saved, or with “Update the library” (Music).', pi_t_unreachable: 'MPD does not answer at {0}.', pi_t_not_mpd: '{0} answers, but it is not MPD.', pi_seen: 'seen by MPD', pi_missing: 'not in MPD', s_player_dac: 'OPPO · DAC', s_pi: 'USB player', s_pi_help: 'The small computer (Raspberry Pi 4 or 5, mini PC…) plugged into the OPPO’s USB DAC input: it plays everything, SACD disc images included.', s_pi_host: 'USB player’s address', s_pi_host_help: 'Its name or IP address (MPD, port 6600 by default).', s_denon_multich: 'Multichannel input (the OPPO’s 7.1 outputs)', s_oppo_dac_help: 'Switched on and set to its USB input when the USB player plays; the signal path reads its DAC.', s_denon_multich_help: 'Chosen by itself from what plays: more than two channels, the multichannel input.', s_music: 'Music', s_libraries_pi: 'A library ticked here is added to MPD on the USB player by itself.', s_radio: 'Radio', s_radio_country: 'Country put forward', s_radio_country_help: 'Its lossless and big stations first in the Radio tab, and its own part in each genre. Worldwide: no country put forward.', s_language: 'Language', s_lang_auto: 'Automatic', s_lang_help: 'Automatic: the language of this phone or browser. The choice is kept on this device only.', s_adv: 'Advanced', s_app_address_pi: 'This server’s address for the USB player and the OPPO', s_fallback: 'The OPPO playing by itself (fallback)', s_fallback_help: 'Only used when the USB player’s address is empty: the OPPO then plays by itself, from the NFS share.', rd_big_country: 'Most listened to {0}', np_phone: 'From a phone', rd_fav_on: 'Added to your favourite stations.', rd_fav_off: 'Removed from your favourite stations.', rd_fav_btn: 'Favourite', rd_fav_empty: 'Your favourite stations, always at the top', rd_fav_empty_a: 'Touch the ', rd_fav_empty_b: ' on a station, or while it plays, to find it here.', rd_fav_order: 'Change the order', rd_fav_order_title: 'Favourite stations', rd_fav_order_help: 'The arrows move a station up or down; the heart takes it out.', rd_up: 'Move up', rd_down: 'Move down', rd_starting: 'Tuning in…', err_radio_unavailable: 'The radio directory does not answer: try again in a moment.', err_radio_needs_pi: 'Radio plays through the USB player.', err_bad_url: 'This is not a stream address (http:// or https://).', dev_oppo: 'OPPO', dev_denon: 'Denon amplifier', pure_audio: 'Pure Audio (video off)', pure_on: 'Pure Audio on: video and front display off.', pure_off: 'Pure Audio off.', err_pure_failed: 'The OPPO did not answer the Pure Audio command.', power_all_on: 'Switch everything on (OPPO + amplifier)', power_all_off: 'Switch everything off (OPPO + amplifier)', power_each: 'One device at a time', amp_power_on: 'Switch the amplifier on', amp_power_off: 'Put the amplifier in standby', power_going_off: 'Switching off…', power_going_on: 'Switching on…', power_amp_left: 'Amplifier left on: it is on {0}, not on the OPPO.', oppo_power_on: 'Switch the OPPO on', oppo_power_off: 'Put the OPPO in standby', oppo_powering_off: 'The OPPO goes to standby…', dn_other_input: 'Other input',
+    nav_tidal: 'Tidal', nav_radio: 'Radio', rd_title: 'Radio', rd_favorites: 'Favourites', rd_lossless: 'Lossless worldwide', rd_local_lossless: 'Lossless {0}', rd_radio_france: 'Radio France in high quality', rd_big_fr: 'The big French stations', rd_high_world: 'High quality worldwide', rd_explore: 'Explore', rd_explore_sub: 'Every station: by country, genre and quality', rd_in_country: 'In France', rd_others: 'Others', rd_country: 'Country', rd_world: 'Worldwide', rd_genre: 'Genre', rd_all_genres: 'All genres', rd_q_lossless: 'Lossless', rd_q_hires: 'Hi-Res', rd_hires: 'High resolution (24-bit)', rd_q_high: 'High quality', rd_q_all: 'All', rd_high: 'High quality', rd_local: 'In your country', rd_genres: 'Genres', rd_search_ph: 'A station, a city, a style…', rd_hq: 'High quality only', rd_none: 'No station found.', rd_add: 'Add a station by its address', rd_add_name: 'Name', rd_add_url: 'Stream address (http…)', rd_add_ok: 'Station added: you can give it a picture.', rd_add_btn: 'Add', rd_add_title: 'New station', rd_add_sub: 'A stream that is not in the directory, from its address', rd_add_later: 'Once it is added, you can give it a picture.', rd_edit: 'Edit the station', rd_edit_hint: 'Name, address, picture', rd_edit_title: 'Edit the station', rd_image_menu: 'Change the picture', rd_station: 'Station', rd_image: 'Picture', rd_image_pick: 'Choose a picture…', rd_image_addr: 'Address of a picture or of the station’s website', rd_image_use: 'Use', rd_image_remove: 'Remove the picture', rd_image_help: 'A square logo looks best. You can also paste the address of a picture, or just the station’s website: its logo is looked for there.', rd_image_auto: 'Picture found automatically.', rd_image_none: 'No picture: its initials are shown.', rd_image_own: 'Your picture.', rd_image_saved: 'Picture saved.', rd_image_removed: 'Picture removed.', rd_image_looking: 'Looking for the picture…', rd_save: 'Save', rd_saved: 'Station saved.', rd_delete: 'Delete the station', rd_delete_confirm: 'Delete “{0}”?', rd_deleted: 'Station deleted.', err_radio_no_image: 'No picture found at this address.', err_radio_bad_image: 'This picture cannot be read (PNG, JPEG, WebP or GIF, 4 MB at most).', err_not_custom: 'Only a station added by its address can be changed.', rd_live: 'live', rd_kbps: '{0} kbit/s', rd_bitrate: 'Stream bitrate', s_td_cache_pi: 'Where the tracks are written in this container (TIDAL_CACHE); the USB player reads them through this service.', s_lib_update: 'Update the library', s_lib_updating: 'Looking for new albums…', s_lib_updating_pi: 'Looking for new albums… The USB player takes them in as soon as nothing plays.', s_pi_update: 'Update the USB player’s library', s_pi_update_help: 'Refused while it plays (an update can cut the sound); new albums are indexed by themselves when it does not play.', s_pi_updating: 'Update started: MPD reads the libraries again.', err_pi_playing: 'The USB player is playing: stop it before updating its library.', err_pi_not_set: 'Save the USB player’s address first.', pi_t_version: 'MPD {0} answers', pi_t_sacd: ' (SACD version)', pi_t_no_sacd: 'This MPD does not read SACD disc images (the SACD version is needed).', pi_t_output: 'Output: {0}, on', pi_t_no_output: 'No output is on in MPD.', pi_t_db: 'MPD’s database: {0} tracks, {1} albums · updated {2}', pi_t_libs: 'Libraries MPD sees: {0}', pi_t_lib_missing: '“{0}” is not seen by MPD yet: it is added when the settings are saved, or with “Update the library” (Music).', pi_t_unreachable: 'MPD does not answer at {0}.', pi_t_not_mpd: '{0} answers, but it is not MPD.', pi_seen: 'seen by MPD', pi_missing: 'not in MPD', s_player_dac: 'OPPO · DAC', s_pi: 'USB player', s_pi_help: 'The small computer (Raspberry Pi 4 or 5, mini PC…) plugged into the OPPO’s USB DAC input: it plays everything, SACD disc images included.', s_pi_host: 'USB player’s address', s_pi_host_help: 'Its name or IP address (MPD, port 6600 by default).', s_denon_multich: 'Multichannel input (the OPPO’s 7.1 outputs)', ps_title: 'Install a USB player', ps_step: 'Step {0} of 4 · {1}', ps_s1: 'Prepare', ps_s2: 'Find', ps_s3: 'Set up', ps_s4: 'Install', ps_prep_h: 'Prepare the Raspberry Pi', ps_prep_lead: 'The only thing to do outside the app.', ps_prep1_h: 'Prepare the SD card', ps_prep1: 'On your computer, open **Raspberry Pi Imager** and choose **Raspberry Pi OS Lite (64-bit)**. When it offers to customise it: choose a **user name** and a **password**, and tick **Enable SSH**.', ps_prep2_h: 'Plug it in', ps_prep2: 'The card in the Pi, a network cable to your router, and a USB cable to the **USB DAC** input at the back of the OPPO.', ps_prep3_h: 'Switch it on', ps_prep3: 'Switch the OPPO on too. The Pi’s first start takes about two minutes.', ps_prep_go: 'Done, look for the Pi', ps_reinstall_note: 'The player at {0} is installed again: its settings are asked again.', ps_cancel: 'Cancel', ps_back: 'Back', ps_find_h: 'Your Raspberry Pi', ps_scanning: 'Looking on your network…', ps_found: 'Found on your network:', ps_none_found: 'Nothing answers SSH on your network: is the Pi on, and was SSH enabled in Raspberry Pi Imager?', ps_not_listed: 'Not in the list?', ps_enter_addr: 'Enter its address', ps_rescan: 'Look again', ps_addr: 'Its address', ps_other_system: 'other system', ps_user: 'User name', ps_pass: 'Password', ps_cred_help: 'Those chosen in Raspberry Pi Imager. The password is only used now: it is not saved.', ps_fill: 'Choose the Pi, then type the user name and the password.', ps_connect: 'Connect', ps_connecting: 'Connecting…', ps_ready_h: 'All good', ps_check_bad: 'This computer cannot be used', ps_chk_dac: 'OPPO UDP-205 connected by USB ({0})', ps_chk_nodac: 'The OPPO is not seen on USB: switch it on, on its USB DAC input (the install can go on)', ps_chk_admin: 'Connected as an administrator', ps_chk_noadmin: 'This user cannot act as an administrator (sudo)', ps_why_too_old: 'Too old a system: the current Raspberry Pi OS (Debian 13) is needed', ps_why_not_64bit: '32-bit system: Raspberry Pi OS Lite 64-bit is needed', ps_music: 'Your music', ps_probing: 'Looking for your music…', ps_other_share: 'Another share…', ps_share_addr: 'Address of the share', ps_share_help: 'nfs://192.168.1.20/volume1/music or smb://192.168.1.20/music', ps_smb_user: 'SMB user (empty: guest)', ps_smb_pass: 'SMB password', ps_check_share: 'Check', ps_libs_ok: '✓ Your {0} libraries are there: {1}', ps_libs_ok1: '✓ Your library is there: {1}', ps_libs_partial: 'Found: {0} · missing: {1}', ps_libs_none: 'This share opens, but your libraries are not at its top ({0}…)', ps_share_closed: 'This share does not open from the Pi.', ps_share_help2: 'The Pi reads the music without ever changing it.', ps_listen_from: 'Listen also from', ps_airplay_sub: 'iPhone, iPad, Mac', ps_spotify_sub: 'the Spotify app', ps_upnp_sub: 'BubbleUPnP, Linn Kazoo…', ps_name: 'Player’s name', ps_name_help: 'The name AirPlay, Spotify and UPnP show.', ps_updates: 'Updates from the app', ps_updates_sub: 'The app keeps access to the Pi to update it with one button, without asking for the password again.', ps_install: 'Install', ps_about5: 'about 5 minutes', ps_installing: 'Installing…', ps_updating: 'Updating…', ps_can_close: 'You can close this page: the install goes on.', ps_st_check: 'Checking the system', ps_st_packages: 'System packages', ps_st_share: 'Access to your music', ps_st_mpd: 'Music player (SACD, DSD)', ps_st_agent: 'Link with the app', ps_st_dsp: 'Equalizer (DSP)', ps_st_airplay: 'AirPlay', ps_st_spotify: 'Spotify Connect', ps_st_upnp: 'UPnP / DLNA', ps_st_start: 'Starting', ps_st_done: 'Final checks', ps_details: 'Show the details', ps_done_h: 'The player is ready', ps_done_lead: 'It now plays everything you start in the app, straight to the OPPO’s DAC.', ps_done_warn: 'Something did not start: see the details.', ps_try: 'Play a test', ps_finish: 'Done', ps_failed_h: 'The install stopped', ps_retry: 'Try again', ps_err_auth_failed: 'User name or password refused.', ps_err_unreachable: 'The Pi does not answer SSH: is it on, and was SSH enabled in Raspberry Pi Imager?', ps_err_ssh_unavailable: 'The server could not install its SSH module (is it on the Internet?).', ps_err_host_key_changed: 'The Pi was reinstalled: install it again.', ps_err_install_failed: 'The install failed: {0}', ps_err_not_connected: 'The connection was lost: connect again.', ps_err_no_player_files: 'The player’s files are missing next to the server (its player folder).', ps_err_checks: 'This computer cannot be used.', ps_none_title: 'No USB player', ps_none_lead: 'The USB player is the small computer (a Raspberry Pi) plugged into the OPPO’s USB input: it plays the music. The app installs it for you.', ps_have_one: 'Already installed?', ps_have_one_link: 'Enter its address', ps_card_ver: 'version {0}', ps_update: 'Update', ps_reinstall: 'Reinstall', upd_title: 'Updates', upd_new: 'New version {0}', upd_for_both: 'For the app and the USB player', upd_for_app: 'For the app', upd_see: 'See', upd_hide: 'Hide until the next version', upd_app: 'App', upd_player: 'USB player', upd_android: 'Android app', upd_uptodate: 'up to date', upd_news: 'What’s new in {0}', upd_all: 'Update everything', upd_checked: 'Checked {0} on GitHub', upd_check_now: 'Check now', upd_ok_line: '✓ Up to date ({0})', upd_download: 'Download', upd_git: 'This copy is a git checkout: update it with git pull.', upd_player_manual: 'Installed by hand: run install.sh --reuse on it', upd_err_unreachable: 'GitHub could not be reached.', upd_err_not_found: 'No version on GitHub yet.', upd_running_download: 'Downloading…', upd_running_player: 'Updating the USB player…', upd_running_app: 'Updating the app: it restarts…', upd_done: 'Updated to {0}.', upd_failed: 'The update failed: {0}', err_playing: 'Something is playing: stop it first.', err_busy: 'Already running.', err_up_to_date: 'Already up to date.', err_git: 'This copy is a git checkout: update it with git pull.', err_password_needed: 'The Pi’s password is needed.', err_no_player: 'No USB player installed by the app.', err_bad_archive: 'The downloaded version is not complete.', s_oppo_dac_help: 'Switched on and set to its USB input when the USB player plays; the signal path reads its DAC.', s_denon_multich_help: 'Chosen by itself from what plays: more than two channels, the multichannel input.', s_music: 'Music', s_libraries_pi: 'A library ticked here is added to MPD on the USB player by itself.', s_radio: 'Radio', s_radio_country: 'Country put forward', s_radio_country_help: 'Its lossless and big stations first in the Radio tab, and its own part in each genre. Worldwide: no country put forward.', s_language: 'Language', s_lang_auto: 'Automatic', s_lang_help: 'Automatic: the language of this phone or browser. The choice is kept on this device only.', s_adv: 'Advanced', s_app_address_pi: 'This server’s address for the USB player and the OPPO', s_fallback: 'The OPPO playing by itself (fallback)', s_fallback_help: 'Only used when the USB player’s address is empty: the OPPO then plays by itself, from the NFS share.', rd_big_country: 'Most listened to {0}', np_phone: 'From a phone', rd_fav_on: 'Added to your favourite stations.', rd_fav_off: 'Removed from your favourite stations.', rd_fav_btn: 'Favourite', rd_fav_empty: 'Your favourite stations, always at the top', rd_fav_empty_a: 'Touch the ', rd_fav_empty_b: ' on a station, or while it plays, to find it here.', rd_fav_order: 'Change the order', rd_fav_order_title: 'Favourite stations', rd_fav_order_help: 'The arrows move a station up or down; the heart takes it out.', rd_up: 'Move up', rd_down: 'Move down', rd_starting: 'Tuning in…', err_radio_unavailable: 'The radio directory does not answer: try again in a moment.', err_radio_needs_pi: 'Radio plays through the USB player.', err_bad_url: 'This is not a stream address (http:// or https://).', dev_oppo: 'OPPO', dev_denon: 'Denon amplifier', pure_audio: 'Pure Audio (video off)', pure_on: 'Pure Audio on: video and front display off.', pure_off: 'Pure Audio off.', err_pure_failed: 'The OPPO did not answer the Pure Audio command.', power_all_on: 'Switch everything on (OPPO + amplifier)', power_all_off: 'Switch everything off (OPPO + amplifier)', power_each: 'One device at a time', amp_power_on: 'Switch the amplifier on', amp_power_off: 'Put the amplifier in standby', power_going_off: 'Switching off…', power_going_on: 'Switching on…', power_amp_left: 'Amplifier left on: it is on {0}, not on the OPPO.', oppo_power_on: 'Switch the OPPO on', oppo_power_off: 'Put the OPPO in standby', oppo_powering_off: 'The OPPO goes to standby…', dn_other_input: 'Other input',
     td_favorites: 'Tidal favourites', td_for_you: 'For you', td_new: 'New from your artists', td_new_running: 'Looking for the new releases of your artists… {0}/{1}',
     td_hires_favs: 'Hi-Res in your favourites', td_playlists: 'Your playlists', td_artists: 'Your artists', td_albums: 'Your favourite albums',
     td_n_albums: '{0} albums', td_n_artists: '{0} artists', td_n_playlists: '{0} playlists', td_empty: 'Nothing in your Tidal favourites yet.',
@@ -1278,7 +1357,7 @@ body:has(#mini:not([hidden])) .save-bar { bottom: calc(146px + env(safe-area-ins
     err_dlna_unavailable: 'The OPPO’s DLNA renderer cannot be reached.', err_dlna_refused: 'The OPPO’s DLNA renderer refused the stream.'
   });
   Object.assign(I18N.fr, {
-    nav_tidal: 'Tidal', nav_radio: 'Radio', rd_title: 'Radio', rd_favorites: 'Favoris', rd_lossless: 'Sans perte dans le monde', rd_local_lossless: 'Sans perte {0}', rd_radio_france: 'Radio France en haute qualité', rd_big_fr: 'Les grandes radios françaises', rd_high_world: 'Haute qualité dans le monde', rd_explore: 'Explorer', rd_explore_sub: 'Toutes les stations : par pays, genre et qualité', rd_in_country: 'En France', rd_others: 'Autres', rd_country: 'Pays', rd_world: 'Monde', rd_genre: 'Genre', rd_all_genres: 'Tous les genres', rd_q_lossless: 'Sans perte', rd_q_hires: 'Hi-Res', rd_hires: 'Haute résolution (24 bits)', rd_q_high: 'Haute qualité', rd_q_all: 'Toutes', rd_high: 'Haute qualité', rd_local: 'En France', rd_genres: 'Genres', rd_search_ph: 'Une station, une ville, un style…', rd_hq: 'Haute qualité seulement', rd_none: 'Aucune station trouvée.', rd_add: 'Ajouter une station par son adresse', rd_add_name: 'Nom', rd_add_url: 'Adresse du flux (http…)', rd_add_ok: 'Station ajoutée : tu peux lui donner une image.', rd_add_btn: 'Ajouter', rd_add_title: 'Nouvelle station', rd_add_sub: 'Un flux absent de l’annuaire, par son adresse', rd_add_later: 'Une fois ajoutée, tu pourras lui donner une image.', rd_edit: 'Modifier la station', rd_edit_hint: 'Nom, adresse, image', rd_edit_title: 'Modifier la station', rd_image_menu: 'Changer l’image', rd_station: 'Station', rd_image: 'Image', rd_image_pick: 'Choisir une image…', rd_image_addr: 'Adresse d’une image ou du site de la station', rd_image_use: 'Utiliser', rd_image_remove: 'Retirer l’image', rd_image_help: 'Un logo carré rend le mieux. Tu peux aussi coller l’adresse d’une image, ou simplement celle du site de la station : son logo y est cherché.', rd_image_auto: 'Image trouvée automatiquement.', rd_image_none: 'Pas d’image : ses initiales sont affichées.', rd_image_own: 'Ton image.', rd_image_saved: 'Image enregistrée.', rd_image_removed: 'Image retirée.', rd_image_looking: 'Recherche de l’image…', rd_save: 'Enregistrer', rd_saved: 'Station enregistrée.', rd_delete: 'Supprimer la station', rd_delete_confirm: 'Supprimer « {0} » ?', rd_deleted: 'Station supprimée.', err_radio_no_image: 'Aucune image trouvée à cette adresse.', err_radio_bad_image: 'Cette image n’est pas lisible (PNG, JPEG, WebP ou GIF, 4 Mo au plus).', err_not_custom: 'Seule une station ajoutée par son adresse peut être modifiée.', rd_live: 'direct', rd_kbps: '{0} kbit/s', rd_bitrate: 'Débit du flux', s_td_cache_pi: 'Où les pistes sont écrites dans ce conteneur (TIDAL_CACHE) ; le lecteur USB les lit par ce service.', s_lib_update: 'Mettre à jour la bibliothèque', s_lib_updating: 'Recherche des nouveaux albums…', s_lib_updating_pi: 'Recherche des nouveaux albums… Le lecteur USB les prend en compte dès que rien ne joue.', s_pi_update: 'Mettre à jour la bibliothèque du lecteur USB', s_pi_update_help: 'Refusée pendant une lecture (une mise à jour peut couper le son) ; les nouveaux albums sont indexés d’eux-mêmes dès que rien ne joue.', s_pi_updating: 'Mise à jour lancée : MPD relit les bibliothèques.', err_pi_playing: 'Le lecteur USB joue : arrête la lecture avant de mettre à jour sa bibliothèque.', err_pi_not_set: 'Enregistre d’abord l’adresse du lecteur USB.', pi_t_version: 'MPD {0} répond', pi_t_sacd: ' (version SACD)', pi_t_no_sacd: 'Ce MPD ne lit pas les images SACD (il faut la version SACD).', pi_t_output: 'Sortie : {0}, active', pi_t_no_output: 'Aucune sortie active dans MPD.', pi_t_db: 'Base de MPD : {0} pistes, {1} albums · mise à jour le {2}', pi_t_libs: 'Bibliothèques vues par MPD : {0}', pi_t_lib_missing: '« {0} » n’est pas encore vue par MPD : elle est ajoutée à l’enregistrement des réglages, ou avec « Mettre à jour la bibliothèque » (Musique).', pi_t_unreachable: 'MPD ne répond pas à {0}.', pi_t_not_mpd: '{0} répond, mais ce n’est pas MPD.', pi_seen: 'vue par MPD', pi_missing: 'absente de MPD', s_player_dac: 'OPPO · DAC', s_pi: 'Lecteur USB', s_pi_help: 'Le petit ordinateur (Raspberry Pi 4 ou 5, mini-PC…) branché sur l’entrée USB DAC de l’OPPO : il joue tout, images SACD comprises.', s_pi_host: 'Adresse du lecteur USB', s_pi_host_help: 'Son nom ou son adresse IP (MPD, port 6600 par défaut).', s_denon_multich: 'Entrée multicanal (sorties 7.1 de l’OPPO)', s_oppo_dac_help: 'Allumé et mis sur son entrée USB quand le lecteur USB joue ; la chaîne du signal lit son DAC.', s_denon_multich_help: 'Choisie d’elle-même selon ce qui joue : plus de deux canaux, l’entrée multicanal.', s_music: 'Musique', s_libraries_pi: 'Une bibliothèque cochée est ajoutée d’elle-même à MPD sur le lecteur USB.', s_radio: 'Radio', s_radio_country: 'Pays mis en avant', s_radio_country_help: 'Ses stations sans perte et ses grandes radios en tête de l’onglet Radio, et sa rubrique dans chaque genre. Monde : aucun pays en avant.', s_language: 'Langue', s_lang_auto: 'Automatique', s_lang_help: 'Automatique : la langue de ce téléphone ou de ce navigateur. Le choix est retenu sur cet appareil seulement.', s_adv: 'Avancé', s_app_address_pi: 'Adresse de ce serveur pour le lecteur USB et l’OPPO', s_fallback: 'Lecture par l’OPPO seul (secours)', s_fallback_help: 'Ne sert que si l’adresse du lecteur USB est vide : l’OPPO lit alors lui-même, par le partage NFS.', rd_big_country: 'Les plus écoutées {0}', np_phone: 'Depuis un téléphone', rd_fav_on: 'Ajoutée à tes stations favorites.', rd_fav_off: 'Retirée de tes stations favorites.', rd_fav_btn: 'Favori', rd_fav_empty: 'Tes stations préférées, toujours en tête', rd_fav_empty_a: 'Touche le ', rd_fav_empty_b: ' sur une station, ou pendant l’écoute, pour la retrouver ici.', rd_fav_order: 'Modifier l’ordre', rd_fav_order_title: 'Stations favorites', rd_fav_order_help: 'Les flèches montent ou descendent une station ; le cœur la retire.', rd_up: 'Monter', rd_down: 'Descendre', rd_starting: 'Connexion à la station…', err_radio_unavailable: 'L’annuaire des radios ne répond pas : réessaie dans un instant.', err_radio_needs_pi: 'La radio passe par le lecteur USB.', err_bad_url: 'Ce n’est pas une adresse de flux (http:// ou https://).', dev_oppo: 'OPPO', dev_denon: 'Ampli Denon', pure_audio: 'Pure Audio (vidéo coupée)', pure_on: 'Pure Audio activé : vidéo et afficheur coupés.', pure_off: 'Pure Audio désactivé.', err_pure_failed: 'L’OPPO n’a pas répondu à la commande Pure Audio.', power_all_on: 'Tout allumer (OPPO + ampli)', power_all_off: 'Tout éteindre (OPPO + ampli)', power_each: 'Appareil par appareil', amp_power_on: 'Allumer l’ampli', amp_power_off: 'Mettre l’ampli en veille', power_going_off: 'Extinction…', power_going_on: 'Allumage…', power_amp_left: 'Ampli laissé allumé : il est sur {0}, pas sur l’OPPO.', oppo_power_on: 'Allumer l’OPPO', oppo_power_off: 'Mettre l’OPPO en veille', oppo_powering_off: 'L’OPPO se met en veille…', dn_other_input: 'Autre entrée',
+    nav_tidal: 'Tidal', nav_radio: 'Radio', rd_title: 'Radio', rd_favorites: 'Favoris', rd_lossless: 'Sans perte dans le monde', rd_local_lossless: 'Sans perte {0}', rd_radio_france: 'Radio France en haute qualité', rd_big_fr: 'Les grandes radios françaises', rd_high_world: 'Haute qualité dans le monde', rd_explore: 'Explorer', rd_explore_sub: 'Toutes les stations : par pays, genre et qualité', rd_in_country: 'En France', rd_others: 'Autres', rd_country: 'Pays', rd_world: 'Monde', rd_genre: 'Genre', rd_all_genres: 'Tous les genres', rd_q_lossless: 'Sans perte', rd_q_hires: 'Hi-Res', rd_hires: 'Haute résolution (24 bits)', rd_q_high: 'Haute qualité', rd_q_all: 'Toutes', rd_high: 'Haute qualité', rd_local: 'En France', rd_genres: 'Genres', rd_search_ph: 'Une station, une ville, un style…', rd_hq: 'Haute qualité seulement', rd_none: 'Aucune station trouvée.', rd_add: 'Ajouter une station par son adresse', rd_add_name: 'Nom', rd_add_url: 'Adresse du flux (http…)', rd_add_ok: 'Station ajoutée : tu peux lui donner une image.', rd_add_btn: 'Ajouter', rd_add_title: 'Nouvelle station', rd_add_sub: 'Un flux absent de l’annuaire, par son adresse', rd_add_later: 'Une fois ajoutée, tu pourras lui donner une image.', rd_edit: 'Modifier la station', rd_edit_hint: 'Nom, adresse, image', rd_edit_title: 'Modifier la station', rd_image_menu: 'Changer l’image', rd_station: 'Station', rd_image: 'Image', rd_image_pick: 'Choisir une image…', rd_image_addr: 'Adresse d’une image ou du site de la station', rd_image_use: 'Utiliser', rd_image_remove: 'Retirer l’image', rd_image_help: 'Un logo carré rend le mieux. Tu peux aussi coller l’adresse d’une image, ou simplement celle du site de la station : son logo y est cherché.', rd_image_auto: 'Image trouvée automatiquement.', rd_image_none: 'Pas d’image : ses initiales sont affichées.', rd_image_own: 'Ton image.', rd_image_saved: 'Image enregistrée.', rd_image_removed: 'Image retirée.', rd_image_looking: 'Recherche de l’image…', rd_save: 'Enregistrer', rd_saved: 'Station enregistrée.', rd_delete: 'Supprimer la station', rd_delete_confirm: 'Supprimer « {0} » ?', rd_deleted: 'Station supprimée.', err_radio_no_image: 'Aucune image trouvée à cette adresse.', err_radio_bad_image: 'Cette image n’est pas lisible (PNG, JPEG, WebP ou GIF, 4 Mo au plus).', err_not_custom: 'Seule une station ajoutée par son adresse peut être modifiée.', rd_live: 'direct', rd_kbps: '{0} kbit/s', rd_bitrate: 'Débit du flux', s_td_cache_pi: 'Où les pistes sont écrites dans ce conteneur (TIDAL_CACHE) ; le lecteur USB les lit par ce service.', s_lib_update: 'Mettre à jour la bibliothèque', s_lib_updating: 'Recherche des nouveaux albums…', s_lib_updating_pi: 'Recherche des nouveaux albums… Le lecteur USB les prend en compte dès que rien ne joue.', s_pi_update: 'Mettre à jour la bibliothèque du lecteur USB', s_pi_update_help: 'Refusée pendant une lecture (une mise à jour peut couper le son) ; les nouveaux albums sont indexés d’eux-mêmes dès que rien ne joue.', s_pi_updating: 'Mise à jour lancée : MPD relit les bibliothèques.', err_pi_playing: 'Le lecteur USB joue : arrête la lecture avant de mettre à jour sa bibliothèque.', err_pi_not_set: 'Enregistre d’abord l’adresse du lecteur USB.', pi_t_version: 'MPD {0} répond', pi_t_sacd: ' (version SACD)', pi_t_no_sacd: 'Ce MPD ne lit pas les images SACD (il faut la version SACD).', pi_t_output: 'Sortie : {0}, active', pi_t_no_output: 'Aucune sortie active dans MPD.', pi_t_db: 'Base de MPD : {0} pistes, {1} albums · mise à jour le {2}', pi_t_libs: 'Bibliothèques vues par MPD : {0}', pi_t_lib_missing: '« {0} » n’est pas encore vue par MPD : elle est ajoutée à l’enregistrement des réglages, ou avec « Mettre à jour la bibliothèque » (Musique).', pi_t_unreachable: 'MPD ne répond pas à {0}.', pi_t_not_mpd: '{0} répond, mais ce n’est pas MPD.', pi_seen: 'vue par MPD', pi_missing: 'absente de MPD', s_player_dac: 'OPPO · DAC', s_pi: 'Lecteur USB', s_pi_help: 'Le petit ordinateur (Raspberry Pi 4 ou 5, mini-PC…) branché sur l’entrée USB DAC de l’OPPO : il joue tout, images SACD comprises.', s_pi_host: 'Adresse du lecteur USB', s_pi_host_help: 'Son nom ou son adresse IP (MPD, port 6600 par défaut).', s_denon_multich: 'Entrée multicanal (sorties 7.1 de l’OPPO)', ps_title: 'Installer un lecteur USB', ps_step: 'Étape {0} sur 4 · {1}', ps_s1: 'Préparer', ps_s2: 'Trouver', ps_s3: 'Régler', ps_s4: 'Installer', ps_prep_h: 'Préparez le Raspberry Pi', ps_prep_lead: 'Une seule chose à faire en dehors de l’application.', ps_prep1_h: 'Préparez la carte SD', ps_prep1: 'Sur votre ordinateur, ouvrez **Raspberry Pi Imager** et choisissez **Raspberry Pi OS Lite (64-bit)**. Quand il propose de personnaliser : choisissez un **nom d’utilisateur** et un **mot de passe**, et cochez **Activer SSH**.', ps_prep2_h: 'Branchez le Pi', ps_prep2: 'La carte dans le Pi, un câble réseau vers votre box, et un câble USB vers l’entrée **USB DAC** à l’arrière de l’OPPO.', ps_prep3_h: 'Allumez-le', ps_prep3: 'Allumez aussi l’OPPO. Le premier démarrage du Pi prend environ deux minutes.', ps_prep_go: 'C’est fait, chercher le Pi', ps_reinstall_note: 'Le lecteur {0} est réinstallé : ses réglages sont redemandés.', ps_cancel: 'Annuler', ps_back: 'Retour', ps_find_h: 'Votre Raspberry Pi', ps_scanning: 'Recherche sur votre réseau…', ps_found: 'Trouvé sur votre réseau :', ps_none_found: 'Rien ne répond en SSH sur votre réseau : le Pi est-il allumé, et SSH activé dans Raspberry Pi Imager ?', ps_not_listed: 'Pas dans la liste ?', ps_enter_addr: 'Entrer son adresse', ps_rescan: 'Chercher encore', ps_addr: 'Son adresse', ps_other_system: 'autre système', ps_user: 'Nom d’utilisateur', ps_pass: 'Mot de passe', ps_cred_help: 'Ceux choisis dans Raspberry Pi Imager. Le mot de passe ne sert que maintenant : il n’est pas enregistré.', ps_fill: 'Choisissez le Pi, puis tapez le nom d’utilisateur et le mot de passe.', ps_connect: 'Se connecter', ps_connecting: 'Connexion…', ps_ready_h: 'Tout est bon', ps_check_bad: 'Cet ordinateur ne convient pas', ps_chk_dac: 'OPPO UDP-205 branché en USB ({0})', ps_chk_nodac: 'L’OPPO n’est pas vu en USB : allumez-le, sur son entrée USB DAC (l’installation peut continuer)', ps_chk_admin: 'Connecté en administrateur', ps_chk_noadmin: 'Cet utilisateur ne peut pas agir en administrateur (sudo)', ps_why_too_old: 'Système trop ancien : il faut le Raspberry Pi OS actuel (Debian 13)', ps_why_not_64bit: 'Système 32 bits : il faut Raspberry Pi OS Lite 64 bits', ps_music: 'Votre musique', ps_probing: 'Recherche de votre musique…', ps_other_share: 'Autre partage…', ps_share_addr: 'Adresse du partage', ps_share_help: 'nfs://192.168.1.20/volume1/music ou smb://192.168.1.20/musique', ps_smb_user: 'Utilisateur SMB (vide : invité)', ps_smb_pass: 'Mot de passe SMB', ps_check_share: 'Vérifier', ps_libs_ok: '✓ Vos {0} bibliothèques sont là : {1}', ps_libs_ok1: '✓ Votre bibliothèque est là : {1}', ps_libs_partial: 'Trouvées : {0} · absentes : {1}', ps_libs_none: 'Ce partage s’ouvre, mais vos bibliothèques ne sont pas à sa racine ({0}…)', ps_share_closed: 'Ce partage ne s’ouvre pas depuis le Pi.', ps_share_help2: 'Le Pi lit la musique sans jamais la modifier.', ps_listen_from: 'Écouter aussi depuis', ps_airplay_sub: 'iPhone, iPad, Mac', ps_spotify_sub: 'l’application Spotify', ps_upnp_sub: 'BubbleUPnP, Linn Kazoo…', ps_name: 'Nom du lecteur', ps_name_help: 'Le nom affiché par AirPlay, Spotify et UPnP.', ps_updates: 'Mises à jour depuis l’application', ps_updates_sub: 'L’application garde un accès au Pi pour le mettre à jour d’un bouton, sans redemander le mot de passe.', ps_install: 'Installer', ps_about5: 'environ 5 minutes', ps_installing: 'Installation en cours…', ps_updating: 'Mise à jour en cours…', ps_can_close: 'Vous pouvez fermer cette page : l’installation continue.', ps_st_check: 'Vérification du système', ps_st_packages: 'Paquets du système', ps_st_share: 'Accès à votre musique', ps_st_mpd: 'Lecteur de musique (SACD, DSD)', ps_st_agent: 'Lien avec l’application', ps_st_dsp: 'Égaliseur (DSP)', ps_st_airplay: 'AirPlay', ps_st_spotify: 'Spotify Connect', ps_st_upnp: 'UPnP / DLNA', ps_st_start: 'Démarrage', ps_st_done: 'Derniers contrôles', ps_details: 'Voir le détail', ps_done_h: 'Le lecteur est prêt', ps_done_lead: 'Il joue maintenant tout ce que vous lancez dans l’application, en direct vers le DAC de l’OPPO.', ps_done_warn: 'Quelque chose n’a pas démarré : voir le détail.', ps_try: 'Écouter un essai', ps_finish: 'Terminer', ps_failed_h: 'L’installation s’est arrêtée', ps_retry: 'Réessayer', ps_err_auth_failed: 'Nom d’utilisateur ou mot de passe refusé.', ps_err_unreachable: 'Le Pi ne répond pas en SSH : est-il allumé, et SSH activé dans Raspberry Pi Imager ?', ps_err_ssh_unavailable: 'Le serveur n’a pas pu installer son module SSH (a-t-il accès à Internet ?).', ps_err_host_key_changed: 'Le Pi a été réinstallé : installez-le de nouveau.', ps_err_install_failed: 'L’installation a échoué : {0}', ps_err_not_connected: 'La connexion a été perdue : reconnectez-vous.', ps_err_no_player_files: 'Les fichiers du lecteur manquent à côté du serveur (son dossier player).', ps_err_checks: 'Cet ordinateur ne convient pas.', ps_none_title: 'Aucun lecteur USB', ps_none_lead: 'Le lecteur USB est le petit ordinateur (un Raspberry Pi) branché sur l’entrée USB de l’OPPO : c’est lui qui joue la musique. L’application l’installe pour vous.', ps_have_one: 'Déjà installé ?', ps_have_one_link: 'Entrer son adresse', ps_card_ver: 'version {0}', ps_update: 'Mettre à jour', ps_reinstall: 'Réinstaller', upd_title: 'Mises à jour', upd_new: 'Nouvelle version {0}', upd_for_both: 'Pour l’application et le lecteur USB', upd_for_app: 'Pour l’application', upd_see: 'Voir', upd_hide: 'Masquer jusqu’à la prochaine version', upd_app: 'Application', upd_player: 'Lecteur USB', upd_android: 'Application Android', upd_uptodate: 'à jour', upd_news: 'Nouveautés de la {0}', upd_all: 'Tout mettre à jour', upd_checked: 'Vérifié {0} sur GitHub', upd_check_now: 'Vérifier maintenant', upd_ok_line: '✓ À jour ({0})', upd_download: 'Télécharger', upd_git: 'Cette copie est gérée par git : mettez-la à jour avec git pull.', upd_player_manual: 'Installé à la main : lancez install.sh --reuse dessus', upd_err_unreachable: 'GitHub ne répond pas.', upd_err_not_found: 'Pas encore de version publiée sur GitHub.', upd_running_download: 'Téléchargement…', upd_running_player: 'Mise à jour du lecteur USB…', upd_running_app: 'Mise à jour de l’application : elle redémarre…', upd_done: 'Mis à jour en {0}.', upd_failed: 'La mise à jour a échoué : {0}', err_playing: 'Une lecture est en cours : arrêtez-la d’abord.', err_busy: 'Déjà en cours.', err_up_to_date: 'Déjà à jour.', err_git: 'Cette copie est gérée par git : mettez-la à jour avec git pull.', err_password_needed: 'Le mot de passe du Pi est nécessaire.', err_no_player: 'Aucun lecteur USB installé par l’application.', err_bad_archive: 'La version téléchargée est incomplète.', s_oppo_dac_help: 'Allumé et mis sur son entrée USB quand le lecteur USB joue ; la chaîne du signal lit son DAC.', s_denon_multich_help: 'Choisie d’elle-même selon ce qui joue : plus de deux canaux, l’entrée multicanal.', s_music: 'Musique', s_libraries_pi: 'Une bibliothèque cochée est ajoutée d’elle-même à MPD sur le lecteur USB.', s_radio: 'Radio', s_radio_country: 'Pays mis en avant', s_radio_country_help: 'Ses stations sans perte et ses grandes radios en tête de l’onglet Radio, et sa rubrique dans chaque genre. Monde : aucun pays en avant.', s_language: 'Langue', s_lang_auto: 'Automatique', s_lang_help: 'Automatique : la langue de ce téléphone ou de ce navigateur. Le choix est retenu sur cet appareil seulement.', s_adv: 'Avancé', s_app_address_pi: 'Adresse de ce serveur pour le lecteur USB et l’OPPO', s_fallback: 'Lecture par l’OPPO seul (secours)', s_fallback_help: 'Ne sert que si l’adresse du lecteur USB est vide : l’OPPO lit alors lui-même, par le partage NFS.', rd_big_country: 'Les plus écoutées {0}', np_phone: 'Depuis un téléphone', rd_fav_on: 'Ajoutée à tes stations favorites.', rd_fav_off: 'Retirée de tes stations favorites.', rd_fav_btn: 'Favori', rd_fav_empty: 'Tes stations préférées, toujours en tête', rd_fav_empty_a: 'Touche le ', rd_fav_empty_b: ' sur une station, ou pendant l’écoute, pour la retrouver ici.', rd_fav_order: 'Modifier l’ordre', rd_fav_order_title: 'Stations favorites', rd_fav_order_help: 'Les flèches montent ou descendent une station ; le cœur la retire.', rd_up: 'Monter', rd_down: 'Descendre', rd_starting: 'Connexion à la station…', err_radio_unavailable: 'L’annuaire des radios ne répond pas : réessaie dans un instant.', err_radio_needs_pi: 'La radio passe par le lecteur USB.', err_bad_url: 'Ce n’est pas une adresse de flux (http:// ou https://).', dev_oppo: 'OPPO', dev_denon: 'Ampli Denon', pure_audio: 'Pure Audio (vidéo coupée)', pure_on: 'Pure Audio activé : vidéo et afficheur coupés.', pure_off: 'Pure Audio désactivé.', err_pure_failed: 'L’OPPO n’a pas répondu à la commande Pure Audio.', power_all_on: 'Tout allumer (OPPO + ampli)', power_all_off: 'Tout éteindre (OPPO + ampli)', power_each: 'Appareil par appareil', amp_power_on: 'Allumer l’ampli', amp_power_off: 'Mettre l’ampli en veille', power_going_off: 'Extinction…', power_going_on: 'Allumage…', power_amp_left: 'Ampli laissé allumé : il est sur {0}, pas sur l’OPPO.', oppo_power_on: 'Allumer l’OPPO', oppo_power_off: 'Mettre l’OPPO en veille', oppo_powering_off: 'L’OPPO se met en veille…', dn_other_input: 'Autre entrée',
     td_favorites: 'Favoris Tidal', td_for_you: 'Pour vous', td_new: 'Nouveautés de vos artistes', td_new_running: 'Recherche des nouveautés de vos artistes… {0}/{1}',
     td_hires_favs: 'Hi-Res dans vos favoris', td_playlists: 'Vos playlists', td_artists: 'Vos artistes', td_albums: 'Vos albums favoris',
     td_n_albums: '{0} albums', td_n_artists: '{0} artistes', td_n_playlists: '{0} playlists', td_empty: 'Rien encore dans vos favoris Tidal.',
@@ -1701,7 +1780,7 @@ body:has(#mini:not([hidden])) .save-bar { bottom: calc(146px + env(safe-area-ins
       var first = !LIB, radioWas = radioOn();
       LIB = lib; ALBUMS = {}; ARTISTS = {}; COMPOSERS = {}; PERSON = {}; TRACKS = null;
       if (radioOn() !== radioWas) renderShell();   // the Radio tab comes with the library's answer
-      if (lib.configured === false && !/^#\/?settings/.test(location.hash)) location.hash = '#/settings';
+      if (lib.configured === false && !/^#\/?(settings|player-setup)/.test(location.hash)) location.hash = '#/settings';
       lib.albums.forEach(function (a) { ALBUMS[a.id] = a; });
       lib.artists.forEach(function (a) { ARTISTS[a.id] = a; PERSON[nameKey(a.name)] = a.id; });
       (lib.composers || []).forEach(function (c) { COMPOSERS[c.id] = c; if (!PERSON[nameKey(c.name)]) PERSON[nameKey(c.name)] = c.id; });
@@ -1887,12 +1966,12 @@ body:has(#mini:not([hidden])) .save-bar { bottom: calc(146px + env(safe-area-ins
     if (stack.length > 1 && stack[stack.length - 2] === raw) stack.pop(); else if (stack[stack.length - 1] !== raw) stack.push(raw);
     var h = raw.split('/');
     var main = $('main'); main.textContent = '';
-    if (!LIB && h[0] !== 'settings' && h[0] !== 'tidal') { main.appendChild(el('div', { 'class': 'empty', text: t('loading') })); return; }
+    if (!LIB && h[0] !== 'settings' && h[0] !== 'tidal' && h[0] !== 'player-setup') { main.appendChild(el('div', { 'class': 'empty', text: t('loading') })); return; }
     // former tabs
     if (h[0] === 'albums' || h[0] === 'artists' || h[0] === 'composers') { LIB_TAB = h[0]; saveLibTab(); h = ['library']; }
     var top = !h[0] || (!!TOP[h[0]] && !h[1]) || (h[0] === 'tidal' && !h[1]);
     var favs = h[0] === 'tidal' && h[1] === 'favorites';
-    var nav = top ? (h[0] || 'home') : (h[0] === 'settings' ? 'settings' : favs ? 'tidal' : lastTop);
+    var nav = top ? (h[0] || 'home') : (h[0] === 'settings' || h[0] === 'player-setup' ? 'settings' : favs ? 'tidal' : lastTop);
     if (top) lastTop = h[0] || 'home';
     $('back').hidden = top; $('back-slot').hidden = !top;
     document.body.classList.toggle('np-mode', h[0] === 'now');
@@ -1902,6 +1981,7 @@ body:has(#mini:not([hidden])) .save-bar { bottom: calc(146px + env(safe-area-ins
     NP = null; QV = null; SV = null;
     closeSheet();
     if (h[0] === 'settings') { ambient(); viewSettings(main); }
+    else if (h[0] === 'player-setup') { ambient(); viewPlayerSetup(main); }
     else if (h[0] === 'edit') { setBackdrop(ALBUMS[h[1]] || null); viewEdit(main, h[1]); }
     else if (h[0] === 'artist-edit') { ambient(); viewArtistEdit(main, h[1]); }
     else if (h[0] === 'album') viewAlbum(main, h[1]);
@@ -2027,9 +2107,11 @@ body:has(#mini:not([hidden])) .save-bar { bottom: calc(146px + env(safe-area-ins
     ambient();
     var hour = new Date().getHours();
     var box = el('div');
+    var gear = headerBtn('gear', t('settings'), function () { location.hash = '#/settings'; }), updSlot = el('div');
     main.append(el('section', {}, [el('div', { 'class': 'hello-row' }, [
       el('h1', { 'class': 'page-h display', text: t(hour < 6 ? 'hello_night' : hour < 12 ? 'hello_morning' : hour < 18 ? 'hello_day' : 'hello_evening') }),
-      headerBtn('gear', t('settings'), function () { location.hash = '#/settings'; })])]), box);
+      gear])]), updSlot, box);
+    homeUpdate(updSlot, gear);
     if (!LIB.albums.length) { box.appendChild(el('div', { 'class': 'empty', text: LIB.scanning ? t('indexing') : t('empty') })); return; }
     function draw() {
       box.textContent = '';
@@ -3678,6 +3760,363 @@ body:has(#mini:not([hidden])) .save-bar { bottom: calc(146px + env(safe-area-ins
       '.dsp .note .ni{flex:none;width:18px;height:18px;margin-top:1px;border:1.5px solid currentColor;border-radius:50%;display:grid;place-items:center;font:700 11px/1 var(--font-ui)}'
     }));
   }
+  // ------------------------------------------------------------------ USB player: install assistant, updates
+  var UPD = null, UPD_AT = 0;
+  function updatesInfo(force) {
+    if (!force && UPD && Date.now() - UPD_AT < 600000) return Promise.resolve(UPD);
+    return api('updates').then(function (u) { UPD = u; UPD_AT = Date.now(); return u; });
+  }
+  function updDismissed(v) { try { return localStorage.getItem('oppoMusic.updDismissed') === v; } catch (e) { return false; } }
+  function updDismiss(v) { try { localStorage.setItem('oppoMusic.updDismissed', v); } catch (e) { /* shown again */ } }
+  function androidVersion() { var m = navigator.userAgent.match(/OppoMusicAndroid\/([0-9][0-9A-Za-z.\-]*)/); return m ? m[1] : null; }
+  function verKey(v) {
+    var m = String(v || '').match(/^v?(\d+)\.(\d+)(?:\.(\d+))?(?:-([0-9A-Za-z.]+))?$/);
+    return m ? [+m[1], +m[2], +(m[3] || 0), m[4] ? 0 : 1, m[4] || ''] : null;
+  }
+  function verNewer(a, b) {      // is a newer than b?
+    var x = verKey(a), y = verKey(b);
+    if (!x || !y) return false;
+    for (var i = 0; i < 5; i++) { if (x[i] > y[i]) return true; if (x[i] < y[i]) return false; }
+    return false;
+  }
+  function ago(ts) {
+    var s = Math.round(Date.now() / 1000 - ts), rtf;
+    try { rtf = new Intl.RelativeTimeFormat(LANG, { numeric: 'auto' }); } catch (e) { return ''; }
+    if (s < 60) return rtf.format(0, 'second');
+    if (s < 3600) return rtf.format(-Math.round(s / 60), 'minute');
+    if (s < 86400) return rtf.format(-Math.round(s / 3600), 'hour');
+    return rtf.format(-Math.round(s / 86400), 'day');
+  }
+  function rich(text) {           // **bold** in a translated text, safely
+    return String(text).split(/\*\*/).map(function (part, i) { return i % 2 ? el('b', { text: part }) : document.createTextNode(part); });
+  }
+  function psSwitch(on, onchange) {
+    var b = el('button', { 'class': 'ps-sw', type: 'button', role: 'switch', 'aria-checked': String(!!on) });
+    b.addEventListener('click', function () { var v = b.getAttribute('aria-checked') !== 'true'; b.setAttribute('aria-checked', String(v)); onchange(v); });
+    return b;
+  }
+  function spin() { return el('span', { 'class': 'ps-spin', 'aria-hidden': 'true' }); }
+
+  // the home page's banner and the settings' dot when a new version is out
+  function homeUpdate(slot, gear) {
+    updatesInfo().then(function (u) {
+      if (!u.available || updDismissed(u.latest)) return;
+      if (gear) gear.classList.add('has-dot');
+      slot.replaceChildren(el('div', { 'class': 'upd-banner' }, [
+        el('span', { 'class': 'ic', text: '↑' }),
+        el('span', { 'class': 'tx' }, [el('b', { text: t('upd_new', u.latest) }), el('span', { text: t(u.player && u.player.host ? 'upd_for_both' : 'upd_for_app') })]),
+        el('button', { 'class': 'go', type: 'button', text: t('upd_see'), onclick: function () { location.hash = '#/settings'; } }),
+        el('button', { 'class': 'x', type: 'button', 'aria-label': t('upd_hide'), title: t('upd_hide'), text: '×', onclick: function () {
+          updDismiss(u.latest); slot.textContent = ''; if (gear) gear.classList.remove('has-dot');
+        } })]));
+    }).catch(function () { /* no banner */ });
+  }
+
+  // Settings > Updates: full card when something is newer, a single line otherwise
+  function updatesSection(u, onTop) {
+    var wrap = el('div', { id: 'updates' });
+    var behindPlayer = u.player && u.player.host && u.player.version && u.latest && verNewer(u.latest, u.player.version);
+    var andV = androidVersion(), andBehind = !!(u.apk && andV && u.latest && verNewer(u.latest, andV));
+    var status = el('div', { 'class': 'result', hidden: true });
+    function check(link) {
+      link.textContent = t('loading');
+      api('updates/check', {}).then(function (n) { UPD = n; UPD_AT = Date.now(); wrap.replaceWith(updatesSection(n, onTop)); })
+        .catch(function (e) { link.textContent = t('upd_check_now'); toast(errText(e), true); });
+    }
+    function foot() {
+      var link = el('button', { 'class': 'linkish', type: 'button', text: t('upd_check_now') });
+      link.addEventListener('click', function () { check(link); });
+      var when = u.error ? t('upd_err_' + u.error) : u.checked ? t('upd_checked', ago(u.checked)) : '';
+      return el('div', { 'class': 'upd-foot' }, [el('span', { text: when }), link]);
+    }
+    function follow(what) {
+      status.hidden = false; status.className = 'result';
+      var tick = function () {
+        api('updates').then(function (n) {
+          var j = n.job || {};
+          if (j.phase === 'running') {
+            var s = n.setup || {}, stepTxt = j.stage === 'player' && s.step ? ' · ' + t('ps_st_' + s.step) : '';
+            status.textContent = t('upd_running_' + (j.stage || 'download')) + stepTxt; setTimeout(tick, 2000);
+          } else if (j.phase === 'restarting') { status.textContent = t('upd_running_app'); setTimeout(tick, 3000); }
+          else if (j.phase === 'failed') { result(status, false, t('upd_failed', errText({ code: j.error }))); }
+          else if (n.current !== u.current || j.phase === 'done') { result(status, true, t('upd_done', n.latest || n.current)); setTimeout(function () { location.reload(); }, 1500); }
+          else setTimeout(tick, 2000);
+        }).catch(function () { status.textContent = t('upd_running_app'); setTimeout(tick, 3000); });    // restarting
+      };
+      api('updates/apply', { what: what }).then(function () { tick(); })
+        .catch(function (e) { result(status, false, errText(e)); });
+    }
+    if (!u.available && !behindPlayer && !andBehind) {
+      wrap.append(el('h2', { text: t('upd_title') }), el('div', { 'class': 'card upd-card upd-line' }, [
+        el('div', { 'class': 'upd-row' }, [el('span', { 'class': 'tx' }, [el('b', { text: t('upd_ok_line', u.current) }),
+          u.player && u.player.version ? el('span', { text: t('upd_player') + ' ' + u.player.version }) : null])]), foot()]));
+      return wrap;
+    }
+    var rows = [];
+    function row(label, from, to, action) {
+      return el('div', { 'class': 'upd-row' }, [el('span', { 'class': 'tx' }, [el('b', { text: label }),
+        el('span', {}, to ? [from + ' → ', el('em', { text: to })] : [from])]), action || el('span', { 'class': 'ok', text: '✓ ' + t('upd_uptodate') })]);
+    }
+    rows.push(row(t('upd_app'), u.current, u.available ? u.latest : null, u.available ? (u.git ? el('span', { 'class': 'help', text: t('upd_git') })
+      : el('button', { 'class': 'btn', type: 'button', text: t('ps_update'), onclick: function () { follow('app'); } })) : null));
+    if (u.player && u.player.host && u.player.version) {
+      rows.push(row(t('upd_player'), u.player.version || '?', behindPlayer ? u.latest : null, behindPlayer ? (u.player.key
+        ? el('button', { 'class': 'btn', type: 'button', text: t('ps_update'), onclick: function () { follow('player'); } })
+        : el('span', { 'class': 'help', text: t('upd_player_manual') })) : null));
+    }
+    if (u.apk) {
+      var dl = el('a', { 'class': 'btn', href: u.apk, target: '_blank', rel: 'noopener', text: t('upd_download') });
+      rows.push(andV ? row(t('upd_android'), andV, andBehind ? u.latest : null, andBehind ? dl : null) : row(t('upd_android'), u.latest, null, dl));
+    }
+    var card = el('div', { 'class': 'card upd-card' }, rows);
+    var notes = String(u.notes || '').split(/\r?\n/).map(function (l) { return l.trim(); }).filter(Boolean).slice(0, 12);
+    if (notes.length && u.available) {
+      var ul = el('ul');
+      notes.forEach(function (l) { if (!/^#/.test(l)) ul.appendChild(el('li', { text: l.replace(/^[-*]\s*/, '') })); });
+      card.appendChild(el('div', { 'class': 'upd-new' }, [el('b', { text: t('upd_news', u.latest) }), ul]));
+    }
+    if (u.available && !u.git) card.appendChild(el('button', { 'class': 'btn primary upd-all', type: 'button', text: t('upd_all'),
+      onclick: function () { follow(behindPlayer && u.player.key ? 'all' : 'app'); } }));
+    card.append(status, foot());
+    wrap.append(el('h2', { text: t('upd_title') }), card);
+    return wrap;
+  }
+
+  // Settings > USB player: what is there, and the way to install one
+  function playerCard(st, manual) {
+    var card = el('div', { 'class': 'card pl-card' });
+    if (!st.pi_host) {
+      manual.hidden = true;
+      var reveal = el('button', { 'class': 'linkish', type: 'button', text: t('ps_have_one_link') });
+      reveal.addEventListener('click', function () { manual.hidden = false; reveal.parentNode.hidden = true; });
+      card.append(el('h3', { text: t('ps_none_title') }), el('p', { 'class': 'help', style: 'margin:0 0 14px', text: t('ps_none_lead') }),
+        el('a', { 'class': 'btn primary wide', href: '#/player-setup', text: t('ps_title') }),
+        el('p', { 'class': 'help', style: 'margin:12px 0 0' }, [t('ps_have_one') + ' ', reveal]));
+      return card;
+    }
+    var line = el('span', { 'class': 'mono', text: st.pi_host });
+    var actionsRow = el('div', { 'class': 'actions-row', style: 'margin-top:14px' }, [
+      el('a', { 'class': 'btn', href: '#/player-setup', text: t('ps_reinstall') })]);
+    card.append(el('div', { 'class': 'pl-head' }, [el('span', { 'class': 'pl-ico' }, [svgIcon('remote')]),
+      el('span', { 'class': 'pl-tx' }, [el('b', {}, [el('span', { 'class': 'pl-dot' }), t('upd_player')]), line])]), actionsRow);
+    updatesInfo(true).then(function (u) {
+      var p = u.player || {};
+      line.textContent = [st.pi_host, p.version ? t('ps_card_ver', p.version) : null].filter(Boolean).join(' · ');
+      if (p.key && p.version && u.latest && verNewer(u.latest, p.version)) {
+        actionsRow.prepend(el('a', { 'class': 'btn primary', href: '#/settings', text: t('ps_update'), onclick: function (e) {
+          e.preventDefault(); var n = $('updates'); if (n) n.scrollIntoView({ behavior: 'smooth' }); } }));
+      }
+    }).catch(function () { /* the card stays as is */ });
+    return card;
+  }
+
+  // The assistant (#/player-setup): prepare, find, set up, install
+  var PS_STEPS = ['check', 'packages', 'share', 'mpd', 'agent', 'dsp', 'airplay', 'spotify', 'upnp', 'start', 'done'];
+  function viewPlayerSetup(main) {
+    $('title').textContent = t('ps_title');
+    var box = el('div', { 'class': 'settings ps' }), view = VIEW_N;
+    main.appendChild(box);
+    var form = { step: 1, host: '', user: '', pass: '', manualHost: false, share: null, other: false, otherUrl: '', smbUser: '', smbPass: '',
+                 airplay: true, spotify: true, upnp: false, name: 'OPPO UDP-205', updates: true };
+    var S = null, timer = 0, lastKey = '';
+    function alive() { return view === VIEW_N; }
+    function poll(now) {
+      clearTimeout(timer);
+      timer = setTimeout(function () {
+        if (!alive()) return;
+        api('player/setup').then(apply).catch(function () { if (alive()) poll(); });   // restarting after the install
+      }, now ? 0 : 1500);
+    }
+    function apply(st) {
+      S = st;
+      if (st.phase === 'idle') { if (form.step > 2) form.step = 1; }
+      else if (st.phase === 'scanning' || st.phase === 'scanned' || st.phase === 'connecting') form.step = 2;
+      else if (st.phase === 'connected' || st.phase === 'probing' || st.phase === 'ready') form.step = 3;
+      else if (st.phase === 'installing' || st.phase === 'updating') form.step = 4;
+      else if (st.phase === 'done') form.step = 5;
+      else if (st.phase === 'failed') form.step = st.at === 'install' ? 4 : st.at === 'checks' || st.at === 'probe' ? 3 : 2;
+      if (st.user && !form.user) form.user = st.user;
+      if (st.host && !form.host) form.host = st.host;
+      if (st.phase === 'ready' && st.shares && form.share === null && !form.other) {
+        var best = st.shares.filter(function (s) { return s.opened; })[0];
+        form.share = best ? best.url : null; if (!best) form.other = true;
+      }
+      var key = [form.step, st.phase, st.step, (st.done_steps || []).length, (st.devices || []).length, (st.shares || []).length, st.error].join('|');
+      if (key !== lastKey || st.phase === 'installing' || st.phase === 'updating') { lastKey = key; draw(); }
+      if (/^(scanning|connecting|probing|installing|updating)$/.test(st.phase)) poll();
+    }
+    function act(path, body) {
+      return api('player/' + path, body || {}).then(apply).catch(function (e) { toast(errText(e), true); });
+    }
+    function header(n, name) {
+      return [el('div', { 'class': 'ps-steps' }, [1, 2, 3, 4].map(function (i) { return el('span', { 'class': i <= n ? 'on' : '' }); })),
+        el('div', { 'class': 'ps-stepname', text: t('ps_step', n, t('ps_s' + n)) })];
+    }
+    function errBox(code, extra) {
+      var k = 'ps_err_' + code;
+      return el('div', { 'class': 'result ko', text: (I18N.en[k] ? t(k, extra || '') : t('err_generic', code)) });
+    }
+    function nav(backFn, rightText) {
+      return el('div', { 'class': 'ps-nav' }, [el('button', { 'class': 'linkish', type: 'button', text: t(form.step === 1 ? 'ps_cancel' : 'ps_back'), onclick: backFn }),
+        rightText ? el('span', { 'class': 'help', text: rightText }) : null]);
+    }
+    function draw() {
+      var card = el('div', { 'class': 'card' });
+      box.replaceChildren(el('h2', { text: t('ps_title') }), card);
+      if (form.step === 1) {
+        card.append.apply(card, header(1));
+        card.append(el('h3', { text: t('ps_prep_h') }), el('p', { 'class': 'lead', text: t('ps_prep_lead') }));
+        card.appendChild(el('ol', { 'class': 'ps-howto' }, [1, 2, 3].map(function (i) {
+          return el('li', {}, [el('span', { 'class': 'n', text: String(i) }), el('div', {}, [el('b', { text: t('ps_prep' + i + '_h') }), el('span', { 'class': 'help' }, rich(t('ps_prep' + i)))])]);
+        })));
+        if (S && S.installed && S.installed.host) card.appendChild(el('p', { 'class': 'help', text: t('ps_reinstall_note', S.installed.host) }));
+        card.appendChild(el('button', { 'class': 'btn primary wide', type: 'button', text: t('ps_prep_go'), onclick: function () { form.step = 2; act('scan'); draw(); } }));
+        card.appendChild(nav(function () { location.hash = '#/settings'; }));
+        return;
+      }
+      if (form.step === 2) {
+        card.append.apply(card, header(2));
+        card.appendChild(el('h3', { text: t('ps_find_h') }));
+        if (!S || S.phase === 'scanning') { card.appendChild(el('div', { 'class': 'ps-scan' }, [spin(), t('ps_scanning')])); card.appendChild(nav(function () { form.step = 1; draw(); })); return; }
+        var devs = (S.devices || []);
+        if (!form.host && devs.length && devs[0].likely) form.host = devs[0].ip;
+        if (devs.length) card.appendChild(el('p', { 'class': 'lead', style: 'margin-bottom:10px', text: t('ps_found') }));
+        else card.appendChild(el('p', { 'class': 'lead', text: t('ps_none_found') }));
+        devs.slice(0, 8).forEach(function (d) {
+          var linux = d.system === 'Debian' || d.system === 'Raspberry Pi OS';
+          var b = el('button', { 'class': 'ps-dev' + (form.host === d.ip && !form.manualHost ? ' sel' : '') + (linux ? '' : ' other'), type: 'button', onclick: function () { form.host = d.ip; form.manualHost = false; draw(); } }, [
+            el('span', { 'class': 'ico' }, [svgIcon(d.likely ? 'remote' : 'source')]),
+            el('span', { 'class': 'tx' }, [el('b', { text: d.name || d.ip }), el('span', { text: d.ip + ' · ' + (d.system || t('ps_other_system')) })]),
+            d.likely ? el('span', { 'class': 'badge', text: 'Pi' }) : null]);
+          card.appendChild(b);
+        });
+        var hostIn = el('input', { type: 'text', inputmode: 'url', autocomplete: 'off', spellcheck: 'false', placeholder: '192.168.1.50', value: form.manualHost ? form.host : '' });
+        hostIn.addEventListener('input', function () { form.host = hostIn.value.trim(); });
+        var manualBox = el('div', { 'class': 'field', hidden: !form.manualHost }, [el('label', { text: t('ps_addr') }), hostIn]);
+        card.append(el('p', { 'class': 'help', style: 'margin:4px 0 14px' }, [t('ps_not_listed') + ' ',
+          el('button', { 'class': 'linkish', type: 'button', text: t('ps_enter_addr'), onclick: function () { form.manualHost = true; form.host = ''; draw(); } }), ' · ',
+          el('button', { 'class': 'linkish', type: 'button', text: t('ps_rescan'), onclick: function () { act('scan'); S.phase = 'scanning'; draw(); } })]), manualBox);
+        var u = el('input', { type: 'text', autocomplete: 'off', spellcheck: 'false', autocapitalize: 'none', value: form.user });
+        u.addEventListener('input', function () { form.user = u.value.trim(); });
+        var p = el('input', { type: 'password', autocomplete: 'off', value: form.pass });
+        p.addEventListener('input', function () { form.pass = p.value; });
+        card.append(el('div', { 'class': 'ps-row2' }, [el('div', { 'class': 'field' }, [el('label', { text: t('ps_user') }), u]),
+          el('div', { 'class': 'field' }, [el('label', { text: t('ps_pass') }), p])]), el('div', { 'class': 'help', style: 'margin:-6px 0 14px', text: t('ps_cred_help') }));
+        if (S.phase === 'failed' && S.at === 'connect') card.appendChild(errBox(S.error));
+        var busy = S.phase === 'connecting';
+        card.appendChild(el('button', { 'class': 'btn primary wide', type: 'button', disabled: busy, onclick: function () {
+          if (!form.host || !form.user || !form.pass) { toast(t('ps_fill'), true); return; }
+          act('connect', { host: form.host, user: form.user, password: form.pass }); S.phase = 'connecting'; draw();
+        } }, busy ? [spin(), t('ps_connecting')] : [t('ps_connect')]));
+        card.appendChild(nav(function () { form.step = 1; draw(); }));
+        return;
+      }
+      if (form.step === 3) {
+        card.append.apply(card, header(3));
+        var checks = S.checks || [], bad = checks.some(function (c) { return !c.ok && !c.warn; });
+        card.appendChild(el('h3', { text: t(bad ? 'ps_check_bad' : 'ps_ready_h') }));
+        card.appendChild(el('ul', { 'class': 'pi-checks' + (checks.some(function (c) { return !c.ok; }) ? ' has-warn' : '') }, checks.map(function (c) {
+          var txt = c.id === 'system' ? (c.ok ? [c.model, c.os].filter(Boolean).join(' · ') : t('ps_why_' + c.why))
+            : c.id === 'dac' ? (c.ok ? t('ps_chk_dac', /7\.1/.test(c.name || '') ? 'DAC 7.1' : c.name) : t('ps_chk_nodac')) : t(c.ok ? 'ps_chk_admin' : 'ps_chk_noadmin');
+          return el('li', { 'class': c.ok ? 'ok' : 'warn' }, [el('span', { 'class': 'mk', text: c.ok ? '✓' : c.warn ? '⚠' : '✗' }), el('span', { text: txt })]);
+        })));
+        if (bad) { card.appendChild(nav(function () { act('reset'); form.step = 2; })); return; }
+        // the music
+        card.appendChild(el('div', { 'class': 'field', style: 'margin-bottom:6px' }, [el('label', { text: t('ps_music') })]));
+        if (S.phase === 'probing') card.appendChild(el('div', { 'class': 'ps-scan' }, [spin(), t('ps_probing')]));
+        else {
+          var shares = (S.shares || []).filter(function (s) { return s.opened || S.manual; });
+          var sel = el('select', { 'class': 'select', style: 'max-width:none;height:46px;border-radius:12px;width:100%' });
+          shares.forEach(function (s) { var o = el('option', { value: s.url, text: s.url.replace(/^nfs:\/\//, '').replace('/', ' · /') }); if (s.url === form.share && !form.other) o.selected = true; sel.appendChild(o); });
+          var oo = el('option', { value: '', text: t('ps_other_share') }); if (form.other || !shares.length) oo.selected = true; sel.appendChild(oo);
+          sel.addEventListener('change', function () { form.other = !sel.value; form.share = sel.value || null; draw(); });
+          card.appendChild(sel);
+          var cur = (S.shares || []).filter(function (s) { return s.url === form.share; })[0];
+          if (!form.other && cur) {
+            var exp = S.expected || [];
+            if (!cur.opened) card.appendChild(el('div', { 'class': 'result ko', text: t('ps_share_closed') }));
+            else if (cur.found.length && !cur.missing.length) card.appendChild(el('div', { 'class': 'result ok', text: t(exp.length === 1 ? 'ps_libs_ok1' : 'ps_libs_ok', exp.length, cur.found.join(', ')) }));
+            else if (cur.found.length) card.appendChild(el('div', { 'class': 'result ko', text: t('ps_libs_partial', cur.found.join(', '), cur.missing.join(', ')) }));
+            else card.appendChild(el('div', { 'class': 'result ko', text: t('ps_libs_none', (cur.entries || []).slice(0, 5).join(', ')) }));
+          }
+          if (form.other || !shares.length) {
+            var urlIn = el('input', { type: 'text', inputmode: 'url', autocomplete: 'off', spellcheck: 'false', placeholder: 'nfs://192.168.1.20/volume1/music', value: form.otherUrl });
+            var smbU = el('input', { type: 'text', autocomplete: 'off', value: form.smbUser }), smbP = el('input', { type: 'password', autocomplete: 'off', value: form.smbPass });
+            var smbBox = el('div', { 'class': 'ps-row2', hidden: !/^smb:/.test(form.otherUrl) }, [el('div', { 'class': 'field' }, [el('label', { text: t('ps_smb_user') }), smbU]),
+              el('div', { 'class': 'field' }, [el('label', { text: t('ps_smb_pass') }), smbP])]);
+            urlIn.addEventListener('input', function () { form.otherUrl = urlIn.value.trim(); smbBox.hidden = !/^smb:/.test(form.otherUrl); });
+            smbU.addEventListener('input', function () { form.smbUser = smbU.value.trim(); });
+            smbP.addEventListener('input', function () { form.smbPass = smbP.value; });
+            card.append(el('div', { 'class': 'field', style: 'margin-top:10px' }, [el('label', { text: t('ps_share_addr') }), urlIn, el('div', { 'class': 'help', text: t('ps_share_help') })]), smbBox,
+              el('button', { 'class': 'btn', type: 'button', text: t('ps_check_share'), onclick: function () {
+                if (!/^(nfs|smb):\/\/[^\/\s]+\/\S/.test(form.otherUrl)) { toast(t('ps_share_help'), true); return; }
+                form.other = false; form.share = form.otherUrl;
+                act('probe', { music: form.otherUrl, smb_user: form.smbUser, smb_password: form.smbPass }); S.phase = 'probing'; draw();
+              } }));
+          }
+          card.appendChild(el('div', { 'class': 'help', style: 'margin:8px 0 18px', text: t('ps_share_help2') }));
+        }
+        // renderers, name, updates
+        card.appendChild(el('div', { 'class': 'field', style: 'margin-bottom:6px' }, [el('label', { text: t('ps_listen_from') })]));
+        card.appendChild(el('div', { 'class': 'ps-group' }, [['airplay', 'AirPlay', 'ps_airplay_sub'], ['spotify', 'Spotify Connect', 'ps_spotify_sub'], ['upnp', 'UPnP / DLNA', 'ps_upnp_sub']].map(function (r) {
+          return el('div', { 'class': 'ps-opt' }, [el('span', { 'class': 'tx' }, [el('b', { text: r[1] }), el('span', { text: t(r[2]) })]), psSwitch(form[r[0]], function (v) { form[r[0]] = v; })]);
+        })));
+        var nameIn = el('input', { type: 'text', autocomplete: 'off', value: form.name, maxlength: '40' });
+        nameIn.addEventListener('input', function () { form.name = nameIn.value; });
+        card.appendChild(el('div', { 'class': 'field' }, [el('label', { text: t('ps_name') }), nameIn, el('div', { 'class': 'help', text: t('ps_name_help') })]));
+        card.appendChild(el('div', { 'class': 'ps-group' }, [el('div', { 'class': 'ps-opt' }, [el('span', { 'class': 'tx' }, [el('b', { text: t('ps_updates') }), el('span', { text: t('ps_updates_sub') })]),
+          psSwitch(form.updates, function (v) { form.updates = v; })])]));
+        if (S.phase === 'failed' && S.at === 'probe') card.appendChild(errBox(S.error));
+        var chosen = (S.shares || []).filter(function (s) { return s.url === form.share; })[0];
+        var ready = S.phase === 'ready' && !form.other && chosen && chosen.opened;
+        card.appendChild(el('button', { 'class': 'btn primary wide', type: 'button', disabled: !ready, text: t('ps_install'), onclick: function () {
+          var b = { music: form.share, name: form.name, airplay: form.airplay, spotify: form.spotify, upnp: form.upnp, updates: form.updates, server: location.origin };
+          if (/^smb:/.test(form.share)) { b.smb_user = form.smbUser; b.smb_password = form.smbPass; }
+          act('install', b); form.step = 4; S.phase = 'installing'; S.steps = null; draw();
+        } }));
+        card.appendChild(nav(function () { act('reset'); form.step = 2; form.share = null; }, t('ps_about5')));
+        return;
+      }
+      if (form.step === 4) {
+        card.append.apply(card, header(4));
+        var failed = S.phase === 'failed';
+        card.appendChild(el('h3', { text: t(failed ? 'ps_failed_h' : S.phase === 'updating' ? 'ps_updating' : 'ps_installing') }));
+        if (!failed) card.appendChild(el('p', { 'class': 'lead', text: t('ps_can_close') }));
+        var steps = S.steps || PS_STEPS.slice(0, 5), done = S.done_steps || [], times = S.step_times || {};
+        var pct = Math.round(((done.length + (S.step ? 0.5 : 0)) / steps.length) * 100);
+        card.appendChild(el('div', { 'class': 'ps-bar' }, [el('i', { style: 'width:' + Math.min(100, pct) + '%' })]));
+        card.appendChild(el('ul', { 'class': 'ps-prog' }, steps.map(function (s) {
+          var isDone = done.indexOf(s) >= 0, now = S.step === s;
+          return el('li', { 'class': isDone ? 'done' : now ? 'now' : '' }, [el('span', { 'class': 'm' }, isDone ? ['✓'] : now && !failed ? [spin()] : now ? ['✗'] : ['·']),
+            el('span', { text: t('ps_st_' + s) }), isDone && times[s] != null ? el('span', { 'class': 'd', text: times[s] < 60 ? times[s] + ' s' : Math.round(times[s] / 60) + ' min' }) : null]);
+        })));
+        if (failed) card.appendChild(errBox(S.error, S.message || ''));
+        var det = el('details', { 'class': 'ps-log' }, [el('summary', { text: t('ps_details') }), el('pre', { text: (S.log || []).join('\n') })]);
+        if (failed) det.open = true;
+        card.appendChild(det);
+        if (failed) card.appendChild(el('button', { 'class': 'btn primary wide', style: 'margin-top:14px', type: 'button', text: t('ps_retry'), onclick: function () { act('reset').then(function () { form.step = 2; form.pass = ''; act('scan'); }); } }));
+        return;
+      }
+      // 5: done
+      card.appendChild(el('div', { 'class': 'ps-done' }, [el('div', { 'class': 'big', text: '✓' }), el('h3', { text: t('ps_done_h') }),
+        el('p', { 'class': 'lead', text: t('ps_done_lead') }), S.ok === false ? el('div', { 'class': 'result ko', text: t('ps_done_warn') }) : null]));
+      card.appendChild(el('div', { 'class': 'actions-row', style: 'justify-content:center;margin-top:8px' }, [
+        el('button', { 'class': 'btn primary', type: 'button', text: t('ps_try'), onclick: function () {
+          var albums = (LIB && LIB.albums || []).filter(function (a) { return a.format !== 'SACD'; });
+          var a = albums[Math.floor(Math.random() * albums.length)];
+          if (!a) { location.hash = '#/'; return; }
+          api('play', { album: a.id }).then(function () { location.hash = '#/now'; }).catch(function (e) { toast(errText(e), true); });
+        } }),
+        el('button', { 'class': 'btn', type: 'button', text: t('ps_finish'), onclick: function () { act('reset').then(function () { location.hash = '#/settings'; location.reload(); }); } })]));
+      if ((S.log || []).length) card.appendChild(el('details', { 'class': 'ps-log' }, [el('summary', { text: t('ps_details') }), el('pre', { text: S.log.join('\n') })]));
+    }
+    box.appendChild(el('div', { 'class': 'empty', text: t('loading') }));
+    api('player/setup').then(function (st) {
+      if (st.phase === 'failed' && st.at !== 'install') { return act('reset'); }
+      apply(st);
+    }).catch(function (e) { box.replaceChildren(el('div', { 'class': 'empty', text: errText(e) })); });
+  }
+
   function viewDsp(main) {
     dspCss();
     $('title').textContent = t('dsp');
@@ -3892,6 +4331,12 @@ body:has(#mini:not([hidden])) .save-bar { bottom: calc(146px + env(safe-area-ins
       var st = info.settings, hasPi = true;           // the USB player is the only player (st.pi_host: set up)
       box.textContent = '';
       if (!info.configured) box.appendChild(el('div', { 'class': 'welcome', text: t('welcome') }));
+      var updTop = el('div'), updBottom = el('div');
+      box.appendChild(updTop);
+      updatesInfo(true).then(function (u) {
+        var behind = u.player && u.player.host && u.player.version && u.latest && verNewer(u.latest, u.player.version);
+        (u.available || behind ? updTop : updBottom).appendChild(updatesSection(u));
+      }).catch(function () { /* no section */ });
       function chosenLibs() { return info.folders.filter(function (name, i) { var c = $('s-lib-' + i); return c && c.checked; }); }
       function actions(btns) { return el('div', { 'class': 'actions-row' }, btns); }
       function btn(label, fn, cls) { return el('button', { 'class': 'btn' + (cls ? ' ' + cls : ''), type: 'button', text: label, onclick: fn }); }
@@ -3899,8 +4344,11 @@ body:has(#mini:not([hidden])) .save-bar { bottom: calc(146px + env(safe-area-ins
       // 1. The Raspberry Pi (MPD): the player when it is set
       var piResult = el('div', { 'class': 'result' }), piChecks = el('ul', { 'class': 'pi-checks', hidden: true }), libMarks = {};
       box.appendChild(el('h2', { text: t('s_pi') }));
-      box.appendChild(el('div', { 'class': 'help', style: 'margin: -4px 0 12px', text: t('s_pi_help') }));
-      box.appendChild(field('s-pi-host', t('s_pi_host'), t('s_pi_host_help'), st.pi_host, { inputmode: 'url', placeholder: 'oppo-pi.local' }));
+      if (st.pi_host) box.appendChild(el('div', { 'class': 'help', style: 'margin: -4px 0 12px', text: t('s_pi_help') }));
+      var piManual = el('div');
+      box.appendChild(playerCard(st, piManual));
+      box.appendChild(piManual);
+      piManual.appendChild(field('s-pi-host', t('s_pi_host'), t('s_pi_host_help'), st.pi_host, { inputmode: 'url', placeholder: 'oppo-pi.local' }));
       function piTest() {
         if (!val('s-pi-host')) { result(piResult, false, settingsError('pi_host:required')); piChecks.hidden = true; return; }
         result(piResult, true, t('s_testing')); piChecks.hidden = true;
@@ -3928,8 +4376,8 @@ body:has(#mini:not([hidden])) .save-bar { bottom: calc(146px + env(safe-area-ins
           });
         }).catch(function (e) { result(piResult, false, settingsError(e.code || e.message)); });
       }
-      box.appendChild(actions([btn(t('s_test'), piTest)]));
-      box.append(piResult, piChecks);
+      piManual.appendChild(actions([btn(t('s_test'), piTest)]));
+      piManual.append(piResult, piChecks);
       if (st.pi_host) {
         box.appendChild(el('h2', { text: t('dsp') }));
         box.appendChild(el('div', { 'class': 'help', style: 'margin: -4px 0 12px', text: t('dsp_sub') }));
@@ -4075,6 +4523,7 @@ body:has(#mini:not([hidden])) .save-bar { bottom: calc(146px + env(safe-area-ins
       box.appendChild(el('div', { style: 'margin-top:-6px' }, [langSeg]));
       box.appendChild(el('div', { 'class': 'help', style: 'margin-top:8px', text: t('s_lang_help') }));
 
+      box.appendChild(updBottom);
       // 7. Advanced: this server's address
       var adv = el('details', { 'class': 'adv' }, [el('summary', { text: t('s_adv') })]);
       if (!info.configured) adv.open = true;

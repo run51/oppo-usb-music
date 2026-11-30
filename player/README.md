@@ -7,6 +7,9 @@ starts (library files, SACD disc images in either area, Tidal, radio), the OPPO 
 
 ## Installation
 
+The simplest: from the app, **Settings > USB player > Install a USB player** (the app logs in to the Pi over SSH
+and runs `install.sh` there, step by step). By hand:
+
 On a fresh Raspberry Pi OS Lite (64-bit) or Debian 13 or later, on Ethernet, with SSH (MPD 0.25 needs a C++23
 compiler: Debian 12 / Raspberry Pi OS bookworm is too old):
 

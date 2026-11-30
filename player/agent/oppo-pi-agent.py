@@ -26,6 +26,11 @@ try:
 except OSError:
     pass
 STATUS = "/proc/asound/%s/pcm0p/sub0/status" % CONF["CARD"]
+try:
+    with open("/etc/oppo-usb-music/version", encoding="utf-8") as f:   # written by install.sh
+        VERSION = f.read().strip() or None
+except OSError:
+    VERSION = None
 UNITS = {"airplay": "shairport-sync", "spotify": "raspotify", "tidal": "tidal-connect"}
 COMMS = {"mpd": "mpd", "shairport-sync": "airplay", "librespot": "spotify", "tidal_connect_a": "tidal"}
 NAMES = {"mpd": "MPD", "airplay": "AirPlay", "spotify": "Spotify Connect", "tidal": "Tidal Connect", "upnp": "UPnP"}
@@ -129,6 +134,22 @@ def notify():
         except Exception as ex:              # noqa: BLE001 - OPPO USB Music may be down: it asks /status when it comes back
             log("OPPO USB Music not told:", ex)
     threading.Thread(target=send, daemon=True).start()
+
+
+def hello():
+    """At start: tells OPPO USB Music this player is here and its version (a new player shows up by itself in its
+    settings). Tried for a while: the server may start later."""
+    url = CONF.get("OPPO_MUSIC_URL")
+    if not url:
+        return
+    body = json.dumps({"version": VERSION, "port": int(CONF["PORT"])}).encode()
+    for _ in range(20):
+        try:
+            req = urllib.request.Request(url.rstrip("/") + "/api/pi/hello", data=body, headers={"Content-Type": "application/json"})
+            urllib.request.urlopen(req, timeout=5).read()
+            return
+        except Exception:                    # noqa: BLE001 - not up yet
+            time.sleep(30)
 
 
 def view():
@@ -465,7 +486,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.split("?")[0]
         if path == "/status":
-            return self.send(200, view())
+            return self.send(200, dict(view(), version=VERSION))
         if path.startswith("/cover/") and path[7:] in covers:
             ctype, data, _ = covers[path[7:]]
             return self.send(200, data, ctype)
@@ -501,5 +522,6 @@ if __name__ == "__main__":
     threading.Thread(target=airplay_metadata, daemon=True).start()
     threading.Thread(target=tidal_watch, daemon=True).start()
     threading.Thread(target=owner_watch, daemon=True).start()
+    threading.Thread(target=hello, daemon=True).start()
     log("oppo-pi-agent on port", CONF["PORT"], "DAC", CONF["CARD"], "OPPO USB Music", CONF.get("OPPO_MUSIC_URL") or "-")
     ThreadingHTTPServer(("0.0.0.0", int(CONF["PORT"])), Handler).serve_forever()

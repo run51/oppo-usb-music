@@ -1,0 +1,51 @@
+# The settings page's assistant, end to end: the server (in its usual container) installs a USB player over SSH on a
+# fake Pi (Debian 13, password, sudo), then updates it with its own key. The result goes to the "ci-assistant" branch.
+name: USB player assistant
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - server/server.py
+      - player/**
+      - .github/ci/fakepi/**
+      - .github/ci/test-assistant.sh
+      - .github/workflows/assistant.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: assistant
+  cancel-in-progress: true
+
+jobs:
+  assistant:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: The MPD packages of the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: mkdir -p pkgs && gh release download mpd-packages -D pkgs -R "${{ github.repository }}" -p '*.deb'
+      - name: Install and update a player through the assistant
+        run: |
+          set -o pipefail
+          bash .github/ci/test-assistant.sh 2>&1 | tee assistant.log
+      - name: Write the result to the ci-assistant branch
+        if: always()
+        run: |
+          mkdir -p /tmp/status
+          { echo "# USB player assistant"; echo; echo "Run $GITHUB_RUN_ID, commit $GITHUB_SHA, $(date -u '+%F %H:%M UTC')"; echo;
+            echo '```'; cat assistant.log 2>/dev/null; echo '```'; } >/tmp/status/STATUS.md
+          cp assistant-out/*.log /tmp/status/ 2>/dev/null || true
+          git checkout -q --orphan ci-assistant
+          git rm -rqf .
+          git clean -fdxq            # what was downloaded: only the status goes to the branch
+          cp -r /tmp/status/. .
+          git add -A
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -qm "USB player assistant: run $GITHUB_RUN_ID"
+          git push -qf origin HEAD:ci-assistant

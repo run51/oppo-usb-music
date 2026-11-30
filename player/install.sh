@@ -20,8 +20,9 @@
 #   --airplay --spotify --upnp   the renderers to install
 #   --no-dsp           no CamillaDSP
 #   --mpd-deb FILE     install this MPD package (made by mpd-deb.sh) instead of downloading it
+#   --reuse            the options of the last install (an update); the options given replace them
 #   --yes              no questions (the missing values are an error)
-# REBUILD_MPD=1 builds MPD here even when a package is there.
+# REBUILD_MPD=1 builds MPD here even when a package is there; SMB_PASS gives the SMB password without asking.
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -31,15 +32,28 @@ MOUNT=/mnt/music MPD_USER=mpd CARD=O71
 CAMILLA_VERSION=4.1.3
 ALSA_CDSP_REV=1a1b0a3e452f87372881ffaa9391a11d0ff6d541
 MPD_PKG_URL=${MPD_PKG_URL:-https://github.com/run51/oppo-usb-music/releases/download/mpd-packages}
+CONF_DIR=/etc/oppo-usb-music
+# this player's version: VERSION in the bundle the app sends, else the server's, next to it in the repository
+PLAYER_VERSION=$(cat "$HERE/VERSION" 2>/dev/null || sed -n 's/^VERSION = "\(.*\)"$/\1/p' "$HERE/../server/server.py" 2>/dev/null)
+PLAYER_VERSION=${PLAYER_VERSION:-unknown}
 
-say()  { printf '\n\033[1m== %s\033[0m\n' "$*"; echo "== $*" >>"$LOG"; }
+# say STEP TITLE: a step; with OUM_STEPS=1 (the app runs the install) also a line the app reads
+say()  { local id=$1; shift; [ "${OUM_STEPS:-}" = 1 ] && echo "@@step $id"
+         printf '\n\033[1m== %s\033[0m\n' "$*"; echo "== $*" >>"$LOG"; }
 info() { printf '   %s\n' "$*"; echo "   $*" >>"$LOG"; }
 warn() { printf '\033[33m   ! %s\033[0m\n' "$*"; echo "   ! $*" >>"$LOG"; }
-die()  { printf '\033[31m   x %s\033[0m\n' "$*" >&2; echo "   x $*" >>"$LOG"; exit 1; }
+die()  { printf '\033[31m   x %s\033[0m\n' "$*" >&2; echo "   x $*" >>"$LOG"; [ "${OUM_STEPS:-}" = 1 ] && echo "@@failed $*"; exit 1; }
 ask()  { local v; [ "$YES" = 1 ] && die "missing: $1 (see --help)"; read -r -p "   $1: " v </dev/tty; echo "$v"; }
 
+for a in "$@"; do   # --reuse first: the options given after it, wherever they are, replace the saved ones
+  if [ "$a" = --reuse ]; then
+    [ -f "$CONF_DIR/install.conf" ] || { echo "--reuse: no previous install ($CONF_DIR/install.conf)" >&2; exit 1; }
+    . "$CONF_DIR/install.conf"
+  fi
+done
 while [ $# -gt 0 ]; do
   case "$1" in
+    --reuse) ;;
     --server) SERVER=${2:-}; shift ;;
     --music) MUSIC=${2:-}; shift ;;
     --smb-user) SMB_USER=${2:-}; shift ;;
@@ -50,7 +64,7 @@ while [ $# -gt 0 ]; do
     --no-dsp) DSP=0 ;;
     --mpd-deb) MPD_DEB=${2:-}; shift ;;
     --yes) YES=1 ;;
-    -h|--help) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown option $1 (see --help)" ;;
   esac
   shift
@@ -61,7 +75,7 @@ done
 echo "---- $(date) install.sh $*" >>"$LOG"
 
 # ---------------------------------------------------------------------------------------------- checks
-say "Checking this computer"
+say check "Checking this computer"
 # read in a subshell: os-release defines NAME, which would replace the renderers' name
 OS_ID=$(. /etc/os-release; echo "${ID:-}")
 OS_CODENAME=$(. /etc/os-release; echo "${VERSION_CODENAME:-}")
@@ -93,7 +107,7 @@ SERVER=${SERVER%/}
 case "$SERVER" in http://*|https://*) ;; *) SERVER="http://$SERVER" ;; esac
 case "$MUSIC" in nfs://*|smb://*) ;; *) die "--music: nfs://host/export or smb://host/share" ;; esac
 # ---------------------------------------------------------------------------------------------- packages
-say "Installing the packages"
+say packages "Installing the packages"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq >>"$LOG" 2>&1
 PKGS="ca-certificates curl python3 alsa-utils mpc nfs-common cifs-utils gnupg"
@@ -109,7 +123,7 @@ install -d -o "$MPD_USER" -g audio /var/lib/mpd /var/lib/mpd/music /var/lib/mpd/
 install -d "$MOUNT"
 
 # ---------------------------------------------------------------------------------------------- music share
-say "Mounting the music share ($MUSIC), read only"
+say share "Mounting the music share ($MUSIC), read only"
 REST=${MUSIC#*://}; HOST=${REST%%/*}; PATH_PART=/${REST#*/}
 [ "$PATH_PART" != "/$REST" ] || die "--music: the share's path is missing ($MUSIC)"
 sed -i "\#[[:space:]]$MOUNT[[:space:]]#d" /etc/fstab
@@ -119,8 +133,12 @@ case "$MUSIC" in
   smb://*)
     CRED=/etc/oppo-usb-music-smb
     if [ -n "$SMB_USER" ]; then
-      read -r -s -p "   SMB password for $SMB_USER: " SMB_PASS </dev/tty; echo
-      umask 077; printf 'username=%s\npassword=%s\n' "$SMB_USER" "$SMB_PASS" >"$CRED"; umask 022
+      if [ -z "${SMB_PASS:-}" ] && [ -f "$CRED" ] && grep -qx "username=$SMB_USER" "$CRED"; then
+        :   # an update: the saved password stays
+      else
+        [ -n "${SMB_PASS:-}" ] || { read -r -s -p "   SMB password for $SMB_USER: " SMB_PASS </dev/tty; echo; }
+        umask 077; printf 'username=%s\npassword=%s\n' "$SMB_USER" "$SMB_PASS" >"$CRED"; umask 022
+      fi
       OPTS="credentials=$CRED"
     else
       OPTS="guest"
@@ -136,7 +154,7 @@ else
 fi
 
 # ---------------------------------------------------------------------------------------------- MPD (SACD build)
-say "MPD with SACD disc images"
+say mpd "MPD with SACD disc images"
 MPD_ID=$(sh "$HERE/mpd-pkg-id.sh")
 PKG_FILE="mpd-sacd-oppo_${OS_CODENAME}_${DEB_ARCH}.deb"
 pkg_matches() {   # is this .deb the build of this installer's files, for this system?
@@ -201,7 +219,7 @@ sed "s/^User=.*/User=$MPD_USER/" "$HERE/mpd.service" >/etc/systemd/system/mpd.se
 systemctl disable --now mpd.socket >/dev/null 2>&1 || true
 
 # ---------------------------------------------------------------------------------------------- the agent
-say "The agent (port 8095)"
+say agent "The agent (port 8095)"
 install -d /usr/local/lib/oppo-pi-agent
 install -m 755 "$HERE/agent/oppo-pi-agent.py" "$HERE/agent/cdsp-config" /usr/local/lib/oppo-pi-agent/
 install -m 755 "$HERE/agent/oppo-source" "$HERE/agent/oppo-spotify-event" /usr/local/bin/
@@ -215,7 +233,7 @@ install -m 644 "$HERE/agent/oppo-pi-agent.service" /etc/systemd/system/oppo-pi-a
 
 # ---------------------------------------------------------------------------------------------- CamillaDSP
 if [ "$DSP" = 1 ]; then
-  say "CamillaDSP $CAMILLA_VERSION and its ALSA plugin"
+  say dsp "CamillaDSP $CAMILLA_VERSION and its ALSA plugin"
   if ! /usr/local/bin/camilladsp --version 2>/dev/null | grep -q "$CAMILLA_VERSION"; then
     TMP=$(mktemp -d)
     curl -fsSL -o "$TMP/c.tar.gz" "https://github.com/HEnquist/camilladsp/releases/download/v$CAMILLA_VERSION/camilladsp-linux-$CAMILLA_ARCH.tar.gz" \
@@ -240,7 +258,7 @@ fi
 
 # ---------------------------------------------------------------------------------------------- renderers
 if [ "$AIRPLAY" = 1 ]; then
-  say "AirPlay (shairport-sync)"
+  say airplay "AirPlay (shairport-sync)"
   apt-get install -y -qq shairport-sync >>"$LOG" 2>&1 || die "shairport-sync did not install"
   [ -f /etc/shairport-sync.conf.orig ] || cp /etc/shairport-sync.conf /etc/shairport-sync.conf.orig
   cat >/etc/shairport-sync.conf <<EOF
@@ -272,7 +290,7 @@ EOF
 fi
 
 if [ "$SPOTIFY" = 1 ]; then
-  say "Spotify Connect (raspotify)"
+  say spotify "Spotify Connect (raspotify)"
   if ! dpkg -s raspotify >/dev/null 2>&1; then
     curl -fsSL https://dtcooper.github.io/raspotify/key.asc -o /usr/share/keyrings/raspotify_key.asc
     echo "deb [signed-by=/usr/share/keyrings/raspotify_key.asc] https://dtcooper.github.io/raspotify raspotify main" >/etc/apt/sources.list.d/raspotify.list
@@ -299,7 +317,7 @@ EOF
 fi
 
 if [ "$UPNP" = 1 ]; then
-  say "UPnP renderer (upmpdcli)"
+  say upnp "UPnP renderer (upmpdcli)"
   if ! dpkg -s upmpdcli >/dev/null 2>&1; then
     case "$OS_ID" in raspbian) DIST=raspbian ;; *) [ "$DEB_ARCH" = arm64 ] && DIST=raspbian || DIST=debian ;; esac
     curl -fsSL https://www.lesbonscomptes.com/pages/lesbonscomptes.gpg -o /usr/share/keyrings/lesbonscomptes.gpg
@@ -316,7 +334,7 @@ if [ "$UPNP" = 1 ]; then
 fi
 
 # ---------------------------------------------------------------------------------------------- start
-say "Starting"
+say start "Starting"
 systemctl daemon-reload
 systemctl enable mpd oppo-pi-agent >/dev/null 2>&1
 systemctl restart mpd oppo-pi-agent
@@ -329,7 +347,17 @@ systemctl is-active --quiet oppo-pi-agent && curl -s -m 3 http://127.0.0.1:8095/
 mpc outputs 2>/dev/null | sed 's/^/   /' || true
 
 IP=$(hostname -I 2>/dev/null | awk '{print $1}')
-say "Done"
+# what an update (--reuse) installs again, and this player's version (the agent tells the app)
+install -d "$CONF_DIR"
+{
+  echo "# OPPO USB Music: the options of the last install (install.sh --reuse)"
+  for v in SERVER MUSIC SMB_USER NAME AIRPLAY SPOTIFY UPNP DSP; do printf '%s=%q\n' "$v" "${!v}"; done
+} >"$CONF_DIR/install.conf"
+echo "$PLAYER_VERSION" >"$CONF_DIR/version"
+say done "Done"
 info "In OPPO USB Music: Settings > USB player > address: $(hostname).local or $IP, then Test and Save."
 info "The libraries you tick there are linked into MPD's music folder by the agent and indexed by themselves."
 [ "$OK" = 1 ] || warn "something did not start: see above and $LOG"
+info "USB player $PLAYER_VERSION"
+[ "${OUM_STEPS:-}" = 1 ] && echo "@@done $OK $IP"
+exit 0

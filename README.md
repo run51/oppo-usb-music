@@ -57,15 +57,20 @@ path down to the OPPO's DAC, and drives the OPPO, the amplifier and the volume.
 
 1. **The OPPO**: install the USB DAC firmware and the player patch from the
    [firmware's release](https://github.com/run51/oppo-udp205-usb-dac-7.1/releases/latest) (all-in-one zip).
-2. **The server**: on Unraid, `sh install.sh` from `server/` adds the app and its Docker template; elsewhere, run
-   `python:3.13-alpine` with `server/` mounted on `/app`, your music on `/music` and a data folder on `/data`
-   (`python /app/server.py`, port 8098). Then open the page: the settings are there.
-3. **The USB player**: on a fresh Raspberry Pi OS Lite (64-bit) or Debian 13, clone this repository and run
-   `sudo ./install.sh --server http://<server>:8098 --music nfs://<nas>/<music>` from `player/` (add `--airplay`,
-   `--spotify`, `--upnp` for the renderers). It installs MPD with SACD support (a prebuilt package), the agent and
-   CamillaDSP; see [`player/README.md`](player/README.md). Then give the app the player's address in Settings > USB
-   player.
+2. **The server**: on Unraid, `sh install.sh` (in `server/`) downloads the app and adds its Docker template; elsewhere,
+   run `python:3.13-alpine` with this repository's `server/` folder on `/app` and its `player/` folder on
+   `/app/player`, your music on `/music` and a data folder on `/data` (`python /app/server.py`, port 8098). Then open
+   the page: the settings are there.
+3. **The USB player**: with [Raspberry Pi Imager](https://www.raspberrypi.com/software/), write Raspberry Pi OS Lite
+   (64-bit) to the SD card, choosing a user name and a password and enabling SSH; plug the Pi into your network and
+   into the OPPO's USB DAC input and switch it on. Then, in the app: **Settings > USB player > Install a USB player**.
+   The app finds the Pi on the network, checks it, finds your music share and installs everything (about five
+   minutes, MPD with SACD support comes ready-built). To do it by hand instead: `player/install.sh`, see
+   [`player/README.md`](player/README.md).
 4. **The Android app** (optional): the APK comes with each release.
+
+**Updates**: the app checks GitHub once a day. A new version shows on the home page and in **Settings > Updates**,
+where one button updates the app and the USB player (the Android app: a new APK to download).
 
 ## Screenshots
 

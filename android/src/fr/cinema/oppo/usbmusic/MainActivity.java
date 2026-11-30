@@ -55,7 +55,13 @@ public class MainActivity extends Activity {
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
         s.setSupportZoom(false);
-        s.setUserAgentString(s.getUserAgentString() + " OppoMusicAndroid/1.0");
+        String version = "0";
+        try {
+            version = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;   // the page compares it with the latest release
+        } catch (Exception e) {
+            // keep "0"
+        }
+        s.setUserAgentString(s.getUserAgentString() + " OppoMusicAndroid/" + version);
         web.addJavascriptInterface(new Bridge(), "OppoMusic");
         web.setWebChromeClient(new WebChromeClient());
         web.setWebViewClient(new WebViewClient() {

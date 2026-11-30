@@ -38,6 +38,7 @@ service starts anyway and the page opens its settings.
 """
 import base64
 import collections
+import concurrent.futures
 import datetime
 import difflib
 import hashlib
@@ -53,7 +54,9 @@ import shutil
 import signal
 import socket
 import sqlite3
+import shlex
 import struct
+import tarfile
 import uuid
 import subprocess
 import sys
@@ -3850,7 +3853,7 @@ def clean_settings(body):
         name = h if sep and port.isdigit() else value
         return (value, None) if HOST_RE.match(name) else (None, "bad_address")
     out = {}
-    out["pi_host"], err = host(body.get("pi_host", SETTINGS["pi_host"]), True)
+    out["pi_host"], err = host(body.get("pi_host", SETTINGS["pi_host"]), False)   # the assistant can install it later
     if err:
         return None, "pi_host:" + err
     for key, required in (("oppo_host", True), ("oppo_ip_control", False), ("nfs_server", False), ("app_address", False)):
@@ -8775,6 +8778,757 @@ STATIC = {"/": ("index.html", "text/html; charset=utf-8"),
           "/icon.png": ("icon.png", "image/png")}
 
 
+# ------------------------------------------------------------------------------------------ USB player: install, updates
+
+# The USB player's files (install.sh, the agent…): next to server.py once installed (the Unraid app folder holds both),
+# or next to the server folder in the repository.
+PLAYER_DIR = next((d for d in (os.path.join(HERE, "player"), os.path.join(os.path.dirname(HERE), "player"))
+                   if os.path.isfile(os.path.join(d, "install.sh"))), None)
+SSH_DIR = os.path.join(DATA_DIR, "ssh")
+PLAYER_FILE = os.path.join(DATA_DIR, "player.json")     # the USB player this app installed: host, access, options
+SETUP_FILE = os.path.join(DATA_DIR, "player-setup.json")  # the last install's outcome, kept across the restart
+PARAMIKO_VERSION = "5.1.0"
+UPDATE_REPO = ENV("UPDATE_REPO", "run51/oppo-usb-music").strip()
+UPDATE_URL = ENV("UPDATE_URL", "").strip() or "https://api.github.com/repos/%s/releases/latest" % UPDATE_REPO
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+
+def version_key(v):
+    """'1.0.0-beta' -> sortable tuple; a pre-release sorts before its release. None: not a version."""
+    m = re.match(r"^v?(\d+)\.(\d+)(?:\.(\d+))?(?:-([0-9A-Za-z.]+))?$", str(v or "").strip())
+    if not m:
+        return None
+    pre = m.group(4)
+    return int(m.group(1)), int(m.group(2)), int(m.group(3) or 0), 0 if pre else 1, pre or ""
+
+
+def read_json_file(path, default=None):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def write_json_file(path, data, mode=0o644):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=1, ensure_ascii=False)
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+
+
+def player_bundle(player_dir=None, version=None):
+    """The USB player's files as a .tar.gz (player/…, with player/VERSION), for install.sh on the player."""
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        def keep(ti):
+            if "__pycache__" in ti.name or ti.name.endswith(".pyc"):
+                return None
+            ti.uid = ti.gid = 0
+            ti.uname = ti.gname = "root"
+            return ti
+        tar.add(player_dir or PLAYER_DIR, arcname="player", filter=keep)
+        data = ((version or VERSION) + "\n").encode()
+        ti = tarfile.TarInfo("player/VERSION")
+        ti.size, ti.mode, ti.mtime = len(data), 0o644, int(time.time())
+        tar.addfile(ti, io.BytesIO(data))
+    return buf.getvalue()
+
+
+def save_setting(key, value):
+    """Changes one saved setting (the page's other settings untouched) and restarts."""
+    settings = read_json_file(SETTINGS_FILE, None) or {k: SETTINGS[k] for k in DEFAULTS}
+    settings[key] = value
+    save_settings_and_restart(settings)
+
+
+def playing_now():
+    """Is something playing (the restart guard of updates)?"""
+    try:
+        if PI and (PI.status() or {}).get("state") == "PLAY":
+            return True
+    except Exception:                       # noqa: BLE001
+        pass
+    return False
+
+
+class Ssh:
+    """SSH to the USB player: paramiko, installed once into DATA_DIR/pylib-ssh (pip; ready-built wheels only)."""
+    lock = threading.Lock()
+    module = None
+    failed = 0
+
+    @classmethod
+    def lib(cls):
+        with cls.lock:
+            if cls.module:
+                return cls.module
+            if time.time() - cls.failed < 300:
+                raise RuntimeError("ssh_unavailable")
+            target = os.path.join(DATA_DIR, "pylib-ssh")
+            if target not in sys.path:
+                sys.path.insert(0, target)
+            metadata = importlib.import_module("importlib.metadata")
+            try:
+                try:
+                    have = metadata.version("paramiko")
+                except metadata.PackageNotFoundError:
+                    have = None
+                if have != PARAMIKO_VERSION:
+                    log("installing paramiko %s into %s (once) for the USB player's install…" % (PARAMIKO_VERSION, target))
+                    subprocess.run([sys.executable, "-m", "pip", "install", "--quiet", "--disable-pip-version-check",
+                                    "--target", target, "--root-user-action", "ignore", "--upgrade", "--only-binary=:all:",
+                                    "paramiko==" + PARAMIKO_VERSION], check=True, timeout=600)
+                    importlib.invalidate_caches()
+                cls.module = importlib.import_module("paramiko")
+                logging_module = importlib.import_module("logging")
+                logging_module.getLogger("paramiko").setLevel(logging_module.CRITICAL)
+            except Exception as ex:          # noqa: BLE001
+                cls.failed = time.time()
+                log("paramiko unavailable:", repr(ex))
+                raise RuntimeError("ssh_unavailable")
+            return cls.module
+
+    @classmethod
+    def connect(cls, host, user, password=None, key=False):
+        """key: the app's own key (updates), the player's host key then checked against the one kept at install."""
+        pk = cls.lib()
+        client = pk.SSHClient()
+        known = os.path.join(SSH_DIR, "known_hosts")
+        if key and os.path.isfile(known):
+            client.load_host_keys(known)
+            client.set_missing_host_key_policy(pk.RejectPolicy())
+        else:
+            client.set_missing_host_key_policy(pk.AutoAddPolicy())
+        kw = dict(hostname=host, port=22, username=user, timeout=10, banner_timeout=15, auth_timeout=15,
+                  allow_agent=False, look_for_keys=False)
+        if key:
+            kw["key_filename"] = os.path.join(SSH_DIR, "id_ed25519")
+        else:
+            kw["password"] = password
+        try:
+            client.connect(**kw)
+        except pk.AuthenticationException:
+            raise RuntimeError("auth_failed")
+        except pk.BadHostKeyException:
+            raise RuntimeError("host_key_changed")
+        except (socket.timeout, OSError, pk.SSHException) as ex:
+            log("USB player: SSH to %s: %r" % (host, ex))
+            raise RuntimeError("unreachable")
+        return client
+
+    @staticmethod
+    def run(client, script, sudo_password=None, as_root=True, on_line=None, timeout=3600):
+        """Runs a shell script on the player (as root through sudo unless logged in as root). The sudo password, when
+        one is needed, goes to sudo's stdin; the script's own stdin is /dev/null. Returns (exit code, last lines)."""
+        cmd = "bash -c " + shlex.quote("exec </dev/null; " + script)
+        user = client.get_transport().get_username()
+        if as_root and user != "root":
+            cmd = "sudo -S -p '' " + cmd
+        chan = client.get_transport().open_session()
+        chan.set_combine_stderr(True)
+        chan.settimeout(timeout)
+        chan.exec_command(cmd)
+        if as_root and user != "root":
+            chan.sendall(((sudo_password or "") + "\n").encode())
+        chan.shutdown_write()
+        tail, buf = collections.deque(maxlen=200), b""
+
+        def emit(raw):
+            line = ANSI_RE.sub("", raw.decode("utf-8", "replace")).rstrip()
+            tail.append(line)
+            if on_line:
+                on_line(line)
+        while True:
+            data = chan.recv(4096)
+            if not data:
+                break
+            buf += data
+            while b"\n" in buf:
+                raw, buf = buf.split(b"\n", 1)
+                emit(raw)
+        if buf:
+            emit(buf)
+        return chan.recv_exit_status(), list(tail)
+
+    @staticmethod
+    def app_key():
+        """The app's own SSH key (made once), for updates without the password. Returns its public line."""
+        path = os.path.join(SSH_DIR, "id_ed25519")
+        if not os.path.isfile(path):
+            Ssh.lib()
+            ser = importlib.import_module("cryptography.hazmat.primitives.serialization")
+            ed = importlib.import_module("cryptography.hazmat.primitives.asymmetric.ed25519")
+            k = ed.Ed25519PrivateKey.generate()
+            os.makedirs(SSH_DIR, mode=0o700, exist_ok=True)
+            with open(path + ".tmp", "wb") as f:
+                f.write(k.private_bytes(ser.Encoding.PEM, ser.PrivateFormat.OpenSSH, ser.NoEncryption()))
+            os.chmod(path + ".tmp", 0o600)
+            os.replace(path + ".tmp", path)
+            with open(path + ".pub", "wb") as f:
+                f.write(k.public_key().public_bytes(ser.Encoding.OpenSSH, ser.PublicFormat.OpenSSH) + b" oppo-usb-music\n")
+        with open(path + ".pub", encoding="utf-8") as f:
+            return f.read().strip()
+
+    @staticmethod
+    def keep_host_key(client, host):
+        pk = Ssh.lib()
+        known = os.path.join(SSH_DIR, "known_hosts")
+        os.makedirs(SSH_DIR, mode=0o700, exist_ok=True)
+        keys = pk.HostKeys()
+        if os.path.isfile(known):
+            keys.load(known)
+        k = client.get_transport().get_remote_server_key()
+        keys.add(host, k.get_name(), k)
+        keys.save(known)
+
+
+def lan_prefixes():
+    """The /24 networks to look into: those of the addresses in the settings (the OPPO's, the amplifier's…), or
+    SCAN_PREFIXES (e.g. "192.168.1,192.168.2")."""
+    forced = [x.strip().rstrip(".") for x in ENV("SCAN_PREFIXES", "").split(",") if re.match(r"^\s*\d+\.\d+\.\d+\.?\s*$", x)]
+    if forced:
+        return forced[:4]
+    own = set()
+    try:
+        own.add(socket.gethostbyname(socket.gethostname()).rsplit(".", 1)[0])
+    except OSError:
+        pass
+    out = []
+    for value in (SETTINGS["oppo_host"], SETTINGS["pi_host"], SETTINGS["app_address"], SETTINGS["nfs_server"],
+                  SETTINGS["denon_address"], SETTINGS["oppo_ip_control"]):
+        host = str(value or "").strip()
+        if host.count(":") == 1:
+            host = host.split(":")[0]
+        if not host:
+            continue
+        try:
+            ip = socket.gethostbyname(host)
+        except OSError:
+            continue
+        a = [int(x) for x in ip.split(".")]
+        private = a[0] == 10 or (a[0] == 192 and a[1] == 168) or (a[0] == 172 and 16 <= a[1] <= 31)
+        prefix = ip.rsplit(".", 1)[0]
+        if private and prefix not in own and not (a[0] == 172 and a[1] == 17) and prefix not in out:
+            out.append(prefix)
+    return out[:4]
+
+
+def scan_host(ip):
+    """What answers at ip: SSH (with its banner), NFS, SMB; its name. None: nothing."""
+    found = {}
+    for port in (22, 2049, 445):
+        try:
+            with socket.create_connection((ip, port), timeout=0.6) as s:
+                if port == 22:
+                    s.settimeout(1.5)
+                    try:
+                        found["banner"] = s.recv(255).decode("ascii", "replace").strip()
+                    except OSError:
+                        found["banner"] = ""
+                found[port] = True
+        except OSError:
+            pass
+    if not found:
+        return None
+    try:
+        name = socket.gethostbyaddr(ip)[0].split(".")[0]
+    except OSError:
+        name = ""
+    banner = found.get("banner", "")
+    system = ("Raspberry Pi OS" if "Raspbian" in banner else "Debian" if "Debian" in banner
+              else "Ubuntu" if "Ubuntu" in banner else "")
+    return {"ip": ip, "name": name, "ssh": 22 in found, "nfs": 2049 in found, "smb": 445 in found,
+            "system": system, "banner": banner[:80]}
+
+
+class PlayerSetup:
+    """The settings page's assistant that installs a USB player: finds the computers that answer SSH, logs in with the
+    user and password chosen in Raspberry Pi Imager, checks the computer, finds the music share (the player itself
+    lists the NAS's exports and opens them), then runs install.sh there, step by step. The password stays in memory
+    during the install only. Optionally the app's own key is added for root, for updates without the password."""
+    lock = threading.RLock()
+    state = {"phase": "idle"}
+    client = None
+    password = None
+    log_lines = collections.deque(maxlen=400)
+
+    STEP_IDS = ["check", "packages", "share", "mpd", "agent", "dsp", "airplay", "spotify", "upnp", "start", "done"]
+
+    @classmethod
+    def view(cls):
+        with cls.lock:
+            out = dict(cls.state)
+            out["log"] = list(cls.log_lines)[-120:]
+        saved = read_json_file(PLAYER_FILE, {}) or {}
+        out["installed"] = {k: saved.get(k) for k in ("host", "name", "version", "updates", "at")} if saved else None
+        out["ssh"] = Ssh.module is not None
+        return out
+
+    @classmethod
+    def set(cls, **kw):
+        with cls.lock:
+            cls.state.update(kw)
+
+    @classmethod
+    def reset(cls):
+        with cls.lock:
+            if cls.client:
+                try:
+                    cls.client.close()
+                except Exception:            # noqa: BLE001
+                    pass
+            cls.client, cls.password = None, None
+            cls.state = {"phase": "idle"}
+            cls.log_lines.clear()
+
+    @classmethod
+    def busy(cls):
+        return cls.state.get("phase") in ("scanning", "connecting", "probing", "installing", "updating")
+
+    # -- 1. look for it
+    @classmethod
+    def scan(cls):
+        if cls.busy():
+            return cls.view()
+        cls.set(phase="scanning", error=None, devices=[], nas=[])
+
+        def work():
+            prefixes = lan_prefixes()
+            ips = ["%s.%d" % (p, i) for p in prefixes for i in range(1, 255)]
+            skip = set()
+            for h in (SETTINGS["oppo_host"],):
+                try:
+                    skip.add(socket.gethostbyname(h))
+                except OSError:
+                    pass
+            found = []
+            with concurrent.futures.ThreadPoolExecutor(64) as pool:
+                for r in pool.map(scan_host, ips):
+                    if r and r["ip"] not in skip:
+                        found.append(r)
+
+            def score(d):
+                n = (d["name"] or "").lower()
+                return (("raspberry" in n or n.startswith("pi") or "oppo" in n) * 4 + (d["system"] in ("Debian", "Raspberry Pi OS")) * 2
+                        - (d["nfs"] or d["smb"]) * 3)
+            devices = sorted((d for d in found if d["ssh"]), key=lambda d: (-score(d), d["ip"]))
+            for d in devices:
+                d["likely"] = score(d) >= 4      # named like a Raspberry Pi (raspberrypi, oppo-pi…)
+            nas = [d for d in found if d["nfs"] or d["smb"]]
+            cls.set(phase="scanned", devices=devices, nas=nas, prefixes=prefixes)
+            log("USB player assistant: %d computer(s) with SSH, %d NAS on %s" % (len(devices), len(nas), ", ".join(prefixes) or "-"))
+        threading.Thread(target=work, daemon=True).start()
+        return cls.view()
+
+    # -- 2. log in and check
+    @classmethod
+    def connect(cls, host, user, password):
+        if cls.busy():
+            return cls.view()
+        with cls.lock:
+            if cls.client:
+                try:
+                    cls.client.close()
+                except Exception:            # noqa: BLE001
+                    pass
+            cls.client, cls.password = None, None
+        cls.set(phase="connecting", error=None, host=host, user=user, checks=[], shares=[])
+
+        def work():
+            try:
+                client = Ssh.connect(host, user, password)
+            except RuntimeError as ex:
+                return cls.set(phase="failed", error=str(ex), at="connect")
+            with cls.lock:
+                cls.client, cls.password = client, password
+            script = r"""
+. /etc/os-release 2>/dev/null; echo "os=$PRETTY_NAME"; echo "codename=$VERSION_CODENAME"
+echo "arch=$(dpkg --print-architecture 2>/dev/null)"; echo "model=$(tr -d '\0' </proc/device-tree/model 2>/dev/null)"
+echo "hostname=$(hostname)"; echo "ip=$(hostname -I 2>/dev/null | awk '{print $1}')"
+echo "dac=$(sed -n 's/^ *[0-9]* \[O71 *\]: *//p' /proc/asound/cards | head -1)"
+echo "installed=$(cat /etc/oppo-usb-music/version 2>/dev/null)"
+"""
+            code, lines = Ssh.run(client, script, as_root=False)
+            info = dict(line.split("=", 1) for line in lines if "=" in line)
+            scode, _ = Ssh.run(client, "true", sudo_password=password)
+            checks = []
+            ok64 = info.get("arch") in ("arm64", "amd64")
+            new = info.get("codename") not in ("buster", "bullseye", "bookworm", "")
+            checks.append({"id": "system", "ok": ok64 and new, "model": info.get("model") or info.get("hostname") or host,
+                           "os": info.get("os", ""), "arch": info.get("arch", ""),
+                           "why": None if ok64 and new else ("not_64bit" if not ok64 else "too_old")})
+            checks.append({"id": "dac", "ok": bool(info.get("dac")), "name": info.get("dac", ""), "warn": not info.get("dac")})
+            checks.append({"id": "admin", "ok": scode == 0, "why": None if scode == 0 else "no_sudo"})
+            blocking = not (ok64 and new) or scode != 0
+            cls.set(phase="failed" if blocking else "connected", checks=checks, error="checks" if blocking else None,
+                    at="checks" if blocking else None, player_ip=info.get("ip") or host, hostname=info.get("hostname", ""),
+                    model=info.get("model", ""), previous=info.get("installed") or None)
+            if not blocking:
+                cls.probe()
+        threading.Thread(target=work, daemon=True).start()
+        return cls.view()
+
+    # -- 3. the music share: the player lists the NAS's exports and opens them
+    @classmethod
+    def expected_libraries(cls):
+        return LIBRARIES or music_folders()
+
+    @classmethod
+    def probe(cls, manual=None, smb_user="", smb_password=""):
+        """manual: a share given by hand (nfs://… or smb://…); else every export of the NAS seen by the scan."""
+        with cls.lock:
+            client, password = cls.client, cls.password
+            nas = [d["ip"] for d in cls.state.get("nas") or [] if d.get("nfs")]
+        for h in (SETTINGS["nfs_server"], APP_ADDRESS):       # this server's own host often shares the music
+            h = str(h or "").split(":")[0]
+            if h and h not in nas:
+                nas.append(h)
+        if not client:
+            return cls.set(phase="failed", error="not_connected", at="probe")
+        cls.set(phase="probing", error=None)
+        expected = cls.expected_libraries()
+
+        def work():
+            if manual:
+                targets = [manual]
+            else:
+                targets = []
+                code, lines = Ssh.run(client, r"""
+command -v showmount >/dev/null && command -v mount.nfs >/dev/null || {
+  export DEBIAN_FRONTEND=noninteractive; apt-get update -qq >/dev/null 2>&1; apt-get install -y -qq --no-install-recommends nfs-common cifs-utils >/dev/null 2>&1; }
+for h in %s; do showmount -e --no-headers "$h" 2>/dev/null | awk -v h="$h" '{print "@@export " h " " $1}'; done
+""" % " ".join(shlex.quote(h) for h in nas), sudo_password=password, timeout=600)
+                targets = ["nfs://%s%s" % tuple(line.split(" ", 2)[1:3]) for line in lines if line.startswith("@@export ")]
+            shares = []
+            for url in targets[:12]:
+                kind, rest = url.split("://", 1)
+                host, _, path = rest.partition("/")
+                opts = "ro,soft,timeo=50,retrans=1" if kind == "nfs" else "ro,iocharset=utf8,vers=3.0," + (
+                    "guest" if not smb_user else "username=%s,password=%s" % (smb_user, smb_password))
+                src = "%s:/%s" % (host, path) if kind == "nfs" else "//%s/%s" % (host, path)
+                code, lines = Ssh.run(client, """
+d=$(mktemp -d /tmp/oum-probe.XXXX)
+if mount -t %s -o %s %s "$d" 2>/dev/null; then ls -1 "$d" | head -300 | sed 's/^/@@entry /'; umount "$d"; else echo "@@nomount"; fi
+rmdir "$d"
+""" % ("nfs" if kind == "nfs" else "cifs", shlex.quote(opts), shlex.quote(src)), sudo_password=password, timeout=120)
+                entries = [line[8:] for line in lines if line.startswith("@@entry ")]
+                found = [x for x in expected if x in entries]
+                shares.append({"url": url, "opened": "@@nomount" not in lines, "found": found,
+                               "missing": [x for x in expected if x not in entries], "entries": entries[:12]})
+            shares.sort(key=lambda s: (-len(s["found"]), not s["opened"], s["url"]))
+            cls.set(phase="ready", shares=shares, expected=expected, manual=bool(manual))
+        threading.Thread(target=work, daemon=True).start()
+
+    # -- 4. install
+    @classmethod
+    def install(cls, opts):
+        with cls.lock:
+            client, password, host = cls.client, cls.password, cls.state.get("player_ip") or cls.state.get("host")
+        if not client:
+            return cls.set(phase="failed", error="not_connected", at="install")
+        if not PLAYER_DIR:
+            return cls.set(phase="failed", error="no_player_files", at="install")
+        steps = ["check", "packages", "share", "mpd", "agent"] + (["dsp"] if opts.get("dsp", True) else []) + \
+                [x for x in ("airplay", "spotify", "upnp") if opts.get(x)] + ["start", "done"]
+        cls.log_lines.clear()
+        cls.set(phase="installing", error=None, steps=steps, step=None, done_steps=[], started=time.time(), step_times={})
+        threading.Thread(target=cls._install, args=(client, password, host, opts, False), daemon=True).start()
+
+    @classmethod
+    def _on_line(cls, line):
+        if line.startswith("@@step "):
+            sid = line[7:].strip()
+            with cls.lock:
+                st = cls.state
+                if st.get("step"):
+                    st.setdefault("done_steps", []).append(st["step"])
+                    st.setdefault("step_times", {})[st["step"]] = round(time.time() - st.get("step_start", time.time()))
+                st["step"], st["step_start"] = sid, time.time()
+        elif line.startswith("@@failed "):
+            cls.set(fail_message=line[9:])
+        elif line.startswith("@@done "):
+            parts = line.split()
+            cls.set(result_ok=len(parts) > 1 and parts[1] == "1", result_ip=parts[2] if len(parts) > 2 else None)
+        elif line.strip():
+            cls.log_lines.append(line)
+
+    @classmethod
+    def _install(cls, client, password, host, opts, update):
+        """Sends the bundle, runs install.sh (as root), keeps the app's key if asked, then saves the player's address."""
+        try:
+            bundle = opts.get("bundle") or player_bundle()
+            sftp = client.open_sftp()
+            remote = "/tmp/oppo-usb-music-player.tgz"
+            with sftp.file(remote, "wb") as f:
+                f.write(bundle)
+            secret = ""
+            if opts.get("smb_password"):
+                with sftp.file("/tmp/oppo-usb-music-smb.pass", "wb") as f:
+                    f.write(opts["smb_password"].encode())
+                sftp.chmod("/tmp/oppo-usb-music-smb.pass", 0o600)
+                secret = 'SMB_PASS="$(cat /tmp/oppo-usb-music-smb.pass)"; rm -f /tmp/oppo-usb-music-smb.pass; export SMB_PASS; '
+            sftp.close()
+            args = ["--reuse"] if update else [
+                "--server", opts["server"], "--music", opts["music"], "--name", opts.get("name") or "OPPO UDP-205"]
+            if not update:
+                if opts.get("smb_user"):
+                    args += ["--smb-user", opts["smb_user"]]
+                args += ["--" + x for x in ("airplay", "spotify", "upnp") if opts.get(x)]
+                if not opts.get("dsp", True):
+                    args.append("--no-dsp")
+            script = (secret + "set -e; D=/usr/local/src/oppo-usb-music; rm -rf \"$D\"; mkdir -p \"$D\"; "
+                      "tar -xzf %s -C \"$D\"; rm -f %s; cd \"$D/player\"; %sOUM_STEPS=1 bash install.sh %s --yes"
+                      % (remote, remote, ("MPD_PKG_URL=%s " % shlex.quote(ENV("MPD_PKG_URL"))) if ENV("MPD_PKG_URL") else "",
+                         " ".join(shlex.quote(a) for a in args)))
+            code, tail = Ssh.run(client, script, sudo_password=password, on_line=cls._on_line, timeout=7200)
+            if code != 0:
+                return cls.set(phase="failed", error="install_failed", at="install",
+                               message=cls.state.get("fail_message") or (tail[-1] if tail else ""))
+            saved = read_json_file(PLAYER_FILE, {}) or {}
+            ip = cls.state.get("result_ip") or host
+            saved.update({"host": ip, "name": opts.get("name") or saved.get("name") or "OPPO UDP-205",
+                          "version": (opts.get("version") or VERSION), "at": int(time.time())})
+            if not update:
+                saved.update({"user": cls.state.get("user"), "updates": False,
+                              "options": {k: opts.get(k) for k in ("music", "name", "airplay", "spotify", "upnp", "dsp")}})
+                if opts.get("updates"):
+                    try:
+                        pub = Ssh.app_key()
+                        code, _ = Ssh.run(client, "install -d -m 700 /root/.ssh; touch /root/.ssh/authorized_keys; "
+                                                  "chmod 600 /root/.ssh/authorized_keys; grep -qxF %s /root/.ssh/authorized_keys "
+                                                  "|| echo %s >>/root/.ssh/authorized_keys" % (shlex.quote(pub), shlex.quote(pub)),
+                                          sudo_password=password)
+                        Ssh.keep_host_key(client, ip)
+                        test = Ssh.connect(ip, "root", key=True)
+                        test.close()
+                        saved["updates"] = code == 0
+                    except Exception as ex:  # noqa: BLE001 - updates will ask for the password
+                        log("USB player: the app's key could not be used:", repr(ex))
+            write_json_file(PLAYER_FILE, saved, 0o600)
+            with cls.lock:
+                st = cls.state
+                if st.get("step"):
+                    st.setdefault("done_steps", []).append(st["step"])
+                    st.setdefault("step_times", {})[st["step"]] = round(time.time() - st.get("step_start", time.time()))
+                st.update(phase="done", step=None, host=ip, ok=bool(st.get("result_ok", True)), finished=time.time())
+                write_json_file(SETUP_FILE, {k: v for k, v in st.items() if k not in ("devices", "nas", "shares")})
+            log("USB player %s at %s (%s)" % ("updated" if update else "installed", ip, saved.get("version")))
+            if not update and SETTINGS["pi_host"] != ip:
+                save_setting("pi_host", ip)       # restarts with the new player
+        except Exception as ex:              # noqa: BLE001
+            log("USB player install:", repr(ex))
+            cls.set(phase="failed", error="install_failed", at="install", message=str(ex)[:200])
+        finally:
+            try:
+                client.close()
+            except Exception:                # noqa: BLE001
+                pass
+            with cls.lock:
+                cls.password = None
+                if cls.client:
+                    try:
+                        cls.client.close()
+                    except Exception:        # noqa: BLE001
+                        pass
+                cls.client = None
+
+    # -- updates of an installed player
+    @classmethod
+    def update_player(cls, bundle=None, version=None, password=None, wait=False):
+        saved = read_json_file(PLAYER_FILE, {}) or {}
+        if not saved.get("host"):
+            raise RuntimeError("no_player")
+        if cls.busy():
+            raise RuntimeError("busy")
+        if saved.get("updates"):
+            client = Ssh.connect(saved["host"], "root", key=True)
+        elif password and saved.get("user"):
+            client = Ssh.connect(saved["host"], saved["user"], password)
+        else:
+            raise RuntimeError("password_needed")
+        steps = ["check", "packages", "share", "mpd", "agent", "dsp", "start", "done"]
+        cls.log_lines.clear()
+        cls.set(phase="updating", error=None, steps=steps, step=None, done_steps=[], started=time.time(), step_times={},
+                host=saved["host"])
+        opts = {"bundle": bundle, "version": version}
+        if wait:
+            cls._install(client, password, saved["host"], opts, True)
+            if cls.state.get("phase") != "done":
+                raise RuntimeError(cls.state.get("error") or "install_failed")
+        else:
+            threading.Thread(target=cls._install, args=(client, password, saved["host"], opts, True), daemon=True).start()
+
+    @classmethod
+    def load(cls):
+        """After the restart that follows an install: its outcome, for the page."""
+        st = read_json_file(SETUP_FILE, None)
+        if st and time.time() - (st.get("finished") or 0) < 3600:
+            cls.state = st
+
+
+def pi_hello(body, client_ip):
+    """POST /api/pi/hello from the player's agent at start: a player installed by hand shows up by itself."""
+    ip = str(body.get("ip") or client_ip or "")
+    version = str(body.get("version") or "")[:40] or None
+    saved = read_json_file(PLAYER_FILE, {}) or {}
+    if version and saved.get("host") == ip and saved.get("version") != version:
+        saved["version"] = version
+        write_json_file(PLAYER_FILE, saved, 0o600)
+    Updates.player_seen = {"ip": ip, "version": version, "at": int(time.time())}
+    try:
+        write_json_file(os.path.join(DATA_DIR, "player-seen.json"), Updates.player_seen)
+    except OSError:
+        pass
+    if not SETTINGS["pi_host"] and re.match(r"^\d+\.\d+\.\d+\.\d+$", ip) and not ip.startswith("172.17."):
+        log("USB player found by itself at", ip)
+        save_setting("pi_host", ip)
+        return {"ok": True, "registered": True}
+    return {"ok": True}
+
+
+class Updates:
+    """New versions on GitHub (the latest release of UPDATE_REPO): checked once a day, shown in the settings and on the
+    home page. Updating the app replaces its files from the release's source archive (the previous ones are kept in
+    DATA_DIR/app-previous) and restarts it; the USB player is updated over SSH with the release's player files."""
+    lock = threading.Lock()
+    state = {}
+    job = {"phase": "idle"}
+    player_seen = None
+    STATE_FILE = os.path.join(DATA_DIR, "updates.json")
+
+    @classmethod
+    def managed_by_git(cls):
+        return os.path.isdir(os.path.join(os.path.dirname(HERE), ".git")) or os.path.isdir(os.path.join(HERE, ".git"))
+
+    @classmethod
+    def check(cls):
+        try:
+            req = urllib.request.Request(UPDATE_URL, headers={"Accept": "application/vnd.github+json",
+                                                              "User-Agent": "OPPO-USB-Music/" + VERSION})
+            with urllib.request.urlopen(req, timeout=20) as r:
+                rel = json.load(r)
+            tag = str(rel.get("tag_name") or "")
+            apk = next((a.get("browser_download_url") for a in rel.get("assets") or []
+                        if str(a.get("name", "")).lower().endswith(".apk")), None)
+            state = {"latest": tag.lstrip("v"), "notes": str(rel.get("body") or "")[:6000], "url": rel.get("html_url"),
+                     "published": rel.get("published_at"), "tarball": rel.get("tarball_url"), "apk": apk,
+                     "checked": int(time.time()), "error": None}
+        except urllib.error.HTTPError as ex:
+            state = dict(cls.state, checked=int(time.time()), error="not_found" if ex.code == 404 else "http_%d" % ex.code)
+        except Exception as ex:              # noqa: BLE001
+            state = dict(cls.state, checked=int(time.time()), error="unreachable")
+            log("updates: GitHub not reached:", repr(ex))
+        with cls.lock:
+            cls.state = state
+        try:
+            write_json_file(cls.STATE_FILE, state)
+        except OSError:
+            pass
+        return state
+
+    @classmethod
+    def loop(cls):
+        cls.state = read_json_file(cls.STATE_FILE, {}) or {}
+        cls.player_seen = cls.player_seen or read_json_file(os.path.join(DATA_DIR, "player-seen.json"), None)
+        time.sleep(90)
+        while True:
+            last = cls.state.get("checked") or 0
+            if time.time() - last > 24 * 3600:
+                cls.check()
+            time.sleep(3600)
+
+    @classmethod
+    def available(cls):
+        latest = version_key(cls.state.get("latest"))
+        return bool(latest and version_key(VERSION) and latest > version_key(VERSION))
+
+    @classmethod
+    def player_version(cls):
+        saved = read_json_file(PLAYER_FILE, {}) or {}
+        version = saved.get("version")
+        seen = cls.player_seen
+        if seen and seen.get("version") and (not saved.get("host") or seen.get("ip") == saved.get("host")):
+            version = seen["version"]
+        return version
+
+    @classmethod
+    def view(cls):
+        saved = read_json_file(PLAYER_FILE, {}) or {}
+        pv = cls.player_version()
+        latest = cls.state.get("latest")
+        player_behind = bool(pv and latest and version_key(pv) and version_key(latest) and version_key(latest) > version_key(pv))
+        return {"current": VERSION, "latest": latest, "available": cls.available(), "notes": cls.state.get("notes", ""),
+                "url": cls.state.get("url"), "published": cls.state.get("published"), "checked": cls.state.get("checked"),
+                "error": cls.state.get("error"), "apk": cls.state.get("apk"), "git": cls.managed_by_git(),
+                "player": {"version": pv, "host": saved.get("host") or SETTINGS["pi_host"] or None,
+                           "installed_by_app": bool(saved.get("host")), "key": bool(saved.get("updates")),
+                           "behind": player_behind},
+                "job": dict(cls.job), "setup": {k: PlayerSetup.state.get(k) for k in ("phase", "step", "steps", "done_steps", "error")}}
+
+    @classmethod
+    def apply(cls, what, password=None):
+        """what: 'app', 'player' or 'all' (the player first, with the new release's files, then the app)."""
+        if cls.job.get("phase") == "running":
+            raise RuntimeError("busy")
+        if playing_now():
+            raise RuntimeError("playing")
+        if what in ("app", "all") and cls.managed_by_git():
+            raise RuntimeError("git")
+        if not cls.available() and what != "player":
+            raise RuntimeError("up_to_date")
+        cls.job = {"phase": "running", "what": what, "stage": "download", "started": int(time.time())}
+
+        def work():
+            try:
+                new_server = new_player = None
+                version = cls.state.get("latest") or VERSION
+                if cls.state.get("tarball") and (what != "player" or cls.available()):
+                    root = os.path.join(DATA_DIR, "update", re.sub(r"[^0-9A-Za-z.-]", "_", version))
+                    shutil.rmtree(root, ignore_errors=True)
+                    os.makedirs(root)
+                    req = urllib.request.Request(cls.state["tarball"], headers={"User-Agent": "OPPO-USB-Music/" + VERSION})
+                    with urllib.request.urlopen(req, timeout=120) as r:
+                        data = r.read()
+                    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
+                        tar.extractall(root, filter="data")
+                    top = next(os.path.join(root, d) for d in os.listdir(root) if os.path.isdir(os.path.join(root, d)))
+                    new_server, new_player = os.path.join(top, "server"), os.path.join(top, "player")
+                    if not os.path.isfile(os.path.join(new_server, "server.py")):
+                        raise RuntimeError("bad_archive")
+                if what in ("player", "all") and (read_json_file(PLAYER_FILE, {}) or {}).get("host"):
+                    cls.job["stage"] = "player"
+                    bundle = player_bundle(new_player, version) if new_player and os.path.isdir(new_player) else None
+                    PlayerSetup.update_player(bundle=bundle, version=version if bundle else VERSION, password=password, wait=True)
+                if what in ("app", "all") and new_server:
+                    # into DATA_DIR/app (the app folder of the container is often read only): at start the newest of
+                    # the two copies runs (run_newest_copy); removing DATA_DIR/app goes back to the container's
+                    cls.job["stage"] = "app"
+                    target, previous = os.path.join(DATA_DIR, "app"), os.path.join(DATA_DIR, "app-previous")
+                    staging = target + ".new"
+                    shutil.rmtree(staging, ignore_errors=True)
+                    shutil.copytree(new_server, staging, ignore=shutil.ignore_patterns("__pycache__"))
+                    if os.path.isdir(new_player):
+                        shutil.copytree(new_player, os.path.join(staging, "player"), ignore=shutil.ignore_patterns("__pycache__"))
+                    shutil.rmtree(previous, ignore_errors=True)
+                    if os.path.isdir(target):
+                        os.replace(target, previous)
+                    os.replace(staging, target)
+                    cls.job = {"phase": "restarting", "what": what, "version": version}
+                    log("updated to %s: restarting" % version)
+                    time.sleep(1.0)
+                    os.execv(sys.executable, [sys.executable, os.path.join(target, "server.py")])
+                cls.job = {"phase": "done", "what": what, "version": version}
+            except Exception as ex:          # noqa: BLE001
+                log("update failed:", repr(ex))
+                cls.job = {"phase": "failed", "what": what, "error": str(ex)[:200]}
+        threading.Thread(target=work, daemon=True).start()
+        return cls.view()
+
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "OppoMusic/" + VERSION
 
@@ -9278,6 +10032,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"error": str(ex)}, 400)
         if url.path == "/api/settings":
             return self.send_json(settings_view())
+        if url.path == "/api/player/setup":
+            return self.send_json(PlayerSetup.view())
+        if url.path == "/api/updates":
+            return self.send_json(Updates.view())
         if url.path == "/api/favorites":
             return self.send_json(FAVORITES.get())
         if url.path == "/api/history":
@@ -9305,6 +10063,54 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"priority": None})
         if url.path == "/api/events":
             return self.send_json(list(PUSH_EVENTS))
+        return self.send_json({"error": "not_found"}, 404)
+
+    def player_post(self, action, body):
+        """The USB player's install assistant (see PlayerSetup)."""
+        if action == "scan":
+            return self.send_json(PlayerSetup.scan())
+        if action == "connect":
+            host, user, password = (str(body.get(k) or "").strip() for k in ("host", "user", "password"))
+            if not host or not user or not password or not HOST_RE.match(host):
+                return self.send_json({"error": "bad_request"}, 400)
+            return self.send_json(PlayerSetup.connect(host, user, password))
+        if action == "probe":
+            music = str(body.get("music") or "").strip()
+            if not re.match(r"^(nfs|smb)://[^/\s]+/\S.*$", music):
+                return self.send_json({"error": "bad_share"}, 400)
+            PlayerSetup.probe(music, str(body.get("smb_user") or ""), str(body.get("smb_password") or ""))
+            return self.send_json(PlayerSetup.view())
+        if action == "install":
+            music = str(body.get("music") or "").strip()
+            if not re.match(r"^(nfs|smb)://[^/\s]+/\S.*$", music):
+                return self.send_json({"error": "bad_share"}, 400)
+            server = str(body.get("server") or "").strip().rstrip("/")
+            if not re.match(r"^https?://[^/\s]+$", server) or re.match(r"^https?://(localhost|127\.)", server):
+                server = DLNA_BASE
+            name = re.sub(r"[\x00-\x1f\"`$\\]", "", str(body.get("name") or "OPPO UDP-205"))[:40] or "OPPO UDP-205"
+            PlayerSetup.install({"server": server, "music": music, "name": name,
+                                 "smb_user": str(body.get("smb_user") or ""), "smb_password": str(body.get("smb_password") or ""),
+                                 "airplay": bool(body.get("airplay")), "spotify": bool(body.get("spotify")),
+                                 "upnp": bool(body.get("upnp")), "dsp": body.get("dsp", True) is not False,
+                                 "updates": bool(body.get("updates"))})
+            return self.send_json(PlayerSetup.view())
+        if action == "reset":
+            if PlayerSetup.state.get("phase") in ("installing", "updating"):
+                return self.send_json({"error": "busy"}, 409)
+            PlayerSetup.reset()
+            try:
+                os.remove(SETUP_FILE)
+            except OSError:
+                pass
+            return self.send_json(PlayerSetup.view())
+        if action == "update":
+            if playing_now():
+                return self.send_json({"error": "playing"}, 409)
+            try:
+                PlayerSetup.update_player(password=str(body.get("password") or "") or None)
+            except RuntimeError as ex:
+                return self.send_json({"error": str(ex)}, 409)
+            return self.send_json(PlayerSetup.view())
         return self.send_json({"error": "not_found"}, 404)
 
     def do_POST(self):
@@ -9358,6 +10164,18 @@ class Handler(BaseHTTPRequestHandler):
                           else "page" if "Mozilla" in agent else "other client (%s)" % agent[:40])
                 log("key from the %s:" % origin, str(body.get("key", ""))[:20])
                 return self.send_json({"ok": True, "reply": OPPO.key(str(body.get("key", "")))})
+            if url.path == "/api/pi/hello":
+                return self.send_json(pi_hello(body, self.client_address[0]))
+            if url.path.startswith("/api/player/"):
+                return self.player_post(url.path[12:], body)
+            if url.path == "/api/updates/check":
+                Updates.check()
+                return self.send_json(Updates.view())
+            if url.path == "/api/updates/apply":
+                try:
+                    return self.send_json(Updates.apply(str(body.get("what") or "all"), body.get("password") or None))
+                except RuntimeError as ex:
+                    return self.send_json({"error": str(ex)}, 409)
             if url.path == "/api/settings":
                 settings, error = clean_settings(body)
                 if error:
@@ -9575,6 +10393,8 @@ def main():
         "| audio files:", "on" if AUDIO_FILES else "off", "| app address:", "%s:%d" % (APP_ADDRESS, PUSH_PORT))
     threading.Thread(target=Thumbs.setup, daemon=True).start()
     threading.Thread(target=volume_mode_sync, daemon=True).start()
+    PlayerSetup.load()
+    threading.Thread(target=Updates.loop, daemon=True).start()
     LIB.load_index()
     threading.Thread(target=lambda: (LIB.scan(), Watch.after_scan()), daemon=True).start()
     if DENON:
@@ -9602,5 +10422,25 @@ def main():
     server.serve_forever()
 
 
+def run_newest_copy():
+    """Runs the newest of the container's server.py and the update in DATA_DIR/app (see Updates.apply)."""
+    base = ENV("OUM_BASE_SERVER") or os.path.abspath(__file__)
+    os.environ["OUM_BASE_SERVER"] = base          # kept through the restarts (execv)
+    best, best_key = base, None
+    for path in (base, os.path.join(DATA_DIR, "app", "server.py")):
+        try:
+            with open(path, encoding="utf-8") as f:
+                m = re.search(r'^VERSION = "([^"]+)"', f.read(), re.M)
+        except OSError:
+            continue
+        key = version_key(m.group(1)) if m else None
+        if key and (best_key is None or key > best_key):
+            best, best_key = path, key
+    if os.path.abspath(best) != os.path.abspath(__file__):
+        log("running", best)
+        os.execv(sys.executable, [sys.executable, best])
+
+
 if __name__ == "__main__":
+    run_newest_copy()
     main()

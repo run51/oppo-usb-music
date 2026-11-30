@@ -152,6 +152,7 @@ jobs:
           for f in dist/*.log; do [ -f "$f" ] && tail -400 "$f" > "/tmp/status/logs/$(basename "$f")"; done
           git checkout -q --orphan ci-status
           git rm -rqf .
+          git clean -fdxq            # what was downloaded: only the status goes to the branch
           cp -r /tmp/status/. .
           git add -A
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
