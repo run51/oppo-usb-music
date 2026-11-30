@@ -1,14 +1,14 @@
-# Raspberry Pi with MPD for OPPO Music
+# Raspberry Pi with MPD for OPPO USB Music
 
 A Raspberry Pi (a Pi 4 is enough) plugged by USB into the OPPO UDP-205's USB DAC input, with the multichannel USB
 firmware ([OPPO UDP-205 USB DAC 7.1](https://github.com/run51/oppo-udp205-usb-dac-7.1)): MPD plays everything that
-OPPO Music starts (library files, SACD disc images in either area, Tidal), the OPPO being the DAC. OPPO Music only
+OPPO USB Music starts (library files, SACD disc images in either area, Tidal), the OPPO being the DAC. OPPO USB Music only
 needs the Pi's address (setting `pi_host`, e.g. `oppo-pi.localdomain`).
 
 ## What runs on the Pi
 
 - Raspberry Pi OS Lite (64-bit), Ethernet, SSH.
-- The music share mounted read-only, and a folder with links named like OPPO Music's libraries, so that MPD's URIs are
+- The music share mounted read-only, and a folder with links named like OPPO USB Music's libraries, so that MPD's URIs are
   the tracks' paths relative to the music root:
 
       # /etc/fstab
@@ -39,7 +39,7 @@ A Pi 4 decodes DST multichannel SACD areas with about a third of its CPU; give i
 
 ## Notes
 
-- An update of MPD's database while it plays can stop the current song: OPPO Music only asks for one while nothing
+- An update of MPD's database while it plays can stop the current song: OPPO USB Music only asks for one while nothing
   plays.
 - SACD tracks are `<image>.iso/2C_AUDIO__TRACKnnn.iso` (stereo area) and `<image>.iso/MC_AUDIO__TRACKnnn.iso`
   (multichannel area).

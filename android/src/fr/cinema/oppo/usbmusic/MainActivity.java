@@ -1,4 +1,4 @@
-package fr.cinema.oppo.music;
+package fr.cinema.oppo.usbmusic;
 
 import android.app.Activity;
 import android.app.AlertDialog;
@@ -25,7 +25,7 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 /**
- * "OPPO Music" app: shows the music page of the OPPO Music service (server.py, port 8098) and mirrors
+ * "OPPO USB Music" app: shows the music page of the OPPO USB Music service (server.py, port 8098) and mirrors
  * what the OPPO plays in the lock-screen / notification controls. The interface lives in the service:
  * its updates arrive without reinstalling the app. Texts: res/values (English), res/values-fr (French).
  */

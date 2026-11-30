@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 """CamillaDSP configuration for one stream, called by the alsa_cdsp plugin (config_cmd) with "format rate channels"
-each time MPD opens the OPPO (DSP) output. Reads the settings OPPO Music's agent wrote (settings.json: the EQ's
+each time MPD opens the OPPO (DSP) output. Reads the settings OPPO USB Music's agent wrote (settings.json: the EQ's
 filters and pipeline, the upsampling factor, the DAC) and writes the active configuration.
 
 Upsampling stays in the source's family and never goes down: with factor x4 (setting 192000), 44.1 kHz becomes
@@ -32,7 +32,7 @@ def main():
     except (OSError, ValueError):
         s = {}
     out_rate = target(rate, int(s.get("upsample") or 0))
-    lines = ["# Written by cdsp-config (OPPO Music) for a %d Hz %s %d-channel stream." % (rate, fmt, channels),
+    lines = ["# Written by cdsp-config (OPPO USB Music) for a %d Hz %s %d-channel stream." % (rate, fmt, channels),
              "devices:", "  samplerate: %d" % out_rate]
     if out_rate != rate:
         lines += ["  capture_samplerate: %d" % rate, "  resampler:", "    type: Synchronous"]

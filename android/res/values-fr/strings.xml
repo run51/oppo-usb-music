@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="server_prompt">Adresse du service OPPO Music (le serveur où il tourne, port 8098) :</string>
+    <string name="server_prompt">Adresse du service OPPO USB Music (le serveur où il tourne, port 8098) :</string>
     <string name="server_error">Le service ne répond pas (%1$s). Vérifiez l\'adresse :</string>
     <string name="connect">Se connecter</string>
     <string name="channel_playback">Lecture</string>

@@ -1,11 +1,11 @@
 #!/bin/sh
-# Installs or updates OPPO Music on Unraid (run in the Unraid terminal):
-#   - copies the app files into /mnt/user/appdata/oppo-music/app
-#   - adds the "oppo-music" Docker template (Docker → Add Container → Template)
+# Installs or updates OPPO USB Music on Unraid (run in the Unraid terminal):
+#   - copies the app files into /mnt/user/appdata/oppo-usb-music/app
+#   - adds the "oppo-usb-music" Docker template (Docker → Add Container → Template)
 # Usage: sh install.sh [base URL of the music folder]
 set -e
-BASE="${1:-https://raw.githubusercontent.com/run51/oppo-music/main}"
-ROOT=/mnt/user/appdata/oppo-music
+BASE="${1:-https://raw.githubusercontent.com/run51/oppo-usb-music/main/server}"
+ROOT=/mnt/user/appdata/oppo-usb-music
 mkdir -p "$ROOT/app" "$ROOT/data"
 mkdir -p "$ROOT/app/fonts"
 for f in server.py index.html manifest.webmanifest icon.png \
@@ -15,10 +15,10 @@ for f in server.py index.html manifest.webmanifest icon.png \
   mv "$ROOT/app/$f.part" "$ROOT/app/$f"
 done
 TEMPLATES=/boot/config/plugins/dockerMan/templates-user
-if [ ! -f "$TEMPLATES/my-oppo-music.xml" ]; then
+if [ ! -f "$TEMPLATES/my-oppo-usb-music.xml" ]; then
   mkdir -p "$TEMPLATES"
-  wget -q -O "$TEMPLATES/my-oppo-music.xml" "$BASE/unraid/oppo-music.xml"
-  echo "Template added: Docker → Add Container → Template \"oppo-music\" → fill in the settings → Apply."
+  wget -q -O "$TEMPLATES/my-oppo-usb-music.xml" "$BASE/unraid/oppo-usb-music.xml"
+  echo "Template added: Docker → Add Container → Template \"oppo-usb-music\" → fill in the settings → Apply."
 else
-  echo "App files updated. Restart the oppo-music container to apply."
+  echo "App files updated. Restart the oppo-usb-music container to apply."
 fi

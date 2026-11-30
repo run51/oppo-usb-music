@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """oppo-pi-agent: who plays on the OPPO's USB DAC input from the Pi, and handing it over.
 
-The USB link to the OPPO takes one player at a time (bit-perfect: nothing is mixed): MPD (OPPO Music), AirPlay
+The USB link to the OPPO takes one player at a time (bit-perfect: nothing is mixed): MPD (OPPO USB Music), AirPlay
 (shairport-sync), Spotify Connect (librespot / raspotify) and Tidal Connect. The last one started takes the DAC:
   - a renderer about to play (its hook calls POST /event {source, event: "start"}): MPD is stopped, or the renderer
     holding the DAC is restarted (its session drops), then the hook returns and the renderer opens the DAC;
-  - OPPO Music about to play with MPD: POST /release {for: "mpd"} frees the DAC the same way.
-OPPO Music is told of every change (POST <OPPO_MUSIC_URL>/api/pi/source) so it wakes the OPPO, sets its USB input
+  - OPPO USB Music about to play with MPD: POST /release {for: "mpd"} frees the DAC the same way.
+OPPO USB Music is told of every change (POST <OPPO_MUSIC_URL>/api/pi/source) so it wakes the OPPO, sets its USB input
 and the amplifier's, and shows what plays; it can also ask GET /status. AirPlay's titles and cover come from
 shairport-sync's metadata pipe, Spotify's from librespot's events; Tidal Connect taken when a phone connects to it.
-It also keeps OPPO Music's libraries in MPD's music folder (POST /libraries {names}: a link made for each new one).
+It also keeps OPPO USB Music's libraries in MPD's music folder (POST /libraries {names}: a link made for each new one).
 Standard library only. Port 8095 (LAN): /status, /cover/<source>, /event (from this machine), /release, /libraries, /dsp.
 """
 import base64, json, os, re, socket, subprocess, threading, time, urllib.request
@@ -69,7 +69,7 @@ def mpd_quote(arg):
 
 
 def ensure_libraries(names):
-    """OPPO Music's libraries in MPD's music folder: a link to each one (a folder at the top of the share, mounted at
+    """OPPO USB Music's libraries in MPD's music folder: a link to each one (a folder at the top of the share, mounted at
     MUSIC_MOUNT), made when missing, then MPD's database updated for it. Returns what MPD sees, made and lacks."""
     seen, made, missing = [], [], []
     for name in names or []:
@@ -116,7 +116,7 @@ def free_for(newcomer):
 
 
 def notify():
-    """Tells OPPO Music what plays now (in the background: a hook must not wait for it)."""
+    """Tells OPPO USB Music what plays now (in the background: a hook must not wait for it)."""
     url = CONF.get("OPPO_MUSIC_URL")
     if not url:
         return
@@ -126,8 +126,8 @@ def notify():
         try:
             req = urllib.request.Request(url.rstrip("/") + "/api/pi/source", data=body, headers={"Content-Type": "application/json"})
             urllib.request.urlopen(req, timeout=5).read()
-        except Exception as ex:              # noqa: BLE001 - OPPO Music may be down: it asks /status when it comes back
-            log("OPPO Music not told:", ex)
+        except Exception as ex:              # noqa: BLE001 - OPPO USB Music may be down: it asks /status when it comes back
+            log("OPPO USB Music not told:", ex)
     threading.Thread(target=send, daemon=True).start()
 
 
@@ -232,7 +232,7 @@ def tidal_watch():
 
 
 def owner_watch():
-    """The DAC changing hands outside the hooks (a renderer starting to play, MPD stopping): OPPO Music is told."""
+    """The DAC changing hands outside the hooks (a renderer starting to play, MPD stopping): OPPO USB Music is told."""
     last = owner()
     while True:
         time.sleep(1)
@@ -244,7 +244,7 @@ def owner_watch():
 
 
 # --- DSP (CamillaDSP via the alsa_cdsp plugin) ------------------------------
-# OPPO Music owns the DSP config; we write the plugin's config_in template from it
+# OPPO USB Music owns the DSP config; we write the plugin's config_in template from it
 # and, while a stream plays, push the filters live over CamillaDSP's websocket so
 # the EQ changes without a gap. The devices block keeps the plugin's $tokens$ (format,
 # samplerate, channels get substituted per stream); only filters/pipeline are ours.
@@ -264,7 +264,7 @@ def dsp_devices(cfg):
         up = int(cfg.get("upsample") or 0)
     except (TypeError, ValueError):
         up = 0
-    head = ("# Managed by OPPO Music. Passthrough is bit-exact; filters/pipeline are the EQ.\n"
+    head = ("# Managed by OPPO USB Music. Passthrough is bit-exact; filters/pipeline are the EQ.\n"
             "devices:\n")
     if up in DSP_UPSAMPLE:
         head += ("  samplerate: %d\n"
@@ -501,5 +501,5 @@ if __name__ == "__main__":
     threading.Thread(target=airplay_metadata, daemon=True).start()
     threading.Thread(target=tidal_watch, daemon=True).start()
     threading.Thread(target=owner_watch, daemon=True).start()
-    log("oppo-pi-agent on port", CONF["PORT"], "DAC", CONF["CARD"], "OPPO Music", CONF.get("OPPO_MUSIC_URL") or "-")
+    log("oppo-pi-agent on port", CONF["PORT"], "DAC", CONF["CARD"], "OPPO USB Music", CONF.get("OPPO_MUSIC_URL") or "-")
     ThreadingHTTPServer(("0.0.0.0", int(CONF["PORT"])), Handler).serve_forever()

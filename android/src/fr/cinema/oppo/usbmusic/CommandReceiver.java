@@ -1,10 +1,10 @@
-package fr.cinema.oppo.music;
+package fr.cinema.oppo.usbmusic;
 
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 
-/** Buttons of the notification: sends the key to the OPPO Music service. */
+/** Buttons of the notification: sends the key to the OPPO USB Music service. */
 public class CommandReceiver extends BroadcastReceiver {
     @Override
     public void onReceive(Context context, Intent intent) {

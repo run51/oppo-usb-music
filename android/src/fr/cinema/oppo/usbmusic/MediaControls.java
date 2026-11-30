@@ -1,4 +1,4 @@
-package fr.cinema.oppo.music;
+package fr.cinema.oppo.usbmusic;
 
 import android.app.Notification;
 import android.app.NotificationChannel;
@@ -44,7 +44,7 @@ import java.util.concurrent.Executors;
  */
 final class MediaControls {
 
-    static final String ACTION_COMMAND = "fr.cinema.oppo.music.COMMAND";
+    static final String ACTION_COMMAND = "fr.cinema.oppo.usbmusic.COMMAND";
     static final String EXTRA_KEY = "key";
 
     private static final String CHANNEL = "playback";
@@ -298,7 +298,7 @@ final class MediaControls {
 
     private void ensureSession() {
         if (session != null) return;
-        session = new MediaSession(app, "OPPO Music");
+        session = new MediaSession(app, "OPPO USB Music");
         session.setFlags(MediaSession.FLAG_HANDLES_MEDIA_BUTTONS | MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS);
         session.setSessionActivity(openApp());
         session.setCallback(new MediaSession.Callback() {

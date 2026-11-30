@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds the OPPO Music APK without Gradle: aapt2 (resources) -> javac -> d8 (dex) -> zipalign -> apksigner.
+# Builds the OPPO USB Music APK without Gradle: aapt2 (resources) -> javac -> d8 (dex) -> zipalign -> apksigner.
 # Same signing key as the OPPO apps (../../android/build.sh).
 set -e
 cd "$(dirname "$0")"
@@ -17,5 +17,5 @@ $BT/d8 --lib $JAR --min-api 24 --release --output build/dex $(find build/classes
 cp build/base.apk build/unsigned.apk
 python3 -I -c "import zipfile,sys; z=zipfile.ZipFile(sys.argv[1],'a'); z.write(sys.argv[2],'classes.dex'); z.close()" build/unsigned.apk build/dex/classes.dex
 $BT/zipalign -f -p 4 build/unsigned.apk build/aligned.apk
-$BT/apksigner sign --ks "$KS" --ks-pass env:PASS --key-pass env:PASS --out build/oppo-music.apk build/aligned.apk
-$BT/apksigner verify build/oppo-music.apk && ls -la build/oppo-music.apk
+$BT/apksigner sign --ks "$KS" --ks-pass env:PASS --key-pass env:PASS --out build/oppo-usb-music.apk build/aligned.apk
+$BT/apksigner verify build/oppo-usb-music.apk && ls -la build/oppo-usb-music.apk

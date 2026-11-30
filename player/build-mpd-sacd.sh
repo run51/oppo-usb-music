@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds and installs MPD with Maxim Anisiutkin's SACD ISO / DVD-Audio ISO decoders (https://github.com/manisiutkin/MPD)
-# and OPPO Music's channel-layout patch (mpd-oppo.patch, next to this script) into /usr/local.
+# and OPPO USB Music's channel-layout patch (mpd-oppo.patch, next to this script) into /usr/local.
 # About 30-60 min on a Raspberry Pi 4. Run as the Pi's user (sudo is used for the install).
 #   sh build-mpd-sacd.sh > build-mpd-sacd.log 2>&1      # ends with BUILD-OK or BUILD-FAILED
 set -e

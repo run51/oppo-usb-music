@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">OPPO Music</string>
-    <string name="dialog_title">OPPO Music</string>
-    <string name="server_prompt">Address of the OPPO Music service (the server where it runs, port 8098):</string>
+    <string name="app_name">OPPO USB Music</string>
+    <string name="dialog_title">OPPO USB Music</string>
+    <string name="server_prompt">Address of the OPPO USB Music service (the server where it runs, port 8098):</string>
     <string name="server_error">The service is not responding (%1$s). Check the address:</string>
     <string name="connect">Connect</string>
     <string name="channel_playback">Playback</string>

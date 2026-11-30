@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-OPPO Music: a music app for the OPPO UDP-203 / UDP-205. Browse a music folder by artist, album and composer with
+OPPO USB Music: a music app for the OPPO UDP-203 / UDP-205. Browse a music folder by artist, album and composer with
 the album covers, and play it on the OPPO: SACD disc images (ISO) and audio files (FLAC, DSF / DFF, WAV, ALAC,
 AIFF…), mixed in one play queue, and optionally Tidal (personal account).
 
@@ -37,7 +37,7 @@ page opens its settings.
   TIDAL_ENABLED  1 to add the Tidal tab (your own account; uses the unofficial tidalapi library, installed once)
   TIDAL_QUALITY  hires (up to 24/192, default) or lossless (16/44.1)
   TIDAL_CACHE    folder (in the container) for Tidal tracks played from the share (default /cache)
-  TIDAL_CACHE_NFS  the same folder as a path inside the NFS export (default "OPPO Music cache")
+  TIDAL_CACHE_NFS  the same folder as a path inside the NFS export (default "OPPO USB Music cache")
   TIDAL_CACHE_GB   size cap of that folder in GB (default 10, 2 to 200)
 """
 import base64
@@ -126,7 +126,7 @@ DEFAULTS = {
     "tidal_enabled": ENV("TIDAL_ENABLED", "0") == "1",
     "tidal_quality": "lossless" if ENV("TIDAL_QUALITY", "").strip().lower() == "lossless" else "hires",
     "tidal_cache_dir": ENV("TIDAL_CACHE", "").strip() or "/cache",
-    "tidal_cache_nfs": ENV("TIDAL_CACHE_NFS", "").strip().strip("/") or "OPPO Music cache",
+    "tidal_cache_nfs": ENV("TIDAL_CACHE_NFS", "").strip().strip("/") or "OPPO USB Music cache",
     "tidal_cache_gb": ENV("TIDAL_CACHE_GB", "10"),
 }
 try:
@@ -3993,7 +3993,7 @@ class SoundWatch:
         try:
             folder = os.path.join(DATA_DIR, "logs")
             os.makedirs(folder, exist_ok=True)
-            parts = ["# OPPO Music %s: the sound was cut on its way to the receiver" % VERSION,
+            parts = ["# OPPO USB Music %s: the sound was cut on its way to the receiver" % VERSION,
                      "# status: " + json.dumps({k: st.get(k) for k in ("state", "title", "signal", "chain", "denon", "now")}, default=str)]
             # /info also reads the driver's status (HDMI 1, which /audio does not cover): what the films' sound loss
             # showed (the sound sent to the TV, 2026-11-24)
@@ -7370,7 +7370,7 @@ class Zidoo:
 
     def play_on_oppo(self, album_id, number):
         """A multichannel SACD image: the USB link carries 2 channels, so the OPPO plays the same disc image itself
-        (OPPO Music's library), multichannel area, the Denon on HDMI. The Zidoo is paused. Returns OPPO Music's
+        (OPPO USB Music's library), multichannel area, the Denon on HDMI. The Zidoo is paused. Returns OPPO USB Music's
         album id. RuntimeError not_in_library."""
         a = self.album(album_id)
         match = oppo_disc_for(a["tracks"][0]["uri"]) if a["iso"] else None
@@ -7464,7 +7464,7 @@ class Zidoo:
 
 
 def oppo_disc_for(uri):
-    """The OPPO Music album and disc of a disc image the Zidoo names ("/Music MCH/Artist/Album/x.iso", or
+    """The OPPO USB Music album and disc of a disc image the Zidoo names ("/Music MCH/Artist/Album/x.iso", or
     "3-/Music MCH/…" with its device number): the same file of the shared music folder. None when not indexed."""
     rel = re.sub(r"^\d+-(?=/)", "", str(uri or "")).strip("/")
     folder, name = os.path.split(rel)
@@ -7781,7 +7781,7 @@ class PiPlayer:
     # ------------------------------------------------------------------ DSP (CamillaDSP on the Pi)
     # The direct MPD output is bit-perfect (and DSD-native). The "OPPO (DSP)" output routes PCM
     # through CamillaDSP (parametric EQ, headroom). DSP on -> enable the DSP output, disable the
-    # direct one; DSP off -> the reverse. OPPO Music owns the config; the agent writes the plugin
+    # direct one; DSP off -> the reverse. OPPO USB Music owns the config; the agent writes the plugin
     # template and pushes the EQ live over CamillaDSP's websocket while a track plays.
     DSP_OUTPUT = "OPPO (DSP)"
     DSP_TYPES = ("peaking", "lowshelf", "highshelf", "lowpass", "highpass", "notch")
@@ -7937,7 +7937,7 @@ class PiPlayer:
                 "live": (agent or {}).get("live") if isinstance(agent, dict) else None}
 
     def _dsp_sync(self):
-        """On start / reconnect, push the saved DSP state to the Pi so it matches OPPO Music."""
+        """On start / reconnect, push the saved DSP state to the Pi so it matches OPPO USB Music."""
         for _ in range(6):
             if self.agent_call("/dsp") is not None:
                 try:
@@ -12350,7 +12350,7 @@ class QueueSource:
     item, or None at a position the queue does not hold (an album stream the queue adopted keeps its own positions:
     see PlayQueue.engage_stream). Local items are FLAC or DSF files; Tidal items files of their source's cache folder,
     cached by the queue's thread (a file the stream needs is asked for first)."""
-    title, artist, album, cover = "OPPO Music", "", "", ""
+    title, artist, album, cover = "OPPO USB Music", "", "", ""
     open_end = True         # its streams take the items added while they play (Session.extend)
 
     def __init__(self, queue, items, serial):
@@ -15173,7 +15173,7 @@ class PushHandler(BaseHTTPRequestHandler):
 def main():
     if not CONFIGURED:
         log("not set up yet: open the page's settings (the OPPO's address and the NFS share are needed)")
-    log("OPPO Music", VERSION, "| music:", MUSIC_ROOT, "| libraries:", LIBRARIES or ["(all)"],
+    log("OPPO USB Music", VERSION, "| music:", MUSIC_ROOT, "| libraries:", LIBRARIES or ["(all)"],
         "| OPPO:", OPPO_HOST, "| NFS:", NFS_SERVER + ":/" + NFS_EXPORT,
         "| audio files:", "on" if AUDIO_FILES else "off", "| app address:", "%s:%d" % (APP_ADDRESS, PUSH_PORT))
     threading.Thread(target=Thumbs.setup, daemon=True).start()

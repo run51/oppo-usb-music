@@ -1,25 +1,25 @@
 <?xml version="1.0"?>
 <Container version="2">
-  <Name>oppo-music</Name>
+  <Name>oppo-usb-music</Name>
   <Repository>python:3.13-alpine</Repository>
   <Registry>https://hub.docker.com/_/python</Registry>
   <Network>bridge</Network>
   <MyIP/>
   <Shell>sh</Shell>
   <Privileged>false</Privileged>
-  <Support>https://github.com/run51/oppo-music/issues</Support>
-  <Project>https://github.com/run51/oppo-music</Project>
-  <Overview>OPPO Music: a music app for the OPPO UDP-203 / UDP-205. Browse your music folder by artist, album and composer with the covers, from a phone or a computer, and play it on the OPPO: SACD disc images and audio files (FLAC, DSF, WAV, ALAC...) mixed in one play queue, sent as gapless DLNA streams. Optional: Tidal (your own account), a Denon amplifier, the oppo-dv-mkv mod's extras. After the first start, open the Web UI: the settings are on the page.</Overview>
+  <Support>https://github.com/run51/oppo-usb-music/issues</Support>
+  <Project>https://github.com/run51/oppo-usb-music</Project>
+  <Overview>OPPO USB Music: the server of a music system built on the OPPO UDP-205 as a USB DAC. A USB player (a Raspberry Pi or a mini PC running MPD, see the project) plays your library (FLAC, DSF, SACD disc images natively, multichannel), Tidal and internet radio; this container indexes the music and serves the web page and the Android app. Optional: a Denon amplifier, parametric EQ and upsampling on the player. After the first start, open the Web UI: the settings are on the page.</Overview>
   <Category>MediaApp:Music</Category>
   <WebUI>http://[IP]:[PORT:8098]/</WebUI>
-  <Icon>https://raw.githubusercontent.com/run51/oppo-music/main/icon.png</Icon>
+  <Icon>https://raw.githubusercontent.com/run51/oppo-usb-music/main/server/icon.png</Icon>
   <ExtraParams/>
   <PostArgs>python /app/server.py</PostArgs>
   <Config Name="Web UI and streams port" Target="8098" Default="8098" Mode="tcp" Description="Port of the page and of the DLNA streams the OPPO plays. Keep the same number outside the container (8098)." Type="Port" Display="always" Required="true" Mask="false">8098</Config>
   <Config Name="OPPO notifications" Target="4360" Default="4360" Mode="tcp" Description="The OPPO sends its event notifications to the control app on this port, as for the official app. Keep 4360." Type="Port" Display="always" Required="true" Mask="false">4360</Config>
   <Config Name="Music folder" Target="/music" Default="" Mode="rw,slave" Description="Your music (e.g. /mnt/user/Music). Read-write so that covers found online and tag edits can be saved next to the music; read only (ro) works too, without those." Type="Path" Display="always" Required="true" Mask="false"></Config>
-  <Config Name="App files" Target="/app" Default="/mnt/user/appdata/oppo-music/app" Mode="ro" Description="server.py, index.html... (copied by install.sh)." Type="Path" Display="advanced" Required="true" Mask="false">/mnt/user/appdata/oppo-music/app</Config>
-  <Config Name="Data" Target="/data" Default="/mnt/user/appdata/oppo-music/data" Mode="rw" Description="Settings, library index, cover thumbnails, play history." Type="Path" Display="advanced" Required="true" Mask="false">/mnt/user/appdata/oppo-music/data</Config>
+  <Config Name="App files" Target="/app" Default="/mnt/user/appdata/oppo-usb-music/app" Mode="ro" Description="server.py, index.html... (copied by install.sh)." Type="Path" Display="advanced" Required="true" Mask="false">/mnt/user/appdata/oppo-usb-music/app</Config>
+  <Config Name="Data" Target="/data" Default="/mnt/user/appdata/oppo-usb-music/data" Mode="rw" Description="Settings, library index, cover thumbnails, play history." Type="Path" Display="advanced" Required="true" Mask="false">/mnt/user/appdata/oppo-usb-music/data</Config>
   <Config Name="OPPO address" Target="OPPO_HOST" Default="" Mode="" Description="IP address of the OPPO (Setup: IP control on, Standby Mode: Network Standby). Can also be set on the page." Type="Variable" Display="always" Required="false" Mask="false"></Config>
   <Config Name="This server's address" Target="APP_ADDRESS" Default="" Mode="" Description="IP address of this server as the OPPO reaches it: the streams and covers are served from it. Can also be set on the page." Type="Variable" Display="always" Required="false" Mask="false"></Config>
   <Config Name="NFS export" Target="NFS_EXPORT" Default="" Mode="" Description="Optional: the NFS export of the music folder (e.g. /mnt/user/Music), for SACD disc images on a player without the oppo-dv-mkv mod." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>

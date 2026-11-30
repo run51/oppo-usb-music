@@ -7,7 +7,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black">
-<title>OPPO Music</title>
+<title>OPPO USB Music</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.png">
 <link rel="apple-touch-icon" href="icon.png">
@@ -969,7 +969,7 @@ body:has(#mini:not([hidden])) .save-bar { bottom: calc(146px + env(safe-area-ins
 <header class="topbar" id="topbar">
   <button class="icon-btn" id="back" type="button" hidden></button>
   <span class="tb-slot" id="back-slot"></span>
-  <div class="tb-title" id="title">OPPO Music</div>
+  <div class="tb-title" id="title">OPPO USB Music</div>
   <span class="tb-slot"></span>
 </header>
 
@@ -1036,7 +1036,7 @@ body:has(#mini:not([hidden])) .save-bar { bottom: calc(146px + env(safe-area-ins
       s_app_address: 'This server\'s address for the OPPO (advanced)', s_app_address_help: 'Empty: the NFS server\'s. Change it only if this service runs on another machine.',
       s_save: 'Save', s_saving: 'Saving and restarting…', s_saved: 'Saved. The service restarted.',
       s_state: 'Library', s_artists: 'artists', s_albums: 'albums', s_tracks: 'audio files', s_discs: 'SACD discs', s_mch: 'multichannel albums',
-      s_scanned: 'Last indexing: {0} ({1} s)', s_no_cover: '{0} album(s) without cover', s_problems: '{0} item(s) not used', s_version: 'OPPO Music {0}',
+      s_scanned: 'Last indexing: {0} ({1} s)', s_no_cover: '{0} album(s) without cover', s_problems: '{0} item(s) not used', s_version: 'OPPO USB Music {0}',
       p_iso_unreadable: 'unreadable disc image (no SACD table of contents)', p_missing_folder: 'library folder not found',
       e_required: '{0}: required', e_bad_address: '{0}: invalid address', e_not_found: 'a library folder does not exist', e_bad_number: '{0}: invalid number',
       t_ok_on: '✔ The OPPO answers: it is on.', t_ok_off: '✔ The OPPO answers: it is in standby.', t_ok: '✔ The OPPO answers.',
@@ -1111,7 +1111,7 @@ body:has(#mini:not([hidden])) .save-bar { bottom: calc(146px + env(safe-area-ins
       s_app_address: 'Adresse de ce serveur pour l\'OPPO (avancé)', s_app_address_help: 'Vide : celle du serveur NFS. À changer seulement si ce service tourne sur une autre machine.',
       s_save: 'Enregistrer', s_saving: 'Enregistrement et redémarrage…', s_saved: 'Enregistré. Le service a redémarré.',
       s_state: 'Bibliothèque', s_artists: 'artistes', s_albums: 'albums', s_tracks: 'fichiers audio', s_discs: 'disques SACD', s_mch: 'albums multicanal',
-      s_scanned: 'Dernière indexation : {0} ({1} s)', s_no_cover: '{0} album(s) sans pochette', s_problems: '{0} élément(s) non utilisé(s)', s_version: 'OPPO Music {0}',
+      s_scanned: 'Dernière indexation : {0} ({1} s)', s_no_cover: '{0} album(s) sans pochette', s_problems: '{0} élément(s) non utilisé(s)', s_version: 'OPPO USB Music {0}',
       p_iso_unreadable: 'image de disque illisible (pas de table des matières SACD)', p_missing_folder: 'dossier de bibliothèque introuvable',
       e_required: '{0} : obligatoire', e_bad_address: '{0} : adresse invalide', e_not_found: 'un dossier de bibliothèque n\'existe pas', e_bad_number: '{0} : nombre invalide',
       t_ok_on: '✔ L\'OPPO répond : il est allumé.', t_ok_off: '✔ L\'OPPO répond : il est en veille.', t_ok: '✔ L\'OPPO répond.',
@@ -1239,14 +1239,14 @@ body:has(#mini:not([hidden])) .save-bar { bottom: calc(146px + env(safe-area-ins
     td_kind_artist: 'Artist · Tidal', td_kind_album: 'Album · Tidal', td_kind_track: 'Track · Tidal', td_kind_playlist: 'Playlist · Tidal',
     td_starting: 'Starting on the OPPO…', td_starting_pi: 'Starting…', td_starting_slow_pi: 'Starting: the first track is coming from Tidal…', td_starting_already_pi: 'Already starting: one moment…', td_starting_slow: 'Starting on the OPPO: the first track is coming from Tidal…',
     td_starting_slower: 'Still starting: the OPPO is waiting for the first track…', td_starting_already: 'Already starting on the OPPO: one moment…',
-    td_status_failed: 'The state of Tidal could not be read from OPPO Music.', td_retry: 'Try again', td_new_none: 'No new album from your artists in the last year.',
+    td_status_failed: 'The state of Tidal could not be read from OPPO USB Music.', td_retry: 'Try again', td_new_none: 'No new album from your artists in the last year.',
     td_gone_album: 'This album is no longer available on Tidal.', td_gone_artist: 'This artist is no longer available on Tidal.',
     td_gone_playlist: 'This playlist is no longer available on Tidal.', td_gone_mix: 'This mix is no longer available on Tidal.',
     td_queue: 'Queue', td_q_cached: 'ready', td_q_downloading: 'downloading', td_q_missing: 'waiting', td_q_refused: 'not playable', td_q_failed: 'failed',
     s_td_help: 'Your Tidal account (personal use): albums, playlists and mixes are played by the OPPO in FLAC, without re-encoding.',
     s_td_on: 'Turn Tidal on (tab and playback)', s_td_on_help: 'Off: Tidal is stopped entirely. Saving restarts the service.',
     s_td_quality: 'Quality', s_td_q_hires: 'Hi-Res (up to 24 bits / 192 kHz)', s_td_q_lossless: 'Lossless (FLAC 16 bits / 44.1 kHz)',
-    s_td_quality_help: 'Up to 96 kHz the OPPO plays FLAC files written in the cache folder (gapless); above, OPPO Music sends it a continuous stream.',
+    s_td_quality_help: 'Up to 96 kHz the OPPO plays FLAC files written in the cache folder (gapless); above, OPPO USB Music sends it a continuous stream.',
     s_td_cache_gb: 'Cache size (GB)', s_td_cache_gb_help: '2 to 200 GB. When it is full, the albums played longest ago are removed first.',
     s_td_cache: 'Cache folder', s_td_cache_nfs: 'Seen by the OPPO as {0} on the music share. Set by the container (TIDAL_CACHE, TIDAL_CACHE_NFS).',
     s_td_cache_ok: '✔ {0} used of {1} · writable', s_td_cache_ko: '✘ Not writable: check the folder mapped into the container.',
@@ -1257,7 +1257,7 @@ body:has(#mini:not([hidden])) .save-bar { bottom: calc(146px + env(safe-area-ins
     s_td_step3: 'Paste it below and press “Confirm the connection”: no need to save the settings.',
     s_td_expiry: 'The code in that address expires about 5 minutes after the login: paste it quickly, or start again.',
     td_paste: 'Address of the “Oops” page', td_validate: 'Confirm the connection', td_login_again: 'Start again', s_td_checking: 'Checking with Tidal…', td_logout: 'Log out',
-    td_logout_confirm: 'Disconnect your Tidal account from OPPO Music?', td_logged_out: 'Tidal is disconnected.', td_logged_in: 'Connected to Tidal ({0}).',
+    td_logout_confirm: 'Disconnect your Tidal account from OPPO USB Music?', td_logged_out: 'Tidal is disconnected.', td_logged_in: 'Connected to Tidal ({0}).',
     e_unknown_quality: '{0}: unknown value', e_bad_path: '{0}: invalid folder',
     err_tidal_disabled: 'Tidal is off (settings).', err_tidal_not_connected: 'Tidal is not connected: connect your account in the settings.',
     err_tidal_login_required: 'Tidal asks you to log in again (settings).',
@@ -1303,14 +1303,14 @@ body:has(#mini:not([hidden])) .save-bar { bottom: calc(146px + env(safe-area-ins
     td_kind_artist: 'Artiste · Tidal', td_kind_album: 'Album · Tidal', td_kind_track: 'Titre · Tidal', td_kind_playlist: 'Playlist · Tidal',
     td_starting: 'Lancement sur l’OPPO…', td_starting_pi: 'Lancement…', td_starting_slow_pi: 'Lancement : la première piste arrive de Tidal…', td_starting_already_pi: 'Lancement déjà en cours : un instant…', td_starting_slow: 'Lancement sur l’OPPO : la première piste arrive de Tidal…',
     td_starting_slower: 'Toujours en cours : l’OPPO attend la première piste…', td_starting_already: 'Lancement déjà en cours sur l’OPPO : un instant…',
-    td_status_failed: 'L’état de Tidal n’a pas pu être lu auprès d’OPPO Music.', td_retry: 'Réessayer', td_new_none: 'Aucun nouvel album de vos artistes depuis un an.',
+    td_status_failed: 'L’état de Tidal n’a pas pu être lu auprès d’OPPO USB Music.', td_retry: 'Réessayer', td_new_none: 'Aucun nouvel album de vos artistes depuis un an.',
     td_gone_album: 'Cet album n’est plus disponible sur Tidal.', td_gone_artist: 'Cet artiste n’est plus disponible sur Tidal.',
     td_gone_playlist: 'Cette playlist n’est plus disponible sur Tidal.', td_gone_mix: 'Ce mix n’est plus disponible sur Tidal.',
     td_queue: 'File d’attente', td_q_cached: 'prêt', td_q_downloading: 'téléchargement', td_q_missing: 'en attente', td_q_refused: 'non lisible', td_q_failed: 'échec',
     s_td_help: 'Votre compte Tidal (usage personnel) : albums, playlists et mix sont lus par l’OPPO en FLAC, sans réencodage.',
     s_td_on: 'Activer Tidal (onglet et lecture)', s_td_on_help: 'Désactivé : Tidal est entièrement arrêté. Enregistrer redémarre le service.',
     s_td_quality: 'Qualité', s_td_q_hires: 'Hi-Res (jusqu’à 24 bits / 192 kHz)', s_td_q_lossless: 'Sans perte (FLAC 16 bits / 44,1 kHz)',
-    s_td_quality_help: 'Jusqu’à 96 kHz, l’OPPO lit des fichiers FLAC écrits dans le dossier du cache (sans blanc entre les pistes) ; au-delà, OPPO Music lui envoie un flux continu.',
+    s_td_quality_help: 'Jusqu’à 96 kHz, l’OPPO lit des fichiers FLAC écrits dans le dossier du cache (sans blanc entre les pistes) ; au-delà, OPPO USB Music lui envoie un flux continu.',
     s_td_cache_gb: 'Taille du cache (Go)', s_td_cache_gb_help: 'De 2 à 200 Go. Quand il est plein, les albums écoutés il y a le plus longtemps sont effacés en premier.',
     s_td_cache: 'Dossier du cache', s_td_cache_nfs: 'Vu par l’OPPO comme {0} sur le partage de musique. Réglé par le conteneur (TIDAL_CACHE, TIDAL_CACHE_NFS).',
     s_td_cache_ok: '✔ {0} utilisés sur {1} · accessible en écriture', s_td_cache_ko: '✘ Pas accessible en écriture : vérifiez le dossier monté dans le conteneur.',
@@ -1321,7 +1321,7 @@ body:has(#mini:not([hidden])) .save-bar { bottom: calc(146px + env(safe-area-ins
     s_td_step3: 'Collez-la ci-dessous et appuyez sur « Valider la connexion » : pas besoin d’enregistrer les réglages.',
     s_td_expiry: 'Le code de cette adresse expire environ 5 minutes après la connexion : collez-la vite, ou recommencez.',
     td_paste: 'Adresse de la page « Oops »', td_validate: 'Valider la connexion', td_login_again: 'Recommencer', s_td_checking: 'Vérification auprès de Tidal…', td_logout: 'Se déconnecter',
-    td_logout_confirm: 'Déconnecter votre compte Tidal d’OPPO Music ?', td_logged_out: 'Tidal est déconnecté.', td_logged_in: 'Connecté à Tidal ({0}).',
+    td_logout_confirm: 'Déconnecter votre compte Tidal d’OPPO USB Music ?', td_logged_out: 'Tidal est déconnecté.', td_logged_in: 'Connecté à Tidal ({0}).',
     e_unknown_quality: '{0} : valeur inconnue', e_bad_path: '{0} : dossier invalide',
     err_tidal_disabled: 'Tidal est désactivé (réglages).', err_tidal_not_connected: 'Tidal n’est pas connecté : connectez votre compte dans les réglages.',
     err_tidal_login_required: 'Tidal demande de vous reconnecter (réglages).',
@@ -1848,7 +1848,7 @@ body:has(#mini:not([hidden])) .save-bar { bottom: calc(146px + env(safe-area-ins
       side.push(el('a', { 'class': 'side-link', href: '#/' + l[0], 'data-nav': l[0] }, [svgIcon(l[2]), l[1]]));
       if (l[0] === 'tidal') side.push(el('a', { 'class': 'side-link sub', href: '#/tidal/favorites/albums', 'data-nav': 'tidal-fav' }, [svgIcon('heart'), t('td_favorites')]));
     });
-    $('sidebar').replaceChildren.apply($('sidebar'), [el('div', { 'class': 'brand', text: 'OPPO Music' })]
+    $('sidebar').replaceChildren.apply($('sidebar'), [el('div', { 'class': 'brand', text: 'OPPO USB Music' })]
       .concat(side)
       .concat([el('div', { 'class': 'side-h', text: 'OPPO' }), el('div', { id: 'side-device' }),
         el('div', { 'class': 'side-foot' }, [el('div', { 'class': 'jobs-host' }), el('a', { 'class': 'side-link', href: '#/settings', 'data-nav': 'settings' }, [svgIcon('gear'), t('settings_short')])])]));
@@ -1896,7 +1896,7 @@ body:has(#mini:not([hidden])) .save-bar { bottom: calc(146px + env(safe-area-ins
     document.body.classList.toggle('np-mode', h[0] === 'now' || (h[0] === 'zidoo' && h[1] === 'now'));
     NAV = { nav: nav, fav: favs };
     applyNav();
-    setTitle('OPPO Music');
+    setTitle('OPPO USB Music');
     NP = null; QV = null; SV = null; ZH = null; ZN = null;
     closeSheet();
     if (h[0] === 'settings') { ambient(); viewSettings(main); }
@@ -6500,7 +6500,7 @@ body:has(#mini:not([hidden])) .save-bar { bottom: calc(146px + env(safe-area-ins
     zd_sort_new: 'Recently added', zd_sort_az: 'A–Z', zd_sort_year: 'Year', zd_starting: 'Starting on the Zidoo…',
     zd_sacd_hybrid: 'Hybrid SACD', zd_zone_title: 'Which area of the SACD?', zd_zone_help: 'This hybrid disc has a stereo area and a {0} area.',
     zd_zone_stereo: 'Stereo', zd_zone_stereo_sub: 'Zidoo → USB → the OPPO\'s DAC', zd_zone_mch: 'Multichannel', zd_zone_mch_sub: 'Played by the OPPO itself · HDMI → Denon',
-    zd_zone_mch_none: 'Not in OPPO Music\'s library: no multichannel', zd_zone_remember: 'Always this choice for this album',
+    zd_zone_mch_none: 'Not in OPPO USB Music\'s library: no multichannel', zd_zone_remember: 'Always this choice for this album',
     zd_zone_mch_note: 'The USB link carries 2 channels: in {0} the Zidoo stops, the OPPO plays the disc image itself and the Denon goes to HDMI. Everything goes back to USB at the next Zidoo play.',
     zd_play_stereo: 'Play in stereo', zd_play_mch: 'Play in {0} on the OPPO',
     zd_zone_chip_stereo: 'Stereo area', zd_zone_chip_mch: 'Multichannel area', zd_zone_chip_ask: 'Area: ask',
@@ -6512,7 +6512,7 @@ body:has(#mini:not([hidden])) .save-bar { bottom: calc(146px + env(safe-area-ins
     err_zidoo_unreachable: 'The Zidoo does not answer.', err_zidoo_wol_failed: 'The Zidoo did not wake up. Wake-on-LAN only leaves a container on the host\'s network (Unraid: Network Type Host); switch it on by hand meanwhile.', err_zidoo_no_mac: 'The Zidoo has never been seen on: switch it on once by hand, it can be woken up afterwards.',
     err_zidoo_output_unavailable: 'The Zidoo does not offer its USB output: is the OPPO on its USB input?', err_zidoo_no_dac: 'The Zidoo does not see the OPPO\'s DAC.',
     err_zidoo_refused: 'The Zidoo refused the command.', err_zidoo_bad_answer: 'The Zidoo answered something unexpected.',
-    err_not_in_library: 'This disc image is not in OPPO Music\'s library.', err_bad_zone: 'Unknown area.', err_zidoo_not_configured: 'No Zidoo in the settings.'
+    err_not_in_library: 'This disc image is not in OPPO USB Music\'s library.', err_bad_zone: 'Unknown area.', err_zidoo_not_configured: 'No Zidoo in the settings.'
   });
   Object.assign(I18N.fr, {
     nav_zidoo: 'Zidoo', zd_listen: 'Écoute Zidoo', zd_ready: 'Prêt', zd_partial: 'Pas prêt', zd_off_badge: 'Éteint', zd_running: 'En cours',
@@ -6534,7 +6534,7 @@ body:has(#mini:not([hidden])) .save-bar { bottom: calc(146px + env(safe-area-ins
     zd_sort_new: 'Ajout récent', zd_sort_az: 'A–Z', zd_sort_year: 'Année', zd_starting: 'Lancement sur le Zidoo…',
     zd_sacd_hybrid: 'SACD hybride', zd_zone_title: 'Quelle zone du SACD ?', zd_zone_help: 'Ce disque hybride a une zone stéréo et une zone {0}.',
     zd_zone_stereo: 'Stéréo', zd_zone_stereo_sub: 'Zidoo → USB → DAC de l\'OPPO', zd_zone_mch: 'Multicanal', zd_zone_mch_sub: 'Lu par l\'OPPO lui-même · HDMI → Denon',
-    zd_zone_mch_none: 'Absent de la bibliothèque d\'OPPO Music : pas de multicanal', zd_zone_remember: 'Toujours ce choix pour cet album',
+    zd_zone_mch_none: 'Absent de la bibliothèque d\'OPPO USB Music : pas de multicanal', zd_zone_remember: 'Toujours ce choix pour cet album',
     zd_zone_mch_note: 'La sortie USB ne porte que 2 canaux : en {0}, le Zidoo s\'arrête, l\'OPPO lit l\'ISO lui-même et le Denon passe sur HDMI. Tout revient sur USB à la prochaine lecture Zidoo.',
     zd_play_stereo: 'Lire en stéréo', zd_play_mch: 'Lire en {0} sur l\'OPPO',
     zd_zone_chip_stereo: 'Zone stéréo', zd_zone_chip_mch: 'Zone multicanal', zd_zone_chip_ask: 'Zone : demander',
@@ -6546,7 +6546,7 @@ body:has(#mini:not([hidden])) .save-bar { bottom: calc(146px + env(safe-area-ins
     err_zidoo_unreachable: 'Le Zidoo ne répond pas.', err_zidoo_wol_failed: 'Le Zidoo ne s\'est pas réveillé. Le réveil par le réseau ne sort d\'un conteneur que sur le réseau de l\'hôte (Unraid : Network Type Host) ; allumez-le à la main en attendant.', err_zidoo_no_mac: 'Le Zidoo n\'a jamais été vu allumé : allumez-le une fois à la main, il pourra ensuite être réveillé.',
     err_zidoo_output_unavailable: 'Le Zidoo ne propose pas sa sortie USB : l\'OPPO est-il sur son entrée USB ?', err_zidoo_no_dac: 'Le Zidoo ne voit pas le DAC de l\'OPPO.',
     err_zidoo_refused: 'Le Zidoo a refusé la commande.', err_zidoo_bad_answer: 'Le Zidoo a répondu quelque chose d\'inattendu.',
-    err_not_in_library: 'Cette image disque n\'est pas dans la bibliothèque d\'OPPO Music.', err_bad_zone: 'Zone inconnue.', err_zidoo_not_configured: 'Aucun Zidoo dans les réglages.'
+    err_not_in_library: 'Cette image disque n\'est pas dans la bibliothèque d\'OPPO USB Music.', err_bad_zone: 'Zone inconnue.', err_zidoo_not_configured: 'Aucun Zidoo dans les réglages.'
   });
   // ---------------------------------------------------------------- Zidoo tab
   // A Zidoo player plugged into the OPPO's USB DAC input (server: class Zidoo): its music library, played through
