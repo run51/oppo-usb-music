@@ -235,3 +235,14 @@ diff --git a/src/output/plugins/AlsaOutputPlugin.cxx b/src/output/plugins/AlsaOu
  
  	if (!period_buffer.IsFull()) {
  		if (snd_pcm_state(pcm) == SND_PCM_STATE_PREPARED ||
+@@ -1332,7 +1366,9 @@
+ 			return;
+ 		}
+ 
+-		if (throttle_silence_log.CheckUpdate(std::chrono::seconds(5)))
++		/* paused with "close_on_pause" off: the silence
++		   keeps the stream going, nothing is late */
++		if (!paused && throttle_silence_log.CheckUpdate(std::chrono::seconds(5)))
+ 			LogWarning(alsa_output_domain, "Decoder is too slow; playing silence to avoid xrun");
+ 
+ 		/* insert some silence if the buffer has not enough
