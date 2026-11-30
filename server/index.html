@@ -4229,7 +4229,7 @@ details.su-dbg .su-copy { margin: 6px 12px 12px; height: 30px; padding: 0 12px; 
           denon_analog_input: 'CD', denon_multich_input: 'V.AUX', volume_control: '', tidal_enabled: false, radio_country: 'FR', pi_host: simHas('pi-absent') ? '' : '192.168.1.50' },
         oppo: noOppo ? null : oppo,
         player: simHas('pi-absent') ? { host: null } : { host: '192.168.1.50', version: '1.0.0-beta',
-          usb_dac: simHas('dac-oppo') ? { product: 'OPPO UDP-205 USB AUDIO 2.0', version: '1.18', multichannel: false } : { product: 'OPPO UDP-205 USB DAC 7.1', version: '3.40', multichannel: true } } };
+          usb_dac: simHas('dac-oppo') ? { product: 'OPPO UDP-205 USB AUDIO 2.0 DAC', version: '1.18', multichannel: false } : { product: 'OPPO UDP-205 USB DAC 7.1', version: '3.40', multichannel: true } } };
     }
     if (path === 'setup/scan') return { phase: 'scanned', prefixes: ['192.168.1'], oppos: noOppo ? [] : [{ ip: ip, kind: 'oppo', power: 'on' }],
       denons: simHas('denon-absent') ? [] : [{ ip: '192.168.1.43', kind: 'denon', power: 'standby' }], telnet: telnet ? [ip] : [], oppo: noOppo ? null : oppo, log: log };
@@ -4349,8 +4349,8 @@ details.su-dbg .su-copy { margin: 6px 12px 12px; height: 30px; padding: 0 12px; 
     // the OPPO's USB DAC firmware, written by the USB player (its progress, its log), and the channel test
     var DAC_ST = null, DAC_ASK = null, dacTimer = 0, dacSeen = false, SIM_DAC = 0, SIM_DAC_T = '', TESTING = 0;
     var DAC_STEPS = ['chain', 'download', 'prepare', 'write', 'restart', 'verify'];
-    var DAC_71 = { product: 'OPPO UDP-205 USB DAC 7.1', version: '3.40', multichannel: true, present: true };
-    var DAC_OPPO = { product: 'OPPO UDP-205 USB AUDIO 2.0', version: '1.18', multichannel: false, present: true };
+    var DAC_71 = { product: 'OPPO UDP-205 USB DAC 7.1', version: '3.40', multichannel: true };          // as the player's agent gives it
+    var DAC_OPPO = { product: 'OPPO UDP-205 USB AUDIO 2.0 DAC', version: '1.18', multichannel: false };
     function dacApi(kind, body) {
       if (SIM) {
         return new Promise(function (res) { setTimeout(function () {

@@ -9946,6 +9946,9 @@ class DacFlash:
             code, r = agent_request("/dac", timeout=8)
             return (r or {}).get("usb_dac") if code == 200 else None
 
+        def present(d):                   # the agent's usb_dac: the chip's description, None when it is not seen
+            return bool(d) and d.get("present", True) is not False
+
         def work():
             try:
                 meta = DacFirmware.ensure()
@@ -9976,7 +9979,7 @@ class DacFlash:
                     if job.get("phase") in ("done", "failed"):
                         break
                 now = job.get("usb_dac") or chip()
-                if job.get("step") in ("write", "restart", "verify") and not (now or {}).get("present"):
+                if job.get("step") in ("write", "restart", "verify") and not present(now):
                     cls.add("the USB chip did not come back: the OPPO goes to standby, then on again")
                     cls.set(step="recover")
                     OPPO.remote_key("POF")
@@ -9985,11 +9988,11 @@ class DacFlash:
                     PI.oppo_on_usb()
                     for _ in range(40):
                         now = chip()
-                        if (now or {}).get("present"):
+                        if present(now):
                             break
                         time.sleep(1.5)
                     cls.add("after the restart: %s" % json.dumps(now))
-                ok = bool(now and now.get("present") and (now.get("multichannel") if target == "mch" else str(now.get("version", "")).startswith("1.")))
+                ok = present(now) and bool(now.get("multichannel") if target == "mch" else str(now.get("version", "")).startswith("1."))
                 cls.set(phase="done" if ok else "failed", usb_dac=now, error=None if ok else (job.get("error") or "not_written"),
                         finished=int(time.time()), step=None)
                 log("USB DAC firmware %s: %s (%s)" % (target, "written" if ok else "NOT written", json.dumps(now)))
