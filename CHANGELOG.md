@@ -1,11 +1,17 @@
 # Changelog
 
-## Unreleased
+## 1.0.1-beta — 2026-12-01
 
 - First-setup assistant: finds the OPPO and the amplifier on the network, checks the OPPO's IP control and player patch, then the USB player
-- The OPPO's player patch from the app: installed over the network on a jailbroken OPPO with SSH, or as a ready USB stick; it then updates itself from OPPO USB Music
+- The OPPO's player patch from the app: installed over the network on a jailbroken OPPO with SSH (jb_overlay's default password tried by itself), or as a ready USB stick; it then updates itself from OPPO USB Music
 - The OPPO's USB DAC firmware written by the USB player: the USB DAC 7.1 (8 channels) or back to OPPO's own 1.18, with each step shown and a recovery when the chip does not come back
-- Test of the 8 channels: a short beep on each speaker, from the assistant
+- Test of the 8 channels: two short beeps on each speaker, from the assistant
+- Nothing of the music lost at the start: the OPPO keeps its outputs muted for about 3.5 s when a USB stream starts, so MPD plays 4 s of silence first
+- Pause keeps the OPPO's DAC open: playing again is immediate
+- Music share: SMB shares are found too, and come first when the music is on a FUSE disk (NTFS, Unraid's user shares), on which NFS loses its files now and then
+- USB player setup: this server's own shares are tried first, the install's log stays open, the player's dot shows whether it answers, a library reads "being indexed" while MPD indexes
+- Fixes: MPD recognised as the DAC's owner (a phone's player could not take the DAC from it); a firmware written was reported as failed
+- The Android app is unchanged (1.0.0-beta)
 
 ## 1.0.0-beta — 2026-11-30
 

@@ -70,7 +70,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.0.0-beta"
+VERSION = "1.0.1-beta"
 ENV = os.environ.get
 MUSIC_ROOT = os.path.abspath(ENV("MUSIC_ROOT", "/music"))
 PORT = int(ENV("PORT", "8098"))
@@ -9449,10 +9449,14 @@ class Updates:
             with urllib.request.urlopen(req, timeout=20) as r:
                 rel = json.load(r)
             tag = str(rel.get("tag_name") or "")
-            apk = next((a.get("browser_download_url") for a in rel.get("assets") or []
-                        if str(a.get("name", "")).lower().endswith(".apk")), None)
+            asset = next((a for a in rel.get("assets") or [] if str(a.get("name", "")).lower().endswith(".apk")), {})
+            apk = asset.get("browser_download_url")
+            # the Android app's own version, from its file (oppo-usb-music-1.0.0-beta.apk): a release of the server
+            # alone carries the latest app, which a phone that has it does not need again
+            m = re.search(r"-(\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.]+)?)\.apk$", str(asset.get("name") or ""))
             state = {"latest": tag.lstrip("v"), "notes": str(rel.get("body") or "")[:6000], "url": rel.get("html_url"),
                      "published": rel.get("published_at"), "tarball": rel.get("tarball_url"), "apk": apk,
+                     "apk_version": m.group(1) if m else None,
                      "checked": int(time.time()), "error": None}
         except urllib.error.HTTPError as ex:
             state = dict(cls.state, checked=int(time.time()), error="not_found" if ex.code == 404 else "http_%d" % ex.code)
@@ -9501,7 +9505,8 @@ class Updates:
         player_behind = bool(pv and latest and version_key(pv) and version_key(latest) and version_key(latest) > version_key(pv))
         return {"current": VERSION, "latest": latest, "available": cls.available(), "notes": cls.state.get("notes", ""),
                 "url": cls.state.get("url"), "published": cls.state.get("published"), "checked": cls.state.get("checked"),
-                "error": cls.state.get("error"), "apk": cls.state.get("apk"), "git": cls.managed_by_git(),
+                "error": cls.state.get("error"), "apk": cls.state.get("apk"),
+                "apk_version": cls.state.get("apk_version"), "git": cls.managed_by_git(),
                 "player": {"version": pv, "host": saved.get("host") or SETTINGS["pi_host"] or None,
                            "installed_by_app": bool(saved.get("host")), "key": bool(saved.get("updates")),
                            "behind": player_behind},

@@ -44,10 +44,16 @@ jobs:
             server player LICENSE README.md CHANGELOG.md
           git show "$TAG:server/unraid/oppo-usb-music.xml" > oppo-usb-music.xml
           files="oppo-usb-music-$V.tar.gz oppo-usb-music.xml"
-          if git fetch -q origin android-apk && git show "origin/android-apk:oppo-usb-music-$V.apk" >"oppo-usb-music-$V.apk"; then
-            files="$files oppo-usb-music-$V.apk"
+          # the Android app of this version, else the latest one there (a release of the server alone: the app keeps
+          # its own version in its file's name, which the update check reads)
+          git fetch -q origin android-apk || true
+          APK=oppo-usb-music-$V.apk
+          git cat-file -e "origin/android-apk:$APK" 2>/dev/null || \
+            APK=$(git ls-tree --name-only origin/android-apk 2>/dev/null | grep -E '^oppo-usb-music-.+\.apk$' | sort -V | tail -1)
+          if [ -n "$APK" ] && git show "origin/android-apk:$APK" >"$APK"; then
+            files="$files $APK"
           else
-            rm -f "oppo-usb-music-$V.apk"; echo "::warning::no oppo-usb-music-$V.apk on the android-apk branch"
+            echo "::warning::no Android app on the android-apk branch"
           fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release edit "$TAG" --title "OPPO USB Music $V" --notes-file notes.md
