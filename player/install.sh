@@ -215,6 +215,8 @@ audio_output {
     auto_resample   "no"
     auto_channels   "no"
     auto_format     "no"
+    start_silence   "4000"
+    close_on_pause  "no"
     enabled         "no"
 }
 EOF
@@ -339,6 +341,13 @@ fi
 
 # ---------------------------------------------------------------------------------------------- start
 say start "Starting"
+# what an update (--reuse) installs again, and this player's version (the agent reads it as it starts, and tells the app)
+install -d "$CONF_DIR"
+{
+  echo "# OPPO USB Music: the options of the last install (install.sh --reuse)"
+  for v in SERVER MUSIC SMB_USER NAME AIRPLAY SPOTIFY UPNP DSP; do printf '%s=%q\n' "$v" "${!v}"; done
+} >"$CONF_DIR/install.conf"
+echo "$PLAYER_VERSION" >"$CONF_DIR/version"
 systemctl daemon-reload
 systemctl enable mpd oppo-pi-agent >/dev/null 2>&1
 systemctl restart mpd oppo-pi-agent
@@ -351,13 +360,6 @@ systemctl is-active --quiet oppo-pi-agent && curl -s -m 3 http://127.0.0.1:8095/
 mpc outputs 2>/dev/null | sed 's/^/   /' || true
 
 IP=$(hostname -I 2>/dev/null | awk '{print $1}')
-# what an update (--reuse) installs again, and this player's version (the agent tells the app)
-install -d "$CONF_DIR"
-{
-  echo "# OPPO USB Music: the options of the last install (install.sh --reuse)"
-  for v in SERVER MUSIC SMB_USER NAME AIRPLAY SPOTIFY UPNP DSP; do printf '%s=%q\n' "$v" "${!v}"; done
-} >"$CONF_DIR/install.conf"
-echo "$PLAYER_VERSION" >"$CONF_DIR/version"
 say done "Done"
 info "OPPO USB Music finds this player by itself (Settings > USB player); its address: $(hostname).local or $IP."
 info "The libraries you tick there are linked into MPD's music folder by the agent and indexed by themselves."

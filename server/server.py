@@ -4180,6 +4180,7 @@ def probe_pi(address, libraries=None):
     mpd = MpdClient(host, port, timeout=5)
     try:
         stats = dict(mpd.command("stats"))
+        updating = "updating_db" in dict(mpd.command("status"))     # MPD indexing now: a library may come later
         version = mpd.version
         plugins = {v for k, v in mpd.command("decoders") if k == "plugin"}
         outputs = [{"name": o.get("outputname"), "enabled": o.get("outputenabled") == "1"}
@@ -4193,7 +4194,7 @@ def probe_pi(address, libraries=None):
     libs = [str(x) for x in (libraries if isinstance(libraries, list) else LIBRARIES) if str(x).strip()]
     return {"code": "ok", "target": "%s:%d" % (host, port), "version": version, "sacd": "sacdiso" in plugins, "outputs": outputs,
             "songs": int(stats.get("songs") or 0), "albums": int(stats.get("albums") or 0), "dbUpdate": int(stats.get("db_update") or 0),
-            "dirs": dirs, "libraries": [{"name": x, "seen": x in dirs} for x in libs]}
+            "dirs": dirs, "updating": updating, "libraries": [{"name": x, "seen": x in dirs} for x in libs]}
 
 
 def probe_denon(address):
@@ -9202,12 +9203,10 @@ echo "installed=$(cat /etc/oppo-usb-music/version 2>/dev/null)"
             client, password = cls.client, cls.password
             nas = [d["ip"] for d in cls.state.get("nas") or [] if d.get("nfs")]
             smb_hosts = [d["ip"] for d in cls.state.get("nas") or [] if d.get("smb")]
-        for h in (SETTINGS["nfs_server"], APP_ADDRESS):       # this server's own host often shares the music
-            h = str(h or "").split(":")[0]
-            if h and h not in nas:
-                nas.append(h)
-            if h and h not in smb_hosts:
-                smb_hosts.append(h)
+        # this server's own host often shares the music: it comes first (a NAS with many shares must not crowd it out)
+        own = [h for h in (str(x or "").split(":")[0] for x in (SETTINGS["nfs_server"], APP_ADDRESS)) if h]
+        nas = own + [h for h in nas if h not in own]
+        smb_hosts = own + [h for h in smb_hosts if h not in own]
         # music on a FUSE filesystem (NTFS through ntfs-3g, Unraid's user shares): NFS loses its files now and then
         # ("fileid changed", stale handles); SMB goes by names and holds: it comes first then
         fs = cls.music_fs()
@@ -9231,9 +9230,16 @@ for h in %s; do smbclient -L "//$h" -N -g 2>/dev/null | awk -F'|' -v h="$h" '$1=
 """ % (" ".join(shlex.quote(h) for h in nas), " ".join(shlex.quote(h) for h in smb_hosts)), sudo_password=password, timeout=600)
                 targets = ["nfs://%s%s" % tuple(line.split(" ", 2)[1:3]) for line in lines if line.startswith("@@export ")]
                 targets += ["smb://%s/%s" % tuple(line.split(" ", 2)[1:3]) for line in lines if line.startswith("@@smb ")]
-                targets.sort(key=lambda u: not u.startswith(prefer + "://"))
+
+                def rank(u):              # this server's host, then the preferred protocol, then a name that says music
+                    host = u.split("://", 1)[1].split("/", 1)[0]
+                    return (host not in own, not u.startswith(prefer + "://"),
+                            not re.search(r"mus|audio|\bson\b|flac|sacd|hifi", u.split("://", 1)[1].split("/", 1)[-1], re.I))
+                targets.sort(key=rank)
             shares = []
-            for url in targets[:12]:
+            for url in targets[:24]:
+                if expected and any(not x["missing"] and x["opened"] for x in shares):
+                    break                 # a share with all the libraries: enough
                 kind, rest = url.split("://", 1)
                 host, _, path = rest.partition("/")
                 opts = "ro,soft,timeo=50,retrans=1" if kind == "nfs" else "ro,iocharset=utf8,noserverino," + (
