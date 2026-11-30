@@ -1,0 +1,123 @@
+# Builds MPD (SACD build + mpd-oppo.patch) as Debian packages, so that install.sh does not compile it on the player.
+# Each package is built in a clean Debian container, then installed and run in another one. The packages go to the
+# "mpd-packages" release (install.sh downloads them from there); the result of each run goes to the "ci-status" branch.
+name: MPD packages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - player/build-mpd-sacd.sh
+      - player/mpd-oppo.patch
+      - player/mpd-build-deps.txt
+      - player/mpd-deb.sh
+      - player/mpd-pkg-id.sh
+      - .github/ci/test-mpd-package.sh
+      - .github/workflows/mpd-packages.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: mpd-packages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.release }} ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        release: [trixie, bookworm]
+        arch: [arm64, amd64]
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    # Debian 12 is a trial: MPD 0.25 wants C++23 and Debian 12 has gcc 12
+    continue-on-error: ${{ matrix.release == 'bookworm' }}
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          mkdir -p out
+          set -o pipefail
+          docker run --rm -v "$PWD:/src" -w /src debian:${{ matrix.release }} sh player/mpd-deb.sh out \
+            2>&1 | tee out/build-${{ matrix.release }}-${{ matrix.arch }}.log
+      - name: Test in a clean Debian
+        run: |
+          set -o pipefail
+          deb=mpd-sacd-oppo_${{ matrix.release }}_${{ matrix.arch }}.deb
+          docker run --rm -v "$PWD/out:/out:ro" -v "$PWD/.github/ci:/ci:ro" debian:${{ matrix.release }} \
+            sh /ci/test-mpd-package.sh /out/$deb 2>&1 | sudo tee out/test-${{ matrix.release }}-${{ matrix.arch }}.log
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mpd-${{ matrix.release }}-${{ matrix.arch }}
+          path: out/
+          if-no-files-found: ignore
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: mpd-*
+          path: dist
+          merge-multiple: true
+      - name: Release "mpd-packages"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cd dist
+          # only the packages whose test passed
+          debs=""
+          for t in test-*.log; do
+            grep -q TEST-OK "$t" || continue
+            r=${t#test-}; r=${r%.log}
+            debs="$debs mpd-sacd-oppo_${r%-*}_${r##*-}.deb"
+          done
+          [ -n "$debs" ] || { echo "no tested package"; exit 1; }
+          sha256sum $debs > SHA256SUMS
+          {
+            echo "MPD with SACD and DVD-Audio disc images, built for OPPO USB Music's USB player from \`$GITHUB_SHA\`."
+            echo "\`player/install.sh\` downloads the package of the player's Debian release and architecture from here."
+            echo
+            for d in $debs; do echo "- \`$d\`: $(sed -n 's/^version: *//p' "${d%.deb}.txt")"; done
+          } > notes.md
+          gh release delete mpd-packages --yes --cleanup-tag || true
+          gh release create mpd-packages --target "$GITHUB_SHA" --title "MPD packages (SACD build)" \
+            --latest=false --notes-file notes.md $debs SHA256SUMS
+
+  status:
+    needs: [build, publish]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: mpd-*
+          path: dist
+          merge-multiple: true
+      - name: Write the result to the ci-status branch
+        run: |
+          mkdir -p /tmp/status/logs
+          {
+            echo "# MPD packages"
+            echo
+            echo "Run $GITHUB_RUN_ID, commit $GITHUB_SHA, $(date -u '+%F %H:%M UTC')"
+            echo "build: ${{ needs.build.result }}, publish: ${{ needs.publish.result }}"
+            for i in dist/*.txt; do [ -f "$i" ] && { echo; echo '```'; cat "$i"; echo '```'; }; done
+            for t in dist/test-*.log; do [ -f "$t" ] && { echo; echo "## $(basename "$t")"; echo '```'; tail -20 "$t"; echo '```'; }; done
+            for b in dist/build-*.log; do [ -f "$b" ] && { echo; echo "## $(basename "$b") (end)"; echo '```'; tail -25 "$b"; echo '```'; }; done
+          } > /tmp/status/STATUS.md
+          for f in dist/*.log; do [ -f "$f" ] && tail -400 "$f" > "/tmp/status/logs/$(basename "$f")"; done
+          git checkout -q --orphan ci-status
+          git rm -rqf .
+          cp -r /tmp/status/. .
+          git add -A
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -qm "MPD packages: run $GITHUB_RUN_ID"
+          git push -qf origin HEAD:ci-status

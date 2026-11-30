@@ -4,8 +4,8 @@
 #   sudo ./install.sh --server http://192.168.1.20:8098 --music nfs://192.168.1.20/volume1/music [options]
 #
 # Installs, on a computer plugged into the OPPO UDP-205's USB DAC input (multichannel USB firmware):
-#   - MPD with SACD / DVD-Audio disc images (Maxim Anisiutkin's build) and this project's channel-layout patch,
-#     built from source here (about 30-60 min on a Raspberry Pi 4), its configuration and service;
+#   - MPD with SACD / DVD-Audio disc images (Maxim Anisiutkin's build) and this project's channel-layout patch:
+#     the prebuilt package of the "mpd-packages" release, or built here when there is none (30-60 min on a Pi 4);
 #   - the music share, read only, where OPPO USB Music's libraries are (NFS or SMB);
 #   - the agent (port 8095), which hands the DAC over between MPD and the renderers and tells the server;
 #   - CamillaDSP and its ALSA plugin (parametric EQ, upsampling), unless --no-dsp;
@@ -19,15 +19,18 @@
 #   --name NAME        the name AirPlay, Spotify and UPnP show (default: OPPO UDP-205)
 #   --airplay --spotify --upnp   the renderers to install
 #   --no-dsp           no CamillaDSP
+#   --mpd-deb FILE     install this MPD package (made by mpd-deb.sh) instead of downloading it
 #   --yes              no questions (the missing values are an error)
+# REBUILD_MPD=1 builds MPD here even when a package is there.
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 LOG=/var/log/oppo-usb-music-install.log
-SERVER="" MUSIC="" SMB_USER="" NAME="OPPO UDP-205" AIRPLAY=0 SPOTIFY=0 UPNP=0 DSP=1 YES=0
+SERVER="" MUSIC="" SMB_USER="" NAME="OPPO UDP-205" AIRPLAY=0 SPOTIFY=0 UPNP=0 DSP=1 YES=0 MPD_DEB=""
 MOUNT=/mnt/music MPD_USER=mpd CARD=O71
 CAMILLA_VERSION=4.1.3
 ALSA_CDSP_REV=1a1b0a3e452f87372881ffaa9391a11d0ff6d541
+MPD_PKG_URL=${MPD_PKG_URL:-https://github.com/run51/oppo-usb-music/releases/download/mpd-packages}
 
 say()  { printf '\n\033[1m== %s\033[0m\n' "$*"; echo "== $*" >>"$LOG"; }
 info() { printf '   %s\n' "$*"; echo "   $*" >>"$LOG"; }
@@ -45,8 +48,9 @@ while [ $# -gt 0 ]; do
     --spotify) SPOTIFY=1 ;;
     --upnp) UPNP=1 ;;
     --no-dsp) DSP=0 ;;
+    --mpd-deb) MPD_DEB=${2:-}; shift ;;
     --yes) YES=1 ;;
-    -h|--help) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown option $1 (see --help)" ;;
   esac
   shift
@@ -64,10 +68,14 @@ OS_CODENAME=$(. /etc/os-release; echo "${VERSION_CODENAME:-}")
 OS_PRETTY=$(. /etc/os-release; echo "${PRETTY_NAME:-unknown}")
 case "$OS_ID" in debian|raspbian) ;; *) warn "made for Debian / Raspberry Pi OS; this is $OS_PRETTY" ;; esac
 case "$OS_CODENAME" in bookworm|trixie) ;; *) warn "tested on Debian 12 (bookworm) and 13 (trixie); this is ${OS_CODENAME:-?}" ;; esac
-ARCH=$(uname -m)
-case "$ARCH" in aarch64) CAMILLA_ARCH=aarch64 ;; x86_64) CAMILLA_ARCH=amd64 ;; *) die "64-bit only (arm64 or amd64); this is $ARCH" ;; esac
+DEB_ARCH=$(dpkg --print-architecture)    # not uname: a 32-bit Raspberry Pi OS can run a 64-bit kernel
+case "$DEB_ARCH" in
+  arm64) CAMILLA_ARCH=aarch64 ;;
+  amd64) CAMILLA_ARCH=amd64 ;;
+  *) die "64-bit only (arm64 or amd64); this system is $DEB_ARCH (on a Raspberry Pi: Raspberry Pi OS Lite 64-bit)" ;;
+esac
 command -v systemctl >/dev/null || die "systemd is needed"
-info "$OS_PRETTY, $ARCH"
+info "$OS_PRETTY, $DEB_ARCH"
 if grep -q "$CARD" /proc/asound/cards 2>/dev/null; then
   info "the OPPO's USB DAC is there: $(grep "\[$CARD" /proc/asound/cards | sed 's/^ *//')"
 else
@@ -80,15 +88,12 @@ SERVER=${SERVER%/}
 case "$SERVER" in http://*|https://*) ;; *) SERVER="http://$SERVER" ;; esac
 case "$MUSIC" in nfs://*|smb://*) ;; *) die "--music: nfs://host/export or smb://host/share" ;; esac
 # ---------------------------------------------------------------------------------------------- packages
-say "Installing the packages (build tools for MPD included)"
+say "Installing the packages"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq >>"$LOG" 2>&1
-apt-get install -y -qq --no-install-recommends \
-  git ca-certificates curl make python3 alsa-utils mpc nfs-common cifs-utils gnupg \
-  meson ninja-build g++ pkg-config libfmt-dev libasound2-dev libflac-dev libid3tag0-dev libsqlite3-dev \
-  libcurl4-gnutls-dev libnfs-dev libupnp-dev libsoxr-dev libsystemd-dev libmpg123-dev libvorbis-dev libopus-dev \
-  libavformat-dev libavcodec-dev libavutil-dev libicu-dev libpcre2-dev libexpat1-dev libsamplerate0-dev \
-  libwavpack-dev libsndfile1-dev >>"$LOG" 2>&1 || die "apt-get failed (see $LOG)"
+PKGS="ca-certificates curl python3 alsa-utils mpc nfs-common cifs-utils gnupg"
+[ "$DSP" = 1 ] && PKGS="$PKGS git make gcc libc6-dev pkg-config libasound2-dev"    # the CamillaDSP ALSA plugin
+apt-get install -y -qq --no-install-recommends $PKGS >>"$LOG" 2>&1 || die "apt-get failed (see $LOG)"
 info "done"
 if curl -s -m 5 "$SERVER/api/library" -o /dev/null; then info "OPPO USB Music answers at $SERVER"; else warn "OPPO USB Music does not answer at $SERVER (the install goes on)"; fi
 
@@ -126,12 +131,46 @@ else
 fi
 
 # ---------------------------------------------------------------------------------------------- MPD (SACD build)
-say "MPD with SACD disc images (built from source: 30-60 min on a Raspberry Pi 4)"
-if /usr/local/bin/mpd --version 2>/dev/null | grep -q sacdiso && [ -z "${REBUILD_MPD:-}" ]; then
-  info "already installed: $(/usr/local/bin/mpd --version | head -1) (REBUILD_MPD=1 to build it again)"
+say "MPD with SACD disc images"
+MPD_ID=$(sh "$HERE/mpd-pkg-id.sh")
+PKG_FILE="mpd-sacd-oppo_${OS_CODENAME}_${DEB_ARCH}.deb"
+pkg_matches() {   # is this .deb the build of this installer's files, for this system?
+  dpkg-deb -f "$1" Version 2>/dev/null | grep -q "+oppo\.$MPD_ID~$OS_CODENAME\$" \
+    && [ "$(dpkg-deb -f "$1" Architecture)" = "$DEB_ARCH" ]
+}
+MPD_PKG="" TMP=""
+if [ -z "${REBUILD_MPD:-}" ] && dpkg-query -W -f='${Version}' mpd-sacd-oppo 2>/dev/null | grep -q "+oppo\.$MPD_ID~"; then
+  info "already installed: $(/usr/local/bin/mpd --version | head -1), package $(dpkg-query -W -f='${Version}' mpd-sacd-oppo)"
 else
-  MPD_SRC=/usr/local/src/MPD-sacd sh "$HERE/build-mpd-sacd.sh" >>"$LOG" 2>&1 || die "MPD did not build (see $LOG)"
-  info "$(/usr/local/bin/mpd --version | head -1)"
+  if [ -n "$MPD_DEB" ]; then
+    [ -f "$MPD_DEB" ] || die "--mpd-deb: $MPD_DEB is not there"
+    pkg_matches "$MPD_DEB" || die "--mpd-deb: $MPD_DEB is not the build this installer expects ($MPD_ID, $OS_CODENAME $DEB_ARCH)"
+    MPD_PKG=$(realpath "$MPD_DEB")
+  elif [ -z "${REBUILD_MPD:-}" ]; then
+    TMP=$(mktemp -d); chmod 755 "$TMP"
+    if curl -fsSL -o "$TMP/$PKG_FILE" "$MPD_PKG_URL/$PKG_FILE" 2>>"$LOG" \
+       && curl -fsSL -o "$TMP/SHA256SUMS" "$MPD_PKG_URL/SHA256SUMS" 2>>"$LOG" \
+       && (cd "$TMP" && grep " $PKG_FILE\$" SHA256SUMS | sha256sum -c --quiet - >>"$LOG" 2>&1); then
+      if pkg_matches "$TMP/$PKG_FILE"; then MPD_PKG=$TMP/$PKG_FILE
+      else info "the prebuilt package is another build than this installer's ($MPD_ID)"; fi
+    else
+      info "no prebuilt package for $OS_CODENAME $DEB_ARCH"
+    fi
+  fi
+  if [ -n "$MPD_PKG" ]; then
+    apt-get install -y -qq --allow-downgrades "$MPD_PKG" >>"$LOG" 2>&1 || die "the MPD package did not install (see $LOG)"
+    info "installed: $(/usr/local/bin/mpd --version | head -1), package $(dpkg-query -W -f='${Version}' mpd-sacd-oppo)"
+  elif [ -z "${REBUILD_MPD:-}" ] && /usr/local/bin/mpd --version 2>/dev/null | grep -q sacdiso; then
+    info "already installed, built here: $(/usr/local/bin/mpd --version | head -1) (REBUILD_MPD=1 to build it again)"
+  else
+    info "building it here: 30-60 min on a Raspberry Pi 4"
+    apt-get install -y -qq --no-install-recommends $(grep -v '^#' "$HERE/mpd-build-deps.txt") >>"$LOG" 2>&1 \
+      || die "apt-get failed (see $LOG)"
+    if dpkg-query -W mpd-sacd-oppo >/dev/null 2>&1; then dpkg -r mpd-sacd-oppo >>"$LOG" 2>&1; fi
+    MPD_SRC=/usr/local/src/MPD-sacd sh "$HERE/build-mpd-sacd.sh" >>"$LOG" 2>&1 || die "MPD did not build (see $LOG)"
+    info "built: $(/usr/local/bin/mpd --version | head -1)"
+  fi
+  if [ -n "$TMP" ]; then rm -rf "$TMP"; fi
 fi
 install -d /usr/local/etc
 install -m 644 "$HERE/mpd.conf" /usr/local/etc/mpd.conf
@@ -257,7 +296,7 @@ fi
 if [ "$UPNP" = 1 ]; then
   say "UPnP renderer (upmpdcli)"
   if ! dpkg -s upmpdcli >/dev/null 2>&1; then
-    case "$OS_ID" in raspbian) DIST=raspbian ;; *) [ "$ARCH" = aarch64 ] && DIST=raspbian || DIST=debian ;; esac
+    case "$OS_ID" in raspbian) DIST=raspbian ;; *) [ "$DEB_ARCH" = arm64 ] && DIST=raspbian || DIST=debian ;; esac
     curl -fsSL https://www.lesbonscomptes.com/pages/lesbonscomptes.gpg -o /usr/share/keyrings/lesbonscomptes.gpg
     printf 'Types: deb\nURIs: http://www.lesbonscomptes.com/upmpdcli/downloads/%s/\nSuites: %s\nComponents: main\nSigned-By: /usr/share/keyrings/lesbonscomptes.gpg\n' \
       "$DIST" "$OS_CODENAME" >/etc/apt/sources.list.d/upmpdcli.sources

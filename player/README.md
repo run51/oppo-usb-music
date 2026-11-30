@@ -24,21 +24,33 @@ Then, in OPPO USB Music: Settings > USB player > the address the installer print
 | `--name NAME` | the name AirPlay, Spotify and UPnP show (default: OPPO UDP-205) |
 | `--airplay` `--spotify` `--upnp` | optional renderers: shairport-sync, raspotify, upmpdcli |
 | `--no-dsp` | no CamillaDSP |
+| `--mpd-deb FILE` | install this MPD package instead of downloading it |
 | `--yes` | no questions |
 
 What it installs:
 
 - the music share in `/etc/fstab`, mounted on `/mnt/music` on first use;
-- MPD with SACD and DVD-Audio disc images, built from source with this project's patch (`build-mpd-sacd.sh`, about
-  30 to 60 minutes on a Raspberry Pi 4), `mpd.conf` in `/usr/local/etc` and its service, run as the `mpd` user;
+- MPD with SACD and DVD-Audio disc images, with this project's patch: the prebuilt package for the player's Debian
+  release and architecture (`mpd-sacd-oppo`, from the `mpd-packages` release), or, when there is none, built here
+  from source (`build-mpd-sacd.sh`, about 30 to 60 minutes on a Raspberry Pi 4); `mpd.conf` in `/usr/local/etc` and
+  its service, run as the `mpd` user;
 - the agent (port 8095), which links OPPO USB Music's libraries into MPD's music folder, hands the DAC over between
   MPD and the renderers, and tells the server;
 - CamillaDSP 4.1.3 and its ALSA plugin (`dsp/`): the parametric EQ and the upsampling, used only for the tracks that
   need them; DSD always goes straight to the OPPO;
 - the renderers asked for.
 
-Run it again to update, or to add a renderer: what is there is kept or refreshed (`REBUILD_MPD=1` builds MPD again).
+Run it again to update, or to add a renderer: what is there is kept or refreshed (`REBUILD_MPD=1` builds MPD here
+again).
 Its log is `/var/log/oppo-usb-music-install.log`.
+
+## The MPD packages
+
+GitHub Actions builds them (`.github/workflows/mpd-packages.yml`) whenever the build changes: `mpd-deb.sh` in a clean
+Debian container for each release and architecture, then a test that installs the package in another clean
+container and runs it. The package's version carries the id of the build (`mpd-pkg-id.sh`: a hash of
+`build-mpd-sacd.sh`, `mpd-oppo.patch` and `mpd-build-deps.txt`), and the installer only takes a package whose id is
+its own. To make one yourself, as root on the player or in a container: `sh mpd-deb.sh out`.
 
 A Pi 4 decodes DST multichannel SACD areas with about a third of its CPU; give it a heatsink.
 
