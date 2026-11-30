@@ -1,47 +1,42 @@
 #!/usr/bin/env python3
 """
-OPPO USB Music: a music app for the OPPO UDP-203 / UDP-205. Browse a music folder by artist, album and composer with
-the album covers, and play it on the OPPO: SACD disc images (ISO) and audio files (FLAC, DSF / DFF, WAV, ALAC,
-AIFF…), mixed in one play queue, and optionally Tidal (personal account).
+OPPO USB Music: a music app for the OPPO UDP-203 / UDP-205 used as a USB DAC. Browse a music folder by artist, album
+and composer with the album covers, and play it through the OPPO: SACD disc images (ISO) and audio files (FLAC, DSF /
+DFF, WAV, ALAC, AIFF…), mixed in one play queue, internet radio, and optionally Tidal (personal account).
 
 A small service meant to run in a container on the file server (e.g. Unraid), next to the music: it indexes the
-folders itself, so browsing is instant. Audio files are sent to the OPPO as continuous DLNA streams (WAV for PCM, DSF
-for DSD) through its DLNA renderer: gapless, quick to start, with seeking. SACD disc images play over DLNA too with
-the oppo-dv-mkv mod ("DLNA Disc Images" on), else from the NFS share the OPPO mounts.
+folders itself, so browsing is instant. The USB player (a Raspberry Pi running MPD, wired by USB to the OPPO's USB DAC
+input) plays everything; this service drives it and the OPPO (power, input, Pure Audio, volume), and an optional Denon
+amplifier.
 
 Standard library only. Pillow (cover thumbnails) and ffmpeg (dynamic range, some decoding) are installed once on
 first use when missing; tidalapi only with the Tidal tab on.
 
 Settings: from the page (gear icon, saved in DATA_DIR/settings.json; saving restarts the service). The
 environment variables below are the defaults, used until settings are saved from the page; MUSIC_ROOT, PORT,
-DATA_DIR and PUSH_PORT are only read from the environment. Without an OPPO address the service starts anyway and the
-page opens its settings.
+DATA_DIR and PUSH_PORT are only read from the environment. Without the OPPO's and the USB player's addresses the
+service starts anyway and the page opens its settings.
   OPPO_HOST      address of the OPPO (IP control on, network standby)
   OPPO_IP_CONTROL  optional "host[:port]" for the IP control protocol (port 23), e.g. an oppo-multiplexer shared
                  with other controllers: the player accepts a single IP control connection. Empty: OPPO_HOST, port 23.
                  HTTP (port 436) always uses OPPO_HOST.
-  APP_ADDRESS    this server's address as the OPPO reaches it (the DLNA streams and covers are served from it)
-  NFS_SERVER     address of the NFS server the OPPO mounts (SACD images without the mod; default APP_ADDRESS)
-  NFS_EXPORT     NFS export that holds the music, e.g. /mnt/user/Music
-  MUSIC_ROOT     where that folder is mounted inside the container (default /music)
-  LIBRARIES      folders to index, relative to the export, separated by "|" (default: all of it)
-  PORT           HTTP port of the page and of the DLNA streams (default 8098: keep the same port outside the container)
+  PI_HOST        the USB player's MPD (host[:port])
+  APP_ADDRESS    this server's address as the OPPO and the USB player reach it (the USB player fetches the Tidal
+                 tracks from it; default: NFS_SERVER, else the address this server reaches the USB player from)
+  MUSIC_ROOT     where the music folder is mounted inside the container (default /music)
+  LIBRARIES      folders to index, relative to MUSIC_ROOT, separated by "|" (default: all of it)
+  PORT           HTTP port of the page and of the Tidal tracks (default 8098: keep the same port outside the container)
   PUSH_PORT      port the OPPO sends its event notifications to (default 4360)
   DATA_DIR       settings, caches, thumbnails (default /data)
   AUDIO_FILES    0 to list SACD disc images only (default 1: audio files too)
   DENON_ADDRESS  optional Denon amplifier (host[:port]): the page shows its input, decoding and volume
-  ZIDOO_HOST     optional Zidoo player (host[:port]) plugged into the OPPO's USB DAC input: the Zidoo tab browses
-                 its music and plays it through the OPPO
-  SSH_RESTART    1: a jailbroken player (jb_overlay, SSH) can be restarted from the page
-  VIDINFO_PORT   port of oppo-dv-mkv's vidinfo on the player (8436; 0: off): what the player really outputs
+  VIDINFO_PORT   port of oppo-dv-mkv's vidinfo on the player (8436; 0: off): what the OPPO's DAC is given
   TIDAL_ENABLED  1 to add the Tidal tab (your own account; uses the unofficial tidalapi library, installed once)
   TIDAL_QUALITY  hires (up to 24/192, default) or lossless (16/44.1)
-  TIDAL_CACHE    folder (in the container) for Tidal tracks played from the share (default /cache)
-  TIDAL_CACHE_NFS  the same folder as a path inside the NFS export (default "OPPO USB Music cache")
+  TIDAL_CACHE    folder (in the container) for the Tidal tracks the USB player plays (default /cache)
   TIDAL_CACHE_GB   size cap of that folder in GB (default 10, 2 to 200)
 """
 import base64
-import bisect
 import collections
 import datetime
 import difflib
@@ -88,11 +83,10 @@ def env_libraries(value):
 DEFAULTS = {
     "oppo_host": ENV("OPPO_HOST", "").strip(),
     "oppo_ip_control": ENV("OPPO_IP_CONTROL", "").strip(),
+    # The NFS server of older setups (usually this server): this server's address when app_address is empty.
     "nfs_server": ENV("NFS_SERVER", "").strip(),
-    "nfs_export": "/" + ENV("NFS_EXPORT", "").strip().strip("/") if ENV("NFS_EXPORT", "").strip().strip("/") else "",
     "libraries": env_libraries(ENV("LIBRARIES", "")),
     "audio_files": ENV("AUDIO_FILES", "1") == "1",
-    "dlna_discs": ENV("DLNA_DISCS", "1") == "1",
     "rescan_minutes": float(ENV("RESCAN_MINUTES", "5")),
     "app_address": ENV("APP_ADDRESS", "").strip(),
     "dr_analysis": ENV("DR_ANALYSIS", "1") == "1",
@@ -107,22 +101,17 @@ DEFAULTS = {
     # OPPO's volume ceiling (0-100), set in the player itself.
     "volume_control": ENV("VOLUME_CONTROL", "").strip().lower(),
     "oppo_max_volume": int(float(ENV("OPPO_MAX_VOLUME", "70"))),
-    # Optional Zidoo player whose USB audio output is plugged into the OPPO's USB DAC input (address[:port]): the
-    # Zidoo tab browses its music and plays it through the OPPO.
-    "zidoo_host": ENV("ZIDOO_HOST", "").strip(),
-    # Optional Raspberry Pi (or any Linux box) running MPD, wired by USB to the OPPO's USB DAC input (multichannel XMOS
-    # firmware): address[:port] of its MPD. Then MPD plays everything (library files, SACD disc images, the queue), the
-    # OPPO being the DAC; the Denon's multichannel analog input takes what has more than two channels.
+    # The USB player: a Raspberry Pi (or any Linux box) running MPD, wired by USB to the OPPO's USB DAC input
+    # (multichannel XMOS firmware): address[:port] of its MPD. MPD plays everything (library files, SACD disc images,
+    # the queue, Tidal, radio), the OPPO being the DAC; the Denon's multichannel analog input takes what has more than
+    # two channels.
     "pi_host": ENV("PI_HOST", "").strip(),
     "denon_multich_input": ENV("DENON_MULTICH_INPUT", "V.AUX").strip().upper(),
     # Internet radio: the country put forward (its lossless and big stations first; "" for none)
     "radio_country": ENV("RADIO_COUNTRY", "FR").strip().upper(),
-    # Jailbroken OPPO: restart it over SSH (root) when it is stuck, like the Emby plugin does.
-    "ssh_restart": ENV("SSH_RESTART", "0") == "1",
-    "ssh_password": ENV("SSH_PASSWORD", "oppo"),
     # Tidal (the owner's account, personal use): off by default. Quality "hires" (up to 24/192) or "lossless"
-    # (16/44.1). The cache folder where tracks are written for the OPPO, as this container sees it and as a path
-    # inside the NFS export (as the OPPO sees it), and its size cap in GB.
+    # (16/44.1). The cache folder where tracks are written for the USB player, as this container sees it (and as a
+    # path inside the NFS export, shown by the settings), and its size cap in GB.
     "tidal_enabled": ENV("TIDAL_ENABLED", "0") == "1",
     "tidal_quality": "lossless" if ENV("TIDAL_QUALITY", "").strip().lower() == "lossless" else "hires",
     "tidal_cache_dir": ENV("TIDAL_CACHE", "").strip() or "/cache",
@@ -152,35 +141,23 @@ OPPO_HOST = SETTINGS["oppo_host"]
 # oppo-dv-mkv's vidinfo on the player: what it really decodes and sends out (0: never asked)
 VIDINFO_PORT = int(ENV("VIDINFO_PORT", "8436") or 0)
 OPPO_IP_CONTROL = SETTINGS["oppo_ip_control"]
-NFS_SERVER = SETTINGS["nfs_server"]
-NFS_EXPORT = SETTINGS["nfs_export"].strip().strip("/")
 LIBRARIES = [x.strip().strip("/") for x in SETTINGS["libraries"] if x and x.strip().strip("/")]
 AUDIO_FILES = bool(SETTINGS["audio_files"])
-# Albums of FLAC and DSF files and Tidal queues as continuous streams over DLNA (gapless, no NFS mount, about 2.5 s to
-# start: measured 2026-11-24 on DSF, where the OPPO's own playlist stopped its decoder for 0.75 s between files and took
-# 11 s to start). STREAM_ALL=0: only what is above 96 kHz, as before 0.13.0.
-STREAM_ALL = ENV("STREAM_ALL", "1").strip() != "0"
-# Set up: the OPPO, and what plays (the Pi, or the OPPO itself through the NFS share)
-CONFIGURED = bool(OPPO_HOST and ((NFS_SERVER and NFS_EXPORT) or SETTINGS["pi_host"]))
-# Address of this service as the OPPO reaches it (the official app announces its phone's address).
-# In a bridged container the local address is not reachable from the LAN: by default, the NFS server's.
-APP_ADDRESS = SETTINGS["app_address"] or NFS_SERVER          # neither (the Pi without a share): see after local_ip()
-# SACD disc images over DLNA (needs the oppo-dv-mkv mod with "DLNA Disc Images" on): this service serves the
-# ISO itself and sends its address to the OPPO's DLNA renderer. About twice as fast to start as mounting the
-# NFS share (10 s instead of 20 s, 2026-11-20); the share stays the fallback. Audio files keep the official
-# app's playlist method: the renderer cannot queue the next track (no SetNextAVTransportURI).
-DLNA_DISCS = bool(SETTINGS["dlna_discs"])
-# Base URL of this service as the OPPO reaches it (host port of the container).
+# Set up: the OPPO (the DAC) and the USB player
+CONFIGURED = bool(OPPO_HOST and SETTINGS["pi_host"])
+# Address of this service as the OPPO (its notifications) and the USB player (the Tidal tracks) reach it (the official
+# app announces its phone's address). In a bridged container the local address is not reachable from the LAN: by
+# default, the NFS server's of older setups; neither: see after local_ip().
+APP_ADDRESS = SETTINGS["app_address"] or SETTINGS["nfs_server"]
+# Base URL of this service as the USB player reaches it (host port of the container): MPD fetches the Tidal tracks there.
 DLNA_BASE = (ENV("DLNA_BASE", "") or "http://%s:%d" % (APP_ADDRESS, PORT)).rstrip("/")
-DLNA_HITS = {}   # disc image URL path -> requests received from the player
 # Keys of the OPPO remote that the page may send (IP control codes).
 REMOTE_KEYS = set("POW PON POF EJT HOM SET TTL MNU OSD OPT NUP NDN NLT NRT SEL RET PRE REV PLA PAU FWD NXT STP "
                   "RED GRN BLU YLW AUD SUB ANG RPT ZOM DIM PUP PDN CLR GOT VUP VDN MUT SRC HDR M3D ATB SAP PUR".split()
                   + ["NU%d" % i for i in range(10)])
-PUSH_PORT = int(ENV("PUSH_PORT", "4360"))
-RESCAN_MINUTES = float(SETTINGS["rescan_minutes"])   # when the page opens, look for changes at most this often (0: never)   # the OPPO sends its event notifications to the app on this port
+PUSH_PORT = int(ENV("PUSH_PORT", "4360"))   # the OPPO sends its event notifications to the app on this port
+RESCAN_MINUTES = float(SETTINGS["rescan_minutes"])   # when the page opens, look for changes at most this often (0: never)
 HERE = os.path.dirname(os.path.abspath(__file__))
-OPPO_MOUNT = "/mnt/nfs1"  # where the OPPO exposes an NFS mount
 
 AUDIO = {".flac", ".dsf", ".dff", ".wav", ".aif", ".aiff", ".ape", ".m4a", ".mp3", ".ogg", ".wv", ".alac", ".aac"}
 DISC = {".iso"}
@@ -338,9 +315,6 @@ def flac_info(f):
     return info
 
 
-DSF_BLOCK = 4096                 # bytes per channel in a DSF data block
-
-
 def flac_streaminfo(path):
     """Rate, channels, bits and samples (exact length) from a FLAC file's STREAMINFO block; None when unreadable."""
     try:
@@ -354,32 +328,6 @@ def flac_streaminfo(path):
     if not v >> 44:
         return None
     return {"rate": v >> 44, "channels": ((v >> 41) & 7) + 1, "bits": ((v >> 36) & 31) + 1, "samples": v & 0xFFFFFFFFF}
-
-
-def dsf_streaminfo(path):
-    """A DSF file for a stream: rate (2822400 for DSD64), channels, channel type, samples (bits per channel, whole bytes:
-    the few bits of a last odd byte are left out), the offset of its DSD data, its block size; None when unreadable."""
-    try:
-        with open(path, "rb") as f:
-            b = f.read(92)
-    except OSError:
-        return None
-    if len(b) < 92 or b[:4] != b"DSD " or b[28:32] != b"fmt ":
-        return None
-    fmt_size = struct.unpack("<Q", b[32:40])[0]
-    ver, fid, ctype, channels, rate, bits, samples, block = struct.unpack("<IIIIIIQI", b[40:76])
-    data = 28 + fmt_size
-    if fid != 0 or bits != 1 or block != DSF_BLOCK or not channels or not rate:
-        return None
-    try:
-        with open(path, "rb") as f:
-            f.seek(data)
-            if f.read(4) != b"data":
-                return None
-    except OSError:
-        return None
-    return {"rate": rate, "channels": channels, "ctype": ctype, "bits": 1, "dsd": True,
-            "samples": samples // 8 * 8, "data": data + 12}
 
 
 def dsf_info(f):
@@ -465,21 +413,6 @@ def id3_text(b):
             elif value:
                 out[names[fid]] = value
     return out
-
-
-def file_signal(path):
-    """What the player decodes for an audio file, from the file itself (the OPPO does not report it for
-    files): "FLAC 24/96 · 5.1", "DSD64 · 5.1"."""
-    info = audio_info(path)
-    rate, bits, ch = info.get("rate"), info.get("bits"), channel_label(info.get("channels"))
-    ext = os.path.splitext(path)[1].lower()
-    if bits == 1 and rate:
-        fmt = "DSD%d" % round(rate / 44100)
-    elif ext == ".flac" and rate and bits:
-        fmt = "FLAC %d/%s" % (bits, ("%g" % (rate / 1000)))
-    else:
-        fmt = ext.lstrip(".").upper() or None
-    return " · ".join(x for x in (fmt, ch) if x) or None
 
 
 def fold(text):
@@ -885,9 +818,8 @@ class Library:
                     "albums": albums, "scannedAt": self.scanned_at, "scanning": self.scanning, "error": self.error,
                     "scanProgress": list(self.progress) if self.progress else None,
                     "audioFiles": AUDIO_FILES, "version": VERSION, "configured": CONFIGURED, "enriching": Enrich.running,
-                    "queueStreams": STREAM_ALL,       # the play queue takes every format but disc images (stage B)
-                    "denon": bool(DENON), "zidoo": bool(ZIDOO), "pi": bool(PI), "sshRestart": bool(SETTINGS["ssh_restart"]) and not PI,
-                    "radioCountry": SETTINGS["radio_country"]}
+                    "queueStreams": True,             # the page's errors and limits of a queue that plays every format
+                    "denon": bool(DENON), "pi": bool(PI), "radioCountry": SETTINGS["radio_country"]}
 
     def stats(self):
         """The library's state for the settings page: titles per format, what the scan could not use."""
@@ -1393,63 +1325,18 @@ class Thumbs:
 
 # ------------------------------------------------------------------------------------------- OPPO
 
-def app_uuid():
-    """Stable identity of this control app for the OPPO (the official app uses its install id)."""
-    global APP_UUID
-    if not APP_UUID:
-        path = os.path.join(DATA_DIR, "app_uuid")
-        try:
-            with open(path) as f:
-                APP_UUID = f.read().strip()
-        except OSError:
-            pass
-        if not APP_UUID:
-            APP_UUID = uuid.uuid4().hex[:16]
-            try:
-                os.makedirs(DATA_DIR, exist_ok=True)
-                with open(path, "w") as f:
-                    f.write(APP_UUID)
-            except OSError:
-                pass
-    return APP_UUID
-
-
-APP_UUID = None
-
-
 class Oppo:
+    """The OPPO as the USB player's DAC: IP control (power, input, remote keys, Pure Audio, volume), its HTTP API on port
+    436 (the setup menu) and its status (reachable, input, what its own transport does)."""
     ip_lock = threading.Lock()
 
     def __init__(self, host):
         self.host = host
-        self._now = None         # what we launched: {"album": id, "disc"/"track": …}, kept in DATA_DIR
         self.status = {}
         self.status_at = 0
         self.status_lock = threading.Lock()
-        self.info, self.info_at = None, 0
-        self.sacd, self.sacd_at = None, 0
         self._source, self.source_until = None, 0.0    # the input the player is on (see source), and until when it holds
         self.source_misses = 0                         # answers to #QIS in a row that said nothing (see keep_source)
-
-    @property
-    def now(self):
-        if self._now is None:
-            try:
-                with open(os.path.join(DATA_DIR, "now.json"), encoding="utf-8") as f:
-                    self._now = json.load(f) or False
-            except (OSError, ValueError):
-                self._now = False
-        return self._now or None
-
-    @now.setter
-    def now(self, value):
-        self._now = value or False
-        try:
-            os.makedirs(DATA_DIR, exist_ok=True)
-            with open(os.path.join(DATA_DIR, "now.json"), "w", encoding="utf-8") as f:
-                json.dump(value, f)
-        except OSError:
-            pass
 
     def http(self, endpoint, args=None, timeout=20):
         """HTTP API on port 436 (JSON in the query string). Raw socket: the OPPO may prefix stray '@…' lines."""
@@ -1470,33 +1357,8 @@ class Oppo:
         except ValueError:
             return {}
 
-    def http_post(self, endpoint, args, timeout=10):
-        """POST with the URL-encoded JSON as the body, like the official app's playlist commands.
-        Returns (HTTP status code, JSON reply)."""
-        body = urllib.parse.quote(json.dumps(args, ensure_ascii=False)).encode("ascii")
-        with socket.create_connection((self.host, 436), timeout=timeout) as s:
-            s.sendall(("POST /%s HTTP/1.1\r\nHost: %s:436\r\nContent-Length: %d\r\nConnection: close\r\n\r\n"
-                       % (endpoint, self.host, len(body))).encode("ascii") + body)
-            data = b""
-            while True:
-                chunk = s.recv(65536)
-                if not chunk:
-                    break
-                data += chunk
-        m = re.search(rb"HTTP/1\.[01] (\d{3})", data)
-        text = data.decode("utf-8", "replace")
-        start = text.find("{", text.find("\r\n\r\n"))
-        try:
-            reply = json.loads(text[start:]) if start >= 0 else {}
-        except ValueError:
-            reply = {}
-        return (int(m.group(1)) if m else 0), reply
-
     def connect_id(self):
         return "%s:%d" % (APP_ADDRESS, PUSH_PORT)
-
-    def msg_id(self):
-        return "%s_%d" % (app_uuid(), time.time() * 1000)
 
     def http_raw(self, endpoint, args=None, timeout=40):
         query = ("?" + urllib.parse.quote(json.dumps(args, ensure_ascii=False))) if args is not None else ""
@@ -1509,23 +1371,6 @@ class Oppo:
                     break
                 data += chunk
         return data[data.find(b"\r\n\r\n") + 4:] if b"\r\n\r\n" in data else b""
-
-    def list_folder(self, path, tries=3, entries=False):
-        """Names in a folder as the OPPO lists them ("getfilelist", binary). The OPPO only plays a file from a
-        folder it has listed, and only lists a folder after its parents, like browsing on screen: the path is
-        walked down from the mount point. An empty answer is retried."""
-        rel = path[len(OPPO_MOUNT):].strip("/")
-        chain = [OPPO_MOUNT]
-        for part in rel.split("/") if rel else []:
-            chain.append(chain[-1] + "/" + part)
-        names = []
-        for folder in chain:
-            for attempt in range(tries):
-                names = parse_file_entries(self.http_raw("getfilelist", {"path": folder, "fileType": 1, "mediaType": 3, "flag": 1}))
-                if names:
-                    break
-                time.sleep(1)
-        return names if entries else [name for name, kind, sub in names]
 
     def ip_endpoint(self):
         """Where the IP control protocol goes: OPPO_IP_CONTROL ("host[:port]", e.g. an oppo-multiplexer),
@@ -1629,25 +1474,6 @@ class Oppo:
         return False
 
     BUSY = ("PLAY", "PAUSE", "FFWD", "FREV", "SFWD", "SREV", "STEP", "LOADING", "DISC MENU")
-    START_TIMEOUT = 12                # a playlist of files must play within this many seconds of its initAndPlay
-    RETRY_SETTLE = 1.5                # between the STOP of a playlist start that was not taken and the second try
-    halted_at = 0.0                   # time of the last stop key or of the last stop before another play request
-
-    def wait_started(self, timeout):
-        """After a play command the player answered "success": check that it really plays. A stuck player (after
-        a frozen DLNA renderer, for instance) accepts everything and stays on its home menu."""
-        deadline = time.time() + timeout
-        while time.time() < deadline:
-            try:
-                if self.busy_state() in self.BUSY:
-                    return
-            except OSError:
-                pass
-            time.sleep(1)
-        log("the OPPO accepted the playback but did not start it")
-        self.now = None
-        self.status_at = 0
-        raise RuntimeError("not_started")
 
     def state(self):
         """#QPL, or "INPUT" while the player is on another input than its own (see source): #QPL then answers PLAY
@@ -1672,9 +1498,7 @@ class Oppo:
     SOURCE_TTL = 3                    # the input read from the player is used for this many seconds
     SOURCE_RETRY = (5, 600)           # a player that did not answer #QIS usefully is asked again after 5 s, then 10 s,
                                       # 20 s… up to 10 min between two tries (see keep_source)
-    SOURCE_SETTLE = 1.0               # after "#SIS 0" before a start
     SOURCE_STOP_WAIT = 4              # switching to an input: what we play is stopped first, waited for this long at most
-    SOURCE_GRACE = 15                 # the status leaves alone what was started less than this many seconds ago
 
     @classmethod
     def parse_source(cls, reply):
@@ -1728,57 +1552,12 @@ class Oppo:
             self.pure = None                      # not known again until the next toggle
         return (power or "").endswith("ON")
 
-    def left_player(self, now, source):
-        """The player is on another input: what we had started (now) is over, as after the stop key. Nothing is sent
-        to the player but the renderer's Stop for a stream of ours. Not when OPPO.now changed meanwhile (a start)."""
-        if not now or self.now is not now:
-            return
-        log("the OPPO is on %s: what we had started there is over" % source["name"])
-        if now.get("kind") == "tidal":
-            TIDAL_PLAYER.release(now)
-        if now.get("kind") == "queue":
-            QUEUE.release(now)
-        if now.get("mode") == "stream":
-            STREAMS.stop()
-        self.now = None
-
-    def check_input(self):
-        """Before a play request looks at what plays (the same album: a jump): on another input nothing of ours plays,
-        whatever OPPO.now and the renderer say. The start that follows switches back (to_player)."""
-        try:
-            source = self.source()
-            if source and source["id"]:
-                self.left_player(self.now, source)
-        except OSError:
-            pass
-
-    def to_player(self):
-        """Before a start (stop_playback): on another input, back to the player's own ("#SIS 0", a short settle)
-        instead of stopping a playback that is not one. Returns the input that was left, None when there was none."""
-        source = self.source(fresh=True)
-        if not source or not source["id"]:
-            return None
-        reply = self.ip("#SIS 0", timeout=6)
-        back = self.parse_source(reply)
-        if back and not back["id"]:
-            self.keep_source(reply)
-            log("input %s: switched back to %s before the start" % (source["name"], back["name"]))
-            if ZIDOO and source["id"] == Zidoo.USB_INPUT:
-                threading.Thread(target=ZIDOO.pause_quietly, args=("the OPPO plays",), daemon=True).start()
-            time.sleep(self.SOURCE_SETTLE)
-        else:
-            self.source_until = 0.0              # asked again by the next look at the player
-            log("input %s: the switch back to the player's own input was not taken (%r)" % (source["name"], reply))
-        return source
-
     def set_source(self, n):
-        """POST /api/oppo/source: switches the player to input n ("#SIS n"). Switching away from its own input stops
-        what we play first, through the stop key's path (the play queue, a Tidal queue, a stream of ours, a disc
-        image), and waits until it has stopped; so is anything else the player plays (a disc, a film started by
-        another controller: IP control STOP, never the renderer's Stop). From another input there is nothing to stop
-        on the player. Nothing is stopped before the player has said which input it is on: a player (or a controller
-        in between) that does not answer #QIS would not take "#SIS n" either, and the music would have stopped for
-        nothing.
+        """POST /api/oppo/source, and the USB player's start (its USB input): switches the player to input n ("#SIS n").
+        Switching away from its own input stops what the player plays first (a disc, a film started by another
+        controller: IP control STOP) and waits until it has stopped. From another input there is nothing to stop on the
+        player. Nothing is stopped before the player has said which input it is on: a player (or a controller in
+        between) that does not answer #QIS would not take "#SIS n" either, and the music would have stopped for nothing.
         ValueError bad_source; RuntimeError oppo_unreachable (standby included), source_failed."""
         if isinstance(n, bool) or not isinstance(n, int) or not 0 <= n < len(self.SOURCES):
             raise ValueError("bad_source")
@@ -1788,12 +1567,8 @@ class Oppo:
         if n and not current:
             log("input %s: not switched, the OPPO does not say which input it is on" % self.SOURCES[n])
             raise RuntimeError("source_failed")
-        ours = bool(self.now or Starting.count or STREAMS.starting is not None or STREAMS.current is not None
-                    or QUEUE.state == "engaged")
-        if current and current["id"]:
-            self.left_player(self.now, current)
-        elif n and (ours or self.plays()):
-            log("input %s: stopping what plays first%s" % (self.SOURCES[n], "" if ours else " (not started here)"))
+        if n and not current["id"] and self.plays():
+            log("input %s: stopping what plays first (not started here)" % self.SOURCES[n])
             self.key("stop")
             deadline = time.time() + self.SOURCE_STOP_WAIT
             while time.time() < deadline:
@@ -1803,7 +1578,6 @@ class Oppo:
                 except OSError:
                     pass
                 time.sleep(0.3)
-        before = current or self._source          # back to the player's own input (n = 0): the input it leaves
         reply = self.ip("#SIS %d" % n, timeout=6)
         source = self.parse_source(reply)
         if not source or source["id"] != n:
@@ -1813,8 +1587,6 @@ class Oppo:
         self.keep_source(reply)
         self.status_at = 0
         log("input: %s" % source["name"])
-        if ZIDOO and before and before["id"] == Zidoo.USB_INPUT and n != Zidoo.USB_INPUT:
-            threading.Thread(target=ZIDOO.pause_quietly, args=("the OPPO left its USB input",), daemon=True).start()
         return source
 
     def plays(self):
@@ -1826,13 +1598,10 @@ class Oppo:
 
     MC_PLAYING, MC_PAUSED = 0, 56     # getmusicplayinfo e_play_status (measured on the UDP-205, 2026-11-22)
 
-    play_requested = 0.0              # time of the last play request from the page or the API
-
     # #QPL answers that report nothing playing; IP control is wrong in some of these cases (see http_activity)
     IDLE = ("STOP", "FULL STOP", "HOME MENU", "MEDIA CENTER", "NO DISC", "SCREEN SAVER", "CLOSE")
     _disc_clock = None
 
-    idle_since = None                 # first status poll at which the HTTP API confirmed that nothing plays
     _codes_logged = set()
 
     def http_activity(self, tk=None):
@@ -1882,445 +1651,15 @@ class Oppo:
         return "PAUSE" if sec is not None and t - last[1] >= 2.5 else "PLAY"
 
     def busy_state(self):
-        """#QPL, corrected by the HTTP API when IP control wrongly reports that nothing plays, and by the DLNA renderer
-        while it plays one of our continuous streams. "INPUT" on another input than the player's own (see state):
-        neither busy nor one of IDLE."""
+        """#QPL, corrected by the HTTP API when IP control wrongly reports that nothing plays. "INPUT" on another input
+        than the player's own (see state): neither busy nor one of IDLE."""
         state = self.state()
         if state not in self.IDLE:
             return state
-        now = self.now
-        if now and now.get("mode") == "stream":
-            real = STREAMS.transport()
-            if real in ("PLAY", "PAUSE"):
-                return real
         real = self.http_activity()[0]
         if real == "UNKNOWN":
             return "PLAY"                 # cannot tell: act as if it plays (stop it before a new start)
         return real or state
-
-    def stop_playback(self, timeout=15):
-        """While something plays, the OPPO refuses to mount the share and keeps listing the playing folder:
-        stop it first, like pressing STOP, and wait until it has stopped. Returns what it stopped (for the log of a
-        stream start): the player's state ("PLAY"…), "stream" for one of our streams, None when nothing played.
-        On another input than its own, the player is switched back first (to_player): what #QPL calls PLAY there is not
-        a playback to stop."""
-        stopped = None
-        self.halted_at = time.time()             # a playlist start still waiting to play is not sent again (launch_playlist)
-        try:
-            now = self.now
-            if now and now.get("kind") == "tidal":
-                TIDAL_PLAYER.release(now)        # what replaces a Tidal queue stops its caching
-            if now and now.get("kind") == "queue":
-                QUEUE.release(now)               # and what replaces the play queue ends it (its downloads too)
-            if now and now.get("mode") == "stream":
-                # One of our WAV streams over DLNA: the renderer's Stop (IP control STOP does not stop a DLNA file).
-                # Never for a disc image (see below). Then only IP control and the HTTP API say whether anything else
-                # plays (the renderer's last poll, a second old, still said PLAYING).
-                STREAMS.stop()
-                self.now, stopped = None, "stream"
-                # The renderer needs a moment after its Stop: a playlist sent a second later stayed frozen on its
-                # silent lead-in (2026-11-22, start track already cached). Wait until it reports stopped, then settle.
-                deadline = time.time() + 6
-                while time.time() < deadline and self.dlna_state() in ("PLAYING", "TRANSITIONING", "PAUSED_PLAYBACK"):
-                    time.sleep(0.5)
-                time.sleep(2.0)
-            if self.to_player():
-                self.now = None                  # nothing of ours plays on another input
-            state = self.busy_state()
-            if state not in self.BUSY:
-                return stopped
-            log("stopping the current playback first (%s)" % state)
-            stopped = state
-            # Never send the renderer's Stop while a disc image plays over DLNA: the disc kept playing, ignored
-            # IP control STOP, and the renderer stayed in TRANSITIONING until the player was unplugged
-            # (2026-11-20). IP control STOP stops a disc image normally.
-            deadline, sent = time.time() + timeout, 0
-            while time.time() < deadline:
-                if time.time() - sent >= 4:      # STOP is ignored while a disc image loads: repeat it
-                    self.ip("#STP")
-                    sent = time.time()
-                time.sleep(0.7)
-                state = self.busy_state()
-                if state not in self.BUSY:
-                    time.sleep(1.5)              # let it settle back on the network browser
-                    break
-            else:
-                log("still busy after STOP:", state)
-        except OSError as ex:
-            log("stop before play failed:", repr(ex))
-        self.now = None
-        self.status_at = 0
-        return stopped
-
-    def prepare(self):
-        if not self.wake():
-            raise RuntimeError("oppo_unreachable")
-        self.stop_playback()
-        self.http("signin", {"appIconType": 1, "appIpAddress": APP_ADDRESS or local_ip(self.host)})
-        self.http("loginNfsServer", {"serverName": NFS_SERVER})
-        r = self.http("mountNfsSharedFolder", {"server": NFS_SERVER, "folder": NFS_EXPORT}, timeout=30)
-        if not r.get("success"):
-            raise RuntimeError("mount_failed")
-
-    # ------------------------------------------------------------------ DLNA renderer (port 49152)
-
-    _av_control = None
-
-    def dlna(self, action, args="", timeout=8):
-        """UPnP AVTransport action on the OPPO's DLNA renderer. Returns the SOAP answer (text)."""
-        if not self._av_control:
-            with urllib.request.urlopen("http://%s:49152/dmr_oppo.xml" % self.host, timeout=timeout) as r:
-                desc = r.read().decode("utf-8", "replace")
-            m = re.search(r"service:AVTransport:1</serviceType>.*?<controlURL>([^<]+)</controlURL>", desc, re.S)
-            path = m.group(1).strip() if m else "/AVTransport/control"
-            self._av_control = path if path.startswith("http") else "http://%s:49152%s%s" % (self.host, "" if path.startswith("/") else "/", path)
-        body = ('<?xml version="1.0" encoding="utf-8"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" '
-                's:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body><u:%s xmlns:u="urn:schemas-upnp-org:service:AVTransport:1">'
-                '<InstanceID>0</InstanceID>%s</u:%s></s:Body></s:Envelope>' % (action, args, action)).encode("utf-8")
-        req = urllib.request.Request(self._av_control, data=body, method="POST", headers={
-            "Content-Type": 'text/xml; charset="utf-8"', "SOAPACTION": '"urn:schemas-upnp-org:service:AVTransport:1#%s"' % action})
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            return r.read().decode("utf-8", "replace")
-
-    def dlna_state(self):
-        """CurrentTransportState of the renderer (STOPPED, NO_MEDIA_PRESENT, PLAYING, TRANSITIONING…), None if it does not answer."""
-        try:
-            m = re.search(r"<CurrentTransportState>([^<]*)<", self.dlna("GetTransportInfo", timeout=4))
-            return m.group(1).strip() if m else None
-        except (OSError, ValueError) as ex:
-            log("DLNA renderer not answering:", repr(ex))
-            return None
-
-    def play_disc_dlna(self, album, disc, name):
-        """Sends the disc image to the DLNA renderer and waits for it to play. False: use the NFS share."""
-        if not self.wake():
-            raise RuntimeError("oppo_unreachable")
-        self.stop_playback()
-        # The renderer reports TRANSITIONING during and after every disc image played by the mod, and still
-        # takes a new link then (2026-11-20): only a renderer that does not answer is skipped here; a wedged one
-        # is caught below, when it does not request the image.
-        if self.dlna_state() is None:
-            log("DLNA renderer not answering, using the NFS share")
-            return False
-        safe = re.sub(r"[^A-Za-z0-9._-]+", "_", os.path.splitext(name)[0]).strip("_")[:60] or "disc"
-        path = "/dlna/%s/%d/%s.iso" % (album["id"], disc, safe)
-        url = DLNA_BASE + path
-        DLNA_HITS[path] = 0
-        title = "%s - %s" % (album.get("artist") or "", album.get("title") or "")
-        didl = ('<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/" '
-                'xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/"><item id="1" parentID="0" restricted="1"><dc:title>%s</dc:title>'
-                '<upnp:class>object.item.audioItem.musicAlbum</upnp:class><res protocolInfo="http-get:*:video/iso:*">%s</res></item></DIDL-Lite>'
-                % (html.escape(title), html.escape(url)))
-        started = time.time()
-        deadline, last_hits = started + 40, 0
-        try:
-            self.dlna("SetAVTransportURI", "<CurrentURI>%s</CurrentURI><CurrentURIMetaData>%s</CurrentURIMetaData>" % (html.escape(url), html.escape(didl)))
-            self.dlna("Play", "<Speed>1</Speed>")
-        except (OSError, ValueError) as ex:
-            log("DLNA refused:", repr(ex))
-            return False
-        while time.time() < deadline:
-            time.sleep(1)
-            try:
-                st = self.state()
-                if st not in ("PLAY", "PAUSE") and DLNA_HITS.get(path):
-                    st = self.http_activity()[0] or st
-            except OSError:
-                st = ""
-            if st in ("PLAY", "PAUSE"):
-                log("disc image playing over DLNA in %.0f s (%d requests): %s" % (time.time() - started, DLNA_HITS.get(path, 0), name))
-                return True
-            if time.time() - started > 8 and not DLNA_HITS.get(path):
-                break   # the player did not ask for the image: mod off, port not reachable…
-            hits = DLNA_HITS.get(path, 0)
-            if hits != last_hits:
-                # still reading the image: a slow disk is not a failure (up to 90 s), and falling back to the NFS
-                # share then would pull the player's interface away from the disc that is starting
-                last_hits, deadline = hits, max(deadline, min(started + 90, time.time() + 10))
-        log("no playback over DLNA (%d requests), using the NFS share: %s" % (DLNA_HITS.get(path, 0), name))
-        # No renderer Stop here either (see stop_playback): the NFS path stops a late-starting disc by IP control.
-        return False
-
-    def playing_disc(self, album, disc):
-        """True when this disc image is what the OPPO is playing now."""
-        now = self.now
-        if not now or now.get("album") != album["id"] or now.get("disc") != disc:
-            return False
-        try:
-            return self.busy_state() in self.BUSY
-        except OSError:
-            return False
-
-    def goto_track(self, n):
-        """Jump to track n of the playing disc: "#SRH Tn" (search to title/track n), and if the player
-        refuses it, NEXT / PREVIOUS until "#QTK" reports track n."""
-        reply = self.ip("#SRH T%d" % n, timeout=6) or ""
-        if reply.startswith("OK"):
-            log("track %d: SRH accepted" % n)
-            self.status_at = 0
-            return "srh"
-        log("SRH T%d answered %r, stepping instead" % (n, reply))
-        for _ in range(2 * 255):
-            m = re.search(r"(\d+)/(\d+)", self.ip("#QTK") or "")
-            if not m or not int(m.group(2)):
-                raise RuntimeError("track_failed")
-            current, total = int(m.group(1)), int(m.group(2))
-            if not 1 <= n <= total:
-                raise ValueError("bad_track")
-            if current == n:
-                log("track %d: reached by stepping" % n)
-                self.status_at = 0
-                return "steps"
-            self.ip("#NXT" if n > current else "#PRE")
-            time.sleep(0.8)
-        raise RuntimeError("track_failed")
-
-    def goto_track_when_playing(self, n, timeout=45):
-        """After starting a disc image (about 15 s to load), jump to the requested track."""
-        deadline = time.time() + timeout
-        while time.time() < deadline:
-            time.sleep(1.5)
-            try:
-                tk = self.ip("#QTK") or ""
-                st = self.state()
-                if st in self.IDLE:               # IP control may say HOME MENU while the image plays
-                    st = self.http_activity(tk)[0] or st
-                m = re.search(r"(\d+)/(\d+)", tk)
-                if st == "PLAY" and m and int(m.group(1)) and int(m.group(2)):   # "01/04": zero-padded
-                    self.goto_track(n)
-                    return
-            except (OSError, RuntimeError, ValueError) as ex:
-                log("jump to track %d failed:" % n, repr(ex))
-                return
-        log("jump to track %d: the disc did not start" % n)
-
-    def play(self, album, disc=None, track=None, restart=False):
-        self.play_requested = time.time()    # holds the DR measurement off the disk while this starts
-        with Starting():                     # an operation of the play queue waits for this start (PlayQueue.ground)
-            return self.play_now(album, disc, track, restart)
-
-    def play_now(self, album, disc, track, restart):
-        QUEUE.cancel_start()                 # a play queue still starting from idle gives up: this request came later
-        self.check_input()                   # on another input nothing of ours plays: a full start, never a jump
-        if not album["discs"]:
-            return self.play_audio(album, track or 1)
-        if track and not restart and self.playing_disc(album, disc or 0):
-            self.goto_track(track)          # same disc already playing: just change track
-            return
-        name = album["discs"][disc or 0]["file"]
-        if DLNA_DISCS and self.play_disc_dlna(album, disc or 0, name):
-            self.now = {"album": album["id"], "disc": disc or 0, "startTrack": track or 1, "at": time.time(), "dlna": True}
-            self.status_at = 0
-            if track and track > 1:
-                threading.Thread(target=self.goto_track_when_playing, args=(track,), daemon=True).start()
-            return
-        self.play_requested = time.time()    # the NFS start comes late (after up to 90 s over DLNA)
-        self.prepare()
-        media_type = 1            # disc image: played like a disc (SACD)
-        folder = OPPO_MOUNT + "/" + album["dir"].replace(os.sep, "/")
-        names = self.list_folder(folder)
-        if name not in names:
-            log("not visible on the OPPO:", folder, "/", name, "(listed %d entries)" % len(names))
-            raise RuntimeError("not_found_on_oppo")
-        r = self.http("playnormalfile", {"path": folder + "/" + name, "index": names.index(name), "type": media_type,
-                                         "appDeviceType": 2, "extraNetPath": NFS_SERVER, "playMode": 0}, timeout=40)
-        if not r.get("success"):
-            raise RuntimeError("play_failed")
-        self.now = {"album": album["id"], "disc": (disc or 0) if media_type == 1 else None,
-                    "startTrack": track or 1, "at": time.time()}
-        self.status_at = 0
-        self.wait_started(25)          # a disc image loads for about 15 s
-        if media_type == 1 and track and track > 1:
-            threading.Thread(target=self.goto_track_when_playing, args=(track,), daemon=True).start()
-
-    def track_item(self, album, folder, name):
-        """One file of the player's playlist, with the fields the official app sends for an NFS file."""
-        play_url = folder + "/" + name
-        info = audio_info(os.path.join(MUSIC_ROOT, album["dir"], name))
-        cover = urllib.parse.quote(json.dumps({"type": 0, "fullName": play_url}, ensure_ascii=False))
-        return playlist_item(play_url, name, info.get("album") or album["title"], info.get("artist") or album["artist"],
-                             "http://%s:436/getUsbMediaCover?%s" % (self.host, cover))
-
-    def start_playlist(self, items, index, now, pause=2.0):
-        """initAndPlay items[index], then the whole list as the player's playlist (newTracks, then addTracks by 100).
-        now: what plays, kept once the player has the first item (with the playlist id). pause: the official app sends
-        the list 2 s later; a playlist that starts with the 0.5 s lead-in gets it at once (as in the test of
-        2026-11-22: the lead-in would end first)."""
-        playlist_id = str(int(time.time() * 1000))
-        args = {"connectId": self.connect_id(), "msgId": self.msg_id(), "appUuid": app_uuid(), "isRandom": False,
-                "playType": "initAndPlay", "playlistId": playlist_id, "index": index, "fileType": "0",
-                "totalCount": len(items)}
-        args.update({k: items[index][k] for k in ("playUrl", "id", "name", "album", "artist", "genre", "coverUrl",
-                                                  "artistId", "albumId", "duration", "itemType", "shareUrl",
-                                                  "patitionInfo", "deviceName")})
-        try:
-            log("initAndPlay", items[index]["name"], "->", self.http("playcontrolcommand", args, timeout=10))
-        except socket.timeout:
-            log("initAndPlay", items[index]["name"], "-> no answer (the official app does not wait for it)")
-        self.now = dict(now, playlistId=playlist_id, at=time.time())
-        self.status_at = 0
-        if pause:
-            time.sleep(pause)
-        for start in range(0, len(items), 100):
-            if start == 0:
-                cmd = {"connectId": self.connect_id(), "msgId": self.msg_id(), "sceneMode": "none", "appUuid": app_uuid(),
-                       "groupList": [], "command": "newTracks", "playlistId": playlist_id, "position": -1,
-                       "fileType": "0", "tracks": items[:100]}
-            else:
-                cmd = {"connectId": self.connect_id(), "msgId": self.msg_id(), "command": "addTracks",
-                       "playlistId": playlist_id, "position": start, "fileType": "0", "type": 0,
-                       "tracks": items[start:start + 100]}
-            code, reply = self.http_post("playlistcontrolcommand", cmd)
-            log(cmd["command"], len(cmd["tracks"]), "tracks ->", code, reply)
-            if code != 200:
-                break
-            time.sleep(0.5)
-        return playlist_id
-
-    def launch_playlist(self, items, index, now, pause=2.0, sent=None):
-        """A playlist of files from start to "it plays": start_playlist, then wait_started. The first start right after
-        the player woke from standby was accepted (initAndPlay and newTracks: success) and never played: the player
-        stayed on the silent lead-in at 0 s, and the very next start worked (2026-11-23). So a start that is not taken
-        is stopped (#STP, a short settle) and the same playlist is sent once more. Never when the start was cancelled
-        meanwhile: the stop key, or another play request (both leave halted_at). Never either unless the HTTP API
-        shows that the start was not taken (start_missed): wait_started also gives up when IP control does not answer.
-        sent (PlayQueue.start): called with the playlist id after each start_playlist, and with None before the
-        second try; when it answers False the caller's start was cancelled: nothing more is done here (False)."""
-        for last in (False, True):
-            since = time.time()
-            playlist_id = self.start_playlist(items, index, now, pause)
-            if sent and not sent(playlist_id):
-                return False
-            try:
-                self.wait_started(self.START_TIMEOUT)
-                return True
-            except RuntimeError:
-                if last or self.halted_at >= since or not self.start_missed(index):
-                    raise
-            log("start not taken: trying once more")
-            if sent and not sent(None):
-                return False
-            try:
-                self.ip("#STP")
-            except OSError as ex:
-                log("stop before the second try failed:", repr(ex))
-            time.sleep(self.RETRY_SETTLE)
-            if self.halted_at >= since:           # stopped, or something else was started, during the settle
-                raise RuntimeError("not_started")
-
-    def start_missed(self, index):
-        """wait_started gave up on the playlist started at item `index`: True only when the HTTP API shows that the
-        start was not taken: nothing plays, or the playlist still sits on its start item at 0 s. wait_started only
-        knows "it plays" through #QPL, so it gives up as well when IP control gives no usable answer while the
-        playlist plays; with no answer of the API either, or anything else playing, we cannot tell: an album that
-        plays must never be stopped and sent again (the rule of PlayQueue.busy)."""
-        state, kind, p = self.http_activity()
-        if state is None:
-            return True
-        if state == "UNKNOWN" or kind != "audio" or not isinstance(p, dict):
-            return False
-        return p.get("cur_idx") == index + 1 and not p.get("cur_time")
-
-    def play_audio(self, album, track):
-        """Audio files (FLAC, DSF…) the way the official app plays them from a network share on recent
-        firmware ("PlayAndSync"): /playcontrolcommand "initAndPlay", then the files as the player's playlist
-        (/playlistcontrolcommand "newTracks", then "addTracks" by 100). Starting them with /playnormalfile instead
-        froze the player. FLAC albums up to 96 kHz start with the silent lead-in (Silence): playlist [lead-in, start
-        track … last track], so the OPPO is gapless from the first change; the OPPO's index is then ours + 1. An album
-        with a file above 96 kHz is played as one continuous stream over DLNA instead (the OPPO pauses between 24/192
-        files); DSD and other files keep the plain playlist (initAndPlay the chosen file, the list 2 s later)."""
-        if not AUDIO_FILES:
-            raise RuntimeError("audio_files_disabled")
-        now = self.now
-        if now and now.get("kind") == "audio" and now.get("album") == album["id"]:
-            if now.get("mode") == "stream":
-                if STREAMS.jump(track - 1):           # same album streaming: seek to the track
-                    self.now = dict(self.now or now, startTrack=track, at=time.time())
-                    return
-            elif track in (now.get("order") or []):
-                try:
-                    busy = self.busy_state() in self.BUSY
-                except OSError:
-                    busy = False
-                if busy:                          # same album playing: jump inside the player's playlist
-                    self.play_index(now["playlistId"], (now.get("lead") or 0) + now["order"].index(track))
-                    self.now = dict(now, startTrack=track, at=time.time())
-                    return
-        entries = local_stream_entries(album)
-        if entries:
-            try:
-                session = STREAMS.start(LocalStream(album, entries), track - 1)
-            except RuntimeError as ex:
-                if str(ex) not in STREAM_FALLBACK:
-                    raise
-                log("no stream over DLNA (%s): the OPPO's own playlist instead (with its pauses between 24/192 files)" % ex)
-            else:
-                self.now = {"album": album["id"], "disc": None, "kind": "audio", "mode": "stream", "token": session.token,
-                            "order": [e["n"] for e in entries], "startTrack": track, "at": time.time()}
-                self.status_at = 0
-                return
-        self.prepare()
-        folder = OPPO_MOUNT + "/" + album["dir"].replace(os.sep, "/")
-        listed = {name for name, kind, sub in self.list_folder(folder, entries=True) if kind == 2}
-        tracks = [t for t in album["tracks"] if t["file"] in listed]
-        wanted = album["tracks"][track - 1]
-        if wanted not in tracks:
-            log("not visible on the OPPO:", folder, "/", wanted["file"],
-                "(%d of %d files listed)" % (len(tracks), len(album["tracks"])))
-            raise RuntimeError("not_found_on_oppo")
-        index = tracks.index(wanted)
-        lead = None
-        if wanted["file"].lower().endswith(".flac"):
-            fmt = flac_streaminfo(os.path.join(MUSIC_ROOT, album["dir"], wanted["file"]))
-            lead = Silence.item(fmt, album["title"], album["artist"]) if fmt else None
-        if lead:
-            tracks, index = tracks[index:], 0
-        items = ([lead] if lead else []) + [self.track_item(album, folder, t["file"]) for t in tracks]
-        self.launch_playlist(items, index, {"album": album["id"], "disc": None, "kind": "audio", "mode": "native",
-                                            "order": [t["n"] for t in tracks], "lead": 1 if lead else 0, "startTrack": track},
-                             pause=0 if lead else 2)
-
-    def previous_rebuilds(self, now):
-        """"previous" on the first track of a playlist that starts with the lead-in: the tracks before it are not in
-        the OPPO's playlist, so it is built again from the previous track. True when done (False: send #PRE)."""
-        try:
-            idx = (self.http("getmusicplayinfo", timeout=3).get("playinfo") or {}).get("cur_idx")
-        except (OSError, ValueError, AttributeError):
-            return False
-        order = now.get("order") or []
-        if not isinstance(idx, int) or not order or idx > (now.get("lead") or 0) + 1:
-            return False
-        if now.get("kind") == "tidal":
-            return TIDAL_PLAYER.previous(now)
-        album = LIB.album(now.get("album"))
-        if not album or order[0] <= 1:
-            return False
-        log("previous: playlist built again from track", order[0] - 1)
-        with Starting():
-            self.play_audio(album, order[0] - 1)
-        return True
-
-    def play_index(self, playlist_id, index):
-        """index: 0-based in the player's playlist (the lead-in included)."""
-        r = self.http("playcontrolcommand", {"connectId": self.connect_id(), "msgId": self.msg_id(), "playType": "play",
-                                             "playlistId": playlist_id, "index": index, "fileType": "0"}, timeout=10)
-        log("play index", index, "->", r)
-        self.status_at = 0
-
-    def send_tracks(self, playlist_id, command, position, tracks):
-        """One change of the playlist being played, as measured on 2026-11-22 (no interruption): "addTracks" inserts
-        tracks at the 0-based index position; "newTracks" with the playing playlist's own id replaces the whole list
-        (position -1) and keeps cur_idx, so the caller keeps every item up to the current one unchanged. True when
-        the player took it."""
-        cmd = {"connectId": self.connect_id(), "msgId": self.msg_id(), "appUuid": app_uuid(), "command": command,
-               "playlistId": playlist_id, "fileType": "0", "position": position, "tracks": tracks}
-        cmd.update({"sceneMode": "none", "groupList": []} if command == "newTracks" else {"type": 0})
-        code, reply = self.http_post("playlistcontrolcommand", cmd)
-        log(command, "at", position, len(tracks), "tracks ->", code, reply)
-        return code == 200 and reply.get("success") is not False
-
-    SACD_PRIORITY_OSD = 1520                     # "SACD Priority" in the player's setup menu labels
-    SACD_PRIORITIES = ["mch", "stereo", "cd"]    # its options, in order: Multi-Channel, Stereo, CD Mode
 
     def setup_item(self, osd_id, wait=8):
         """A setting of the player's setup menu, read like the official app: /getsetupmenu makes the player
@@ -2348,38 +1687,9 @@ class Oppo:
             raise RuntimeError("setup_unavailable")
         return {"menu": row[0], "options": row[1], "index": row[2], "value": row[3]}
 
-    def sacd_priority(self, fresh=False):
-        """Which area of a SACD the player plays: "mch" (multichannel), "stereo" or "cd" (the CD layer)."""
-        if fresh or not self.sacd or time.time() - self.sacd_at > 600:
-            self.sacd, self.sacd_at = self.setup_item(self.SACD_PRIORITY_OSD), time.time()
-        v = self.sacd["value"]
-        return self.SACD_PRIORITIES[v] if 0 <= v < len(self.SACD_PRIORITIES) else None
-
-    def set_sacd_priority(self, name):
-        """Change the setting like the official app (/setupsync: options sub-menu, parent menu and item,
-        option index). The player applies it when a disc starts: a disc image playing is restarted at the
-        same track."""
-        if name not in self.SACD_PRIORITIES:
-            raise ValueError("bad_priority")
-        if not self.sacd:
-            self.sacd_priority()
-        item, value = self.sacd, self.SACD_PRIORITIES.index(name)
-        r = self.http("setupsync", {"menu_id": item["options"], "parent_index": item["index"], "parent_id": item["menu"],
-                                    "value": value, "connectId": self.connect_id()}, timeout=10)
-        if not r.get("success"):
-            raise RuntimeError("setup_failed")
-        self.sacd = dict(item, value=value)
-        log("SACD priority:", name)
-        now = self.now
-        if now and now.get("disc") is not None:
-            album = LIB.album(now["album"])
-            st = self.get_status()
-            if album and st.get("state") in self.BUSY:
-                self.play(album, now["disc"], st.get("track") or None, restart=True)
-                return True
-        return False
-
     def key(self, name):
+        """A transport or repeat key by name ("play", "stop", "repeat_all"…; "toggle": play or pause as the player is),
+        else a key of the remote by its IP control code (remote_key)."""
         commands = {"play": "#PLA", "pause": "#PAU", "next": "#NXT", "prev": "#PRE", "stop": "#STP",
                     # repeat modes (#SRP): one track, whole disc, off, shuffle, random
                     "repeat_one": "#SRP TT", "repeat_all": "#SRP ALL", "repeat_off": "#SRP OFF",
@@ -2390,46 +1700,9 @@ class Oppo:
             return self.remote_key(name)
         if name not in commands:
             raise ValueError("unknown_key")
-        now = self.now
-        if name == "stop":
-            self.halted_at = time.time()          # a playlist start still waiting to play is not sent again
-        if now and now.get("kind") == "queue" and name in ("pause", "next", "prev", "stop"):
-            QUEUE.touched()                       # no early jump of the play queue across this key
-        if now and now.get("kind") == "queue" and now.get("mode") == "stream" and name in ("next", "prev"):
-            reply = "OK" if QUEUE.stream_key(name) else "ER"    # the item after or before in the list as it is now
-            self.status_at = 0
-            return reply
-        if now and now.get("mode") == "stream" and name in ("play", "pause", "next", "prev", "stop"):
-            reply = STREAMS.key(name)             # our continuous stream: the DLNA renderer
-            if name == "stop":
-                TIDAL_PLAYER.stop()
-                self.now = None
-            self.status_at = 0
-            return reply
-        if now and now.get("kind") == "queue" and name in ("next", "prev") and QUEUE.key(name):
-            self.status_at = 0                    # the play queue sent its own jump (a changed next item, the first item)
-            return "OK"
-        if name == "prev" and now and now.get("lead") and self.previous_rebuilds(now):
-            self.status_at = 0
-            return "OK"
         reply = self.ip(commands[name])
-        if name == "stop":
-            self.stop_starting()
-            self.now = None
         self.status_at = 0
         return reply
-
-    @staticmethod
-    def stop_starting():
-        """STOP while no stream of ours is in OPPO.now: a stream start may be under way (OPPO.now is only set once it
-        plays, and the start's own stop of what played has cleared it). STREAMS.stop supersedes it at any step (the token
-        before the stream is sent, the generation after) and stops the renderer once our stream is loaded; IP control
-        STOP does not stop a DLNA file. The same goes for a play queue starting from idle (PlayQueue.cancel_start)."""
-        TIDAL_PLAYER.stop()
-        QUEUE.release(OPPO.now)
-        QUEUE.cancel_start()
-        if STREAMS.starting is not None or STREAMS.current is not None:
-            STREAMS.stop()
 
     pure = None                                  # Pure Audio as the last #PUR answered (no query exists): None unknown
 
@@ -2461,20 +1734,9 @@ class Oppo:
 
     def remote_key(self, code):
         """A key of the OPPO remote: IP control "#CODE"; if refused, /sendremotekey like the official app.
-        Power on (POW, PON) also wakes the HTTP interface. Our continuous stream takes the transport keys itself
-        (IP control does not drive a DLNA file), "previous" keeps the lead-in rules, and next / previous of the play
-        queue go through its own rules (PlayQueue.key)."""
-        now = self.now
-        transport = {"PLA": "play", "PAU": "pause", "NXT": "next", "PRE": "prev", "STP": "stop"}
-        if now and code in transport and (now.get("mode") == "stream" or (code == "PRE" and now.get("lead"))
-                                          or (now.get("kind") == "queue" and code in ("NXT", "PRE"))):
-            return self.key(transport[code])
+        Power on (POW, PON) also wakes the HTTP interface."""
         if code in ("POW", "PON"):
             self.notify_login()
-        if code == "STP":
-            self.halted_at = time.time()
-        if now and now.get("kind") == "queue" and code in ("PAU", "STP"):
-            QUEUE.touched()                       # as in key(); NXT and PRE of the play queue went through it above
         try:
             reply = self.ip("#" + code) or ""
             if code == "PUR":
@@ -2489,138 +1751,19 @@ class Oppo:
                 reply = "OK" if r.get("success") else (reply or "ER")
             except OSError:
                 pass
-        if code == "STP":
-            self.stop_starting()
-            self.now = None
         self.status_at = 0
         return reply
 
-    def seek(self, seconds):
-        """Go to a position in the current track, like the official app's seek bar (/setplaytime, h/m/s).
-        If the player refuses it, IP control "#SRH C h:mm:ss" (time in the current chapter or track)."""
-        seconds = max(0, int(seconds))
-        now = self.now
-        if now and now.get("mode") == "stream":
-            STREAMS.seek_in_track(seconds)
-            self.status_at = 0
-            return
-        if now and now.get("kind") == "queue":
-            QUEUE.touched()                       # no early jump of the play queue on the position before this seek
-        h, m, s = seconds // 3600, seconds // 60 % 60, seconds % 60
-        try:
-            ok = bool(self.http("setplaytime", {"h": h, "m": m, "s": s}, timeout=6).get("success"))
-        except OSError:
-            ok = False
-        if not ok:
-            reply = self.ip("#SRH C %d:%02d:%02d" % (h, m, s), timeout=6) or ""
-            if not reply.startswith("OK"):
-                raise RuntimeError("seek_failed")
-        self.status_at = 0
-
-    def audio_status(self, st, now, p=None):
-        """Track, times and title of an audio playlist we started (local files or the Tidal cache), from
-        /getmusicplayinfo: cur_idx is 1-based, and the silent lead-in, when the playlist starts with it, is 1."""
-        if p is None:
-            try:
-                p = self.http("getmusicplayinfo", timeout=3).get("playinfo") or {}
-            except (OSError, ValueError):
-                return
-        order, idx, lead = now.get("order") or [], p.get("cur_idx"), now.get("lead") or 0
-        QUEUE.follow(now, p)                      # the play queue's picture of this playlist, when it has one
-        cur, total, title, k = p.get("cur_time"), p.get("total_time"), (p.get("id3info") or {}).get("title"), None
-        if isinstance(idx, int) and 0 < idx <= len(order) + lead:
-            k = order[max(0, idx - 1 - lead)]
-            if idx <= lead:                       # the lead-in: its start track comes next
-                cur, total, title = 0, None, None
-        elif order:
-            # no cur_idx (an answer during a track change): #QTK n/total is the player's own index, the lead-in included
-            n = st.get("track")
-            if isinstance(n, int) and 0 < n and st.get("tracks") == len(order) + lead:
-                k = order[max(0, n - 1 - lead)]
-            elif lead or now.get("kind") == "tidal":
-                st["track"] = st["tracks"] = None     # not our playlist's numbering: nothing rather than a wrong track
-        if isinstance(cur, int):
-            st["elapsed"] = cur
-            st["remaining"] = max(0, total - cur) if isinstance(total, int) and total else None
-        if now.get("kind") == "tidal":
-            if k is not None:
-                TIDAL_PLAYER.describe(st, now, k)
-            return
-        album = LIB.album(now["album"])
-        if k is not None:
-            st["track"], st["tracks"] = k, (len(album["tracks"]) if album and lead else len(order))
-        if album and st["track"] and st["track"] <= len(album["tracks"]):
-            st["signal"] = file_signal(os.path.join(MUSIC_ROOT, album["dir"], album["tracks"][st["track"] - 1]["file"]))
-        renamed = (Edits.get(album["id"]).get("tracks") or {}).get("f:%d" % st["track"]) if album and st["track"] else None
-        if renamed:
-            title = renamed
-        if not title and album and st["track"] and st["track"] <= len(album["tracks"]):
-            title = album["tracks"][st["track"] - 1]["title"]
-        st["title"] = title or os.path.splitext(os.path.basename(p.get("file_path") or ""))[0] or None
-
-    def stream_status(self, st, now):
-        """Track and times of our continuous stream, from the DLNA renderer's position. While it gives none (a stream sent,
-        a seek), what the last status said of the same album, never the renderer's own numbers (the position in the
-        whole stream)."""
-        where = STREAMS.where()
-        if not where:
-            prev = self.status or {}
-            same = (prev.get("now") or {}).get("album") == now.get("album") and (prev.get("now") or {}).get("kind") == now.get("kind")
-            for k in ("track", "tracks", "title", "signal", "elapsed", "remaining"):
-                st[k] = prev.get(k) if same else None
-            return
-        pos, elapsed, length = where
-        st["elapsed"], st["remaining"] = int(elapsed), max(0, int(round(length - elapsed)))
-        if now.get("kind") == "tidal":
-            TIDAL_PLAYER.describe(st, now, pos)
-            return
-        album = LIB.album(now["album"])
-        if not album or not 0 <= pos < len(album["tracks"]):
-            return
-        t = album["tracks"][pos]
-        st["track"], st["tracks"] = t["n"], len(album["tracks"])
-        path = os.path.join(MUSIC_ROOT, album["dir"], t["file"])
-        st["signal"] = file_signal(path)
-        st["title"] = ((Edits.get(album["id"]).get("tracks") or {}).get("f:%d" % t["n"]) or audio_info(path).get("title")
-                       or t["title"])
-
-    def playing_info(self):
-        """Title / album / artist of what plays when it was not started from this page (disc, or the
-        OPPO's own menus), from the HTTP API like the official app. Cached a few seconds."""
-        if time.time() - self.info_at < 5:
-            return self.info
-        info = None
-        try:
-            g = self.http("getglobalinfo", timeout=3)
-            kind = g.get("cur_media_type")
-            if g.get("is_disc_playing") and kind in (6, 7, 8, 9):
-                endpoint = {6: "getcddadiscinfo", 7: "getsacddiscinfo", 8: "gethdcddiscinfo", 9: "getdtscddiscinfo"}[kind]
-                r = self.http(endpoint, timeout=3)
-                d, t = r.get("discInfo") or {}, r.get("trackInfo") or {}
-                info = {"title": t.get("trackTitle") or d.get("trackTitle"), "album": d.get("discTitle") or t.get("trackAlbum"),
-                        "artist": d.get("discArtist") or t.get("trackPerformer"), "kind": t.get("trackType")}
-            elif g.get("is_audio_playing"):
-                p = self.http("getmusicplayinfo", timeout=3).get("playinfo") or {}
-                id3 = p.get("id3info") or {}
-                name = os.path.splitext(os.path.basename(p.get("file_path") or ""))[0]
-                info = {"title": id3.get("title") or name or None, "album": id3.get("album"), "artist": id3.get("artist"),
-                        "kind": None}
-        except (OSError, ValueError, AttributeError):
-            info = None
-        self.info, self.info_at = info, time.time()
-        return info
-
     def get_status(self):
-        """Shared, at most every 1.5 s: transport state, track x/y and times, from IP control. source: the input the
-        player is on ({"id", "name"}; None in standby, when it is not reachable or does not say). On another input
-        than its own, state is "INPUT" and now is None: what #QPL answers there (PLAY on the digital inputs) is not a
-        playback of ours."""
+        """Shared, at most every 1.5 s: reachable, the transport state (IP control, corrected by the HTTP API) and source,
+        the input the player is on ({"id", "name"}; None in standby, when it is not reachable or does not say). On
+        another input than its own, state is "INPUT": what #QPL answers there (PLAY on the digital inputs) is not a
+        playback. The USB player's status takes reachable and source; the DR measure waits while state is busy (a disc,
+        a film played by the OPPO itself)."""
         with self.status_lock:
             if time.time() - self.status_at < 1.5:
                 return self.status
-            before = self.now
-            st = {"reachable": False, "state": None, "track": None, "tracks": None, "elapsed": None,
-                  "remaining": None, "title": None, "repeat": None, "signal": None, "now": before, "source": None}
+            st = {"reachable": False, "state": None, "source": None}
             try:
                 # In standby the OPPO answers none of these queries, and an oppo-multiplexer waits 10 s for
                 # each one, holding up the other controllers (the remote's "power on" failed behind them).
@@ -2636,161 +1779,51 @@ class Oppo:
                             log("the OPPO is on with its HTTP interface closed: announcing ourselves (it opens port 436)")
                             self.notify_login()
                     raise OSError("player off, HTTP port closed")
-                # Standby is reported as before (not reachable), so that the page does not show the
-                # last album as playing.
+                # Standby is reported as not reachable.
                 power = self.ip("#QPW", timeout=3)
                 if not (power or "").endswith("ON"):
                     if power is not None:
                         self.forget_source()                  # standby: asked again as soon as the player is back
                     raise OSError("player off or not answering (#QPW: %s)" % power)
                 # The input (#QIS) comes right after #QPL on the same connection, and nothing more is asked on
-                # another input than the player's own (on_input): the track and the times are not used then, and
+                # another input than the player's own (on_input): the track and its time are not used then, and
                 # whether the player answers these queries there is not known (it ignored #QHS during music, which
                 # held an oppo-multiplexer 10 s per query). A player that does not answer #QIS is asked the rest on a
-                # second connection, and is then left alone for a while (keep_source).
+                # second connection, and is then left alone for a while (keep_source). #QTK and #QCE tell a disc
+                # that plays or is paused when #QPL is wrong about it (http_activity, disc_state).
                 asked = bool(self._source) or time.time() >= self.source_until
-                rest = ("#QTK", "#QCE", "#QCR", "#QRP")
+                rest = ("#QTK", "#QCE")
                 replies = self.ip("#QPL", *((("#QIS",) if asked else ()) + rest), timeout=3, until=self.on_input)
-                state, qis, (tk, ce, cr, rp) = replies[0], replies[1] if asked else None, replies[-4:]
+                state, qis, (tk, ce) = replies[0], replies[1] if asked else None, replies[-2:]
                 st["reachable"] = state is not None
                 source = None
                 if asked and state is not None:
                     source = self.keep_source(qis)
                     if qis is None:
-                        tk, ce, cr, rp = self.ip(*rest, timeout=3)
+                        tk, ce = self.ip(*rest, timeout=3)
                     elif source and source["id"]:
-                        tk = ce = cr = rp = None
+                        tk = ce = None
                 st["source"] = source
                 state = (state or "").replace("OK ", "", 1)
-                playinfo, confirmed_idle = None, False
                 if state and source and source["id"]:
-                    # Another input than the player's own: nothing of ours plays, whatever #QPL answers (PLAY on the
-                    # digital inputs, HOME MENU on the HDMI ones). What we had started before the switch is over; not
-                    # what was started a moment ago: a start whose "#SIS 0" was refused goes on, and the player goes
-                    # back to its own input by itself once it plays.
+                    # Another input than the player's own: the player plays nothing, whatever #QPL answers (PLAY on
+                    # the digital inputs, HOME MENU on the HDMI ones).
                     state = self.INPUT
-                    self.idle_since = None
-                    if before and time.time() - (before.get("at") or 0) > self.SOURCE_GRACE:
-                        self.left_player(before, source)
                 if state in self.IDLE:
-                    # IP control may be wrong (screen saver, after next / previous, a disc image starting)
-                    real, kind, playinfo = self.http_activity(tk)
+                    # IP control may be wrong (screen saver, a disc starting)
+                    real, kind, _ = self.http_activity(tk)
                     if real == "UNKNOWN":         # keep what was shown before this unanswered check
                         previous = (self.status or {}).get("state")
                         real = previous if previous in ("PLAY", "PAUSE") else None
                     elif kind == "disc":
                         real = self.disc_state(ce)
-                    elif real is None:
-                        confirmed_idle = True
                     if real:
                         state = real
-                now = self.now
-                if now and now.get("mode") == "stream" and state in self.IDLE + ("PLAY", "PAUSE"):
-                    real = STREAMS.transport()    # our WAV over DLNA: the renderer knows
-                    if real in ("PLAY", "PAUSE"):
-                        state, confirmed_idle = real, False
-                    elif real is None and state in self.IDLE:
-                        confirmed_idle = True
                 st["state"] = state or None
-                if state in ("PLAY", "PAUSE", "FFWD", "FREV", "SFWD", "SREV", "STEP"):
-                    self.idle_since = None
-                    m = re.search(r"(\d+)/(\d+)", tk or "")
-                    if m:
-                        st["track"], st["tracks"] = int(m.group(1)), int(m.group(2)) or None
-                    # On a SACD, #QCE / #QCR are the current track's elapsed / remaining time (#QEL / #QRE: whole disc).
-                    st["elapsed"], st["remaining"] = hms(ce), hms(cr)
-                    # "#QRP": "OK 00 Off", "01 Repeat One", "02 Repeat Chapter", "03 Repeat All", "04 Repeat Title",
-                    # "05 Shuffle", "06 Random"
-                    m = re.search(r"OK (\d\d)", rp or "")
-                    if m:
-                        st["repeat"] = {0: "off", 1: "one", 2: "one", 3: "all", 4: "one", 5: "shuffle",
-                                        6: "random"}.get(int(m.group(1)))
-                    now = self.now
-                    album = LIB.album(now["album"]) if now and now.get("disc") is not None else None
-                    if album and st["track"]:
-                        tracks = disc_tracks(album, now["disc"])
-                        if 0 < st["track"] <= len(tracks):
-                            st["title"] = tracks[st["track"] - 1]["title"]
-                    if album:
-                        # SACD: what the player decodes ("DSD 5.1", "DSD 2.0": the area depends on its
-                        # SACD Priority setting). Answered at once while a disc plays.
-                        qat = (self.ip("#QAT", timeout=3) or "").replace("OK", "", 1).strip()
-                        if qat and not qat.startswith("ER"):
-                            st["signal"] = re.sub(r"\s*\d+/\d+\s*", " ", qat).strip()
-                    if now and now.get("kind") == "queue":
-                        QUEUE.status(st, now, playinfo)    # its own streams too (stage B)
-                    elif now and now.get("mode") == "stream":
-                        self.stream_status(st, now)
-                    elif now and now.get("kind") in ("audio", "tidal"):
-                        self.audio_status(st, now, playinfo)
-                    elif not now:
-                        st["info"] = self.playing_info()
-                elif state in ("STOP", "FULL STOP", "HOME MENU", "MEDIA CENTER", "NO DISC", "SCREEN SAVER", "CLOSE", "OFF"):
-                    # Forget the album only once the HTTP API has said for 10 s that nothing plays (IP control
-                    # alone is not trusted any more), and not while a disc image loads (~15 s)
-                    if confirmed_idle or state == "OFF":
-                        self.idle_since = self.idle_since or time.time()
-                    else:
-                        self.idle_since = None
-                    if self.now and time.time() - self.now.get("at", 0) > 40 and self.idle_since \
-                            and time.time() - self.idle_since >= 10:
-                        if self.now.get("kind") == "tidal":
-                            TIDAL_PLAYER.release(self.now)   # stopped on the player: that queue stops caching (not
-                                                             # a new one starting meanwhile)
-                        elif self.now.get("kind") == "queue":
-                            QUEUE.release(self.now)
-                        self.now = None
             except OSError:
                 pass
-            st["now"] = QUEUE.present(self.now)   # a play queue shows its current item as the album or Tidal queue it is from
-            if st["state"] == self.INPUT:
-                st["now"] = None                  # also when a start set OPPO.now during this look at the player
-            st["denon"] = DENON.view() if DENON else None
-            st["volume"] = volume_view()
-            st["pure"] = self.pure if st.get("reachable") else None
-            st["chain"] = signal_chain(st) if st.get("state") in ("PLAY", "PAUSE") else None
-            st["alert"] = SOUND_WATCH.update(st) if VIDINFO_PORT else None
-            if st["now"] and st["now"].get("kind") == "tidal":
-                st["album"] = TIDAL_PLAYER.status_album(st["now"], st)
-            else:
-                album = LIB.album(st["now"]["album"]) if st["now"] else None
-                st["album"] = {"id": album["id"], "title": album["title"], "artist": album["artist"],
-                               "cover": bool(album["cover"])} if album else None
             self.status, self.status_at = st, time.time()
             return st
-
-
-def parse_file_list(data):
-    return [name for name, kind, sub in parse_file_entries(data)]
-
-
-def parse_file_entries(data):
-    """getfilelist answer: "FLAG", then per entry: name (uint32 LE length + UTF-8), kind (1 folder, 2 file),
-    sub-type (file: 0 audio, 1 video/disc image, 2 picture; folder: 5), then for audio files two more strings
-    (artist, album). It ends with two uint32 counters. Returns [(name, kind, sub-type)]."""
-    names, p = [], 4 if data[:4] == b"FLAG" else 0
-
-    def text():
-        nonlocal p
-        n = int.from_bytes(data[p:p + 4], "little")
-        value = data[p + 4:p + 4 + n].decode("utf-8", "replace")
-        p += 4 + n
-        return value
-
-    while p + 12 <= len(data):
-        n = int.from_bytes(data[p:p + 4], "little")
-        if n <= 0 or n > 1024 or p + 12 + n > len(data):
-            break
-        name = text()
-        kind, sub = int.from_bytes(data[p:p + 4], "little"), int.from_bytes(data[p + 4:p + 8], "little")
-        p += 8
-        names.append((name, kind, sub))
-        if kind == 2 and sub == 0:
-            text()
-            text()
-        elif kind not in (1, 2) or (kind == 2 and sub not in (1, 2)):
-            break  # unknown layout: stop rather than misread
-    return names
 
 
 def hms(reply):
@@ -2808,8 +1841,8 @@ def local_ip(peer):
 
 
 if not APP_ADDRESS and SETTINGS["pi_host"]:
-    # the Pi without an NFS share nor an address set: the one this service reaches the Pi from (right with the host's
-    # network; a bridged container needs the address set)
+    # no address set: the one this service reaches the Pi from (right with the host's network; a bridged container
+    # needs the address set)
     APP_ADDRESS = local_ip(SETTINGS["pi_host"].rpartition(":")[0] or SETTINGS["pi_host"])
     if not ENV("DLNA_BASE", ""):
         DLNA_BASE = "http://%s:%d" % (APP_ADDRESS, PORT)
@@ -2817,1256 +1850,6 @@ if not APP_ADDRESS and SETTINGS["pi_host"]:
 
 OPPO = Oppo(OPPO_HOST)
 
-
-# -------------------------------------------------------------------- silent lead-in and continuous streams
-
-NATIVE_MAX_RATE = 96000          # above, files play as one continuous stream (the OPPO pauses between 24/192 files)
-
-
-def playlist_item(play_url, name, album, artist, cover_url=""):
-    """One item of the OPPO's playlist with the fields the official app sends: a file of the NFS share (path under the
-    mount point) or a link (http://…)."""
-    nfs = play_url.startswith(OPPO_MOUNT + "/")
-    return {"playUrl": play_url, "appUuid": app_uuid(),
-            "id": play_url.replace(OPPO_MOUNT, NFS_SERVER + "/" + NFS_EXPORT, 1) if nfs else play_url,
-            "name": name, "album": album or "", "artist": artist or "", "genre": "Unknown genre", "coverUrl": cover_url or "",
-            "index": 0, "artistId": 0, "albumId": 0, "duration": 0, "itemType": "23", "shareUrl": "",
-            "mediaType": 0, "canPlay": True, "patitionInfo": "", "deviceName": "", "isMQA": False}
-
-
-class Silence:
-    """Silent FLAC files of 0.5 s served at /silence/<rate>-<bits>-<channels>.flac: the first item of the OPPO playlists
-    of files (Tidal cache, local albums up to 96 kHz). The OPPO prepares the next file only once a playlist has changed
-    track (measured 2026-11-22): after this lead-in it is gapless from the first real change. A link is fine for it
-    (the tracks themselves must be files). Made once per format by ffmpeg, kept in DATA_DIR/silence."""
-    SECONDS = 0.5
-    DIR = os.path.join(DATA_DIR, "silence")
-    NAME_RE = re.compile(r"^(32000|44100|48000|88200|96000)-(16|24)-([1-8])\.flac$")
-    LAYOUTS = {1: "mono", 2: "stereo", 3: "3.0", 4: "quad", 5: "5.0", 6: "5.1", 7: "6.1", 8: "7.1"}
-    lock = threading.Lock()
-
-    @classmethod
-    def name(cls, fmt):
-        """File name for a first track of this format ({rate, bits, channels}), None when there is none."""
-        name = "%d-%d-%d.flac" % (fmt.get("rate") or 0, 16 if (fmt.get("bits") or 16) <= 16 else 24, fmt.get("channels") or 2)
-        return name if cls.NAME_RE.match(name) else None
-
-    @classmethod
-    def path(cls, name):
-        """The file, made when missing; None for an unknown name or without ffmpeg."""
-        m = cls.NAME_RE.match(name or "")
-        if not m:
-            return None
-        path = os.path.join(cls.DIR, name)
-        with cls.lock:
-            if os.path.isfile(path):
-                return path
-            if not DR.ensure_ffmpeg():
-                return None
-            rate, bits, channels = int(m.group(1)), int(m.group(2)), int(m.group(3))
-            part = path + ".part"
-            try:
-                os.makedirs(cls.DIR, exist_ok=True)
-                subprocess.run([DR.ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi",
-                                "-i", "anullsrc=r=%d:cl=%s" % (rate, cls.LAYOUTS[channels]), "-t", str(cls.SECONDS), "-c:a", "flac"]
-                               + (["-sample_fmt", "s16"] if bits == 16 else ["-sample_fmt", "s32", "-bits_per_raw_sample", "24"])
-                               + ["-f", "flac", part], check=True, capture_output=True, timeout=60)
-                os.replace(part, path)
-            except (OSError, subprocess.SubprocessError) as ex:
-                log("cannot make the silent lead-in", name, repr(ex))
-                return None
-            return path
-
-    @classmethod
-    def item(cls, fmt, album, artist):
-        """The lead-in's playlist item for a first track of this format; None: no lead-in."""
-        name = cls.name(fmt)
-        if not name or not cls.path(name):
-            return None
-        return playlist_item(DLNA_BASE + "/silence/" + name, "silence", album, artist)
-
-
-def local_stream_entries(album):
-    """A local album played as continuous streams over DLNA: its tracks as stream entries, FLAC (decoded to PCM, exact
-    lengths from STREAMINFO) and DSF (their DSD joined byte for byte). STREAM_ALL off: only an album of FLAC files with
-    one above 96 kHz. None: the OPPO's own playlist (another kind of file, a header that cannot be read)."""
-    entries, high = [], False
-    for i, t in enumerate(album["tracks"]):
-        path = os.path.join(MUSIC_ROOT, album["dir"], t["file"])
-        name = t["file"].lower()
-        si = (flac_streaminfo(path) if name.endswith(".flac") else
-              dsf_streaminfo(path) if name.endswith(".dsf") and STREAM_ALL else None)
-        if not si or not si["samples"]:
-            return None
-        high |= si["rate"] > NATIVE_MAX_RATE and not si.get("dsd")
-        entries.append(dict(si, pos=i, n=t["n"], path=path))
-    return entries if high or STREAM_ALL else None
-
-
-class LocalStream:
-    """A local album as the source of a continuous stream (positions: indexes of its tracks)."""
-    def __init__(self, album, entries):
-        self.entries, self.count = entries, len(entries)
-        self.title, self.artist, self.album = album["title"], album["artist"], album["title"]
-        self.cover = DLNA_BASE + "/api/cover/%s?s=600" % album["id"] if album.get("cover") else ""
-
-    def entry(self, pos, wait=False):
-        return self.entries[pos] if 0 <= pos < self.count else None
-
-    def path(self, pos, timeout):
-        return self.entries[pos]["path"]
-
-
-WAV_SUBTYPE_PCM = bytes.fromhex("0100000000001000800000aa00389b71")
-WAV_MASKS = {1: 0x4, 2: 0x3, 3: 0x7, 4: 0x33, 5: 0x37, 6: 0x3F, 7: 0x70F, 8: 0x63F}
-
-
-def wav_header(rate, channels, bits, samples):
-    """RIFF/WAVE header, WAVE_FORMAT_EXTENSIBLE (what the OPPO's renderer played in the test of 2026-11-22)."""
-    block = channels * bits // 8
-    data = samples * block
-    fmt = struct.pack("<HHIIHHHHI16s", 0xFFFE, channels, rate, rate * block, block, bits, 22, bits,
-                      WAV_MASKS.get(channels, 0), WAV_SUBTYPE_PCM)
-    riff = 4 + 8 + len(fmt) + 8 + data
-    return (b"RIFF" + struct.pack("<I", min(riff, 0xFFFFFFFF)) + b"WAVE" + b"fmt " + struct.pack("<I", len(fmt)) + fmt
-            + b"data" + struct.pack("<I", min(data, 0xFFFFFFFF)))
-
-
-class Session:
-    """What StreamSession (PCM in a WAV) and DsdSession (DSD in a DSF) share: the entries of one stream (tracks, or a
-    part of a track longer than a stream: offset, its first sample in the track), each with its source position, its
-    length in the stream, the whole track's length, a late flag and, for DSF, where the file's data starts; starts: where
-    each entry starts in the stream. The lists change while the stream plays, always under cond, and the readers (HTTP
-    ranges, resolve) take an entry's values under cond (entry_at):
-    - resolve() gives a late entry its exact length (Tidal: the manifests are asked while the stream plays; see
-      StreamSession);
-    - cut(i) ends the stream before entry i (another format, no room left, the play queue changed);
-    - extend() appends entries of the stream's format, remap() gives the entries a newer source: an open stream (the play
-      queue's, declared with SLACK s of room past its content) takes the tracks added to the queue while it plays,
-      gapless, as long as no reader has gone where they go (reach: the last entry a reader started; silence_from: the
-      first sample served as silence past the real end).
-    The header keeps the length declared at the start (declared), never shorter than the content: past the real end
-    comes silence, and the player moves on at the real end (StreamPlayer.watch)."""
-    WAIT = 90
-    SLACK = 7200            # s of room past the content of an open stream (the WAV's 32-bit sizes may allow less)
-    LISTS = ("positions", "samples", "offsets", "totals", "late", "datas")
-
-    def setup(self, source, entries):
-        self.token = uuid.uuid4().hex
-        self.source, self.cond = source, threading.Condition()
-        for name in self.LISTS:
-            setattr(self, name, [])
-        self.take(entries)
-        self.restart()
-        self.epoch, self.reach, self.silence_from = 0, -1, None
-        self.missing, self.waited = set(), set()
-        self.loaded = None                          # when it was sent to the renderer (StreamPlayer.load)
-        self.edited = None                          # cut after a reader had gone past (see StreamPlayer.watch)
-        self.alive, self.resolver = None, None
-        self.requests = 0                           # HTTP requests of the renderer (the first ones are logged)
-        self.served, self.served_at = 0, 0.0        # bytes sent to the renderer, and when last (see flowing)
-        self.flow_noted = False
-        self.end = self.positions[-1] + 1           # the track after the last one ("next")
-        cut = self.offsets[-1] + self.samples[-1]
-        self.follow = (self.positions[-1], cut) if cut < self.totals[-1] else (self.end, 0)   # where the next stream starts
-
-    def take(self, entries):
-        """Appends entries to the lists (their lengths in whole grains: DSD in bytes of 8 samples)."""
-        g = self.GRAIN
-        for e in entries:
-            self.positions.append(e["pos"])
-            self.samples.append(int(e["samples"]) // g * g)
-            self.offsets.append(int(e.get("offset") or 0) // g * g)
-            self.totals.append(int(e.get("total") or e["samples"]))
-            self.late.append(bool(e.get("late")))
-            self.datas.append(int(e.get("data") or 0))
-
-    def restart(self):
-        """starts and resolved (the entries before it have their exact lengths) from the lists."""
-        starts = [0]
-        for n in self.samples:
-            starts.append(starts[-1] + n)
-        self.starts = starts
-        self.resolved = next((i for i, late in enumerate(self.late) if late), len(self.late))
-
-    def pending(self):
-        return sum(self.late)
-
-    def flowing(self):
-        """The renderer reads the stream's sound (over 1 MB sent, the last bytes less than 3 s ago): it plays it, whatever
-        its transport state says. On 2026-11-24, after the receiver on HDMI 2 was switched on, the renderer played a
-        stream (the audio driver's "Real Play Notify" 2.4 s after the start) but never reported PLAYING: the start
-        took it for failed after 20 s and replaced it by the OPPO's own playlist (33 s in all)."""
-        return self.served > 1_000_000 and time.time() - self.served_at < 3
-
-    def length(self):
-        """The stream's length in seconds as known now (the real one once every length is exact)."""
-        return self.starts[-1] / self.rate
-
-    def tail(self):
-        """The real end is known and silence follows it (lengths learned while it played, a cut, an open stream)."""
-        return self.resolved >= len(self.samples) and self.starts[-1] < self.declared
-
-    def past_end(self, seconds):
-        """The renderer at seconds plays the silence after the real end."""
-        return self.tail() and seconds >= self.length() + 1
-
-    def start_of(self, i):
-        return self.starts[i] / self.rate
-
-    def length_of(self, i):
-        return self.samples[i] / self.rate
-
-    def index_at(self, seconds):
-        i = bisect.bisect_right(self.starts, int(seconds * self.rate)) - 1
-        return max(0, min(i, len(self.samples) - 1))
-
-    def exact_upto(self, i, timeout=None):
-        """Waits until entries 0..i have their exact lengths; False when not in time."""
-        with self.cond:
-            return self.cond.wait_for(lambda: self.resolved > i or i >= len(self.samples), timeout or self.WAIT)
-
-    def cut(self, i):
-        """The stream ends before entry i (under cond): the next stream starts there."""
-        self.end = self.positions[i]
-        self.follow = (self.end, 0)
-        for name in self.LISTS:
-            del getattr(self, name)[i:]
-        self.restart()
-        self.cond.notify_all()
-
-    def remap(self, source, positions):
-        """The entries are read from source from here, at these positions (under cond)."""
-        self.source, self.positions = source, list(positions)
-        self.end = self.positions[-1] + 1
-        cut = self.offsets[-1] + self.samples[-1]
-        self.follow = (self.positions[-1], cut) if cut < self.totals[-1] else (self.end, 0)
-        self.epoch += 1
-        self.cond.notify_all()
-
-    def extend(self, entries):
-        """Appends entries of the stream's format, after its last one (under cond; see the class)."""
-        self.take(entries)
-        self.restart()
-        self.end = self.positions[-1] + 1
-        self.follow = (self.end, 0)
-        self.epoch += 1
-        self.ensure_resolver()
-        self.cond.notify_all()
-
-    def entry_at(self, sample):
-        """(i, position, source, start, stop, offset, data) of the entry holding sample, once the lengths before it are
-        exact; None past the real end (silence). Notes reach and silence_from."""
-        with self.cond:
-            deadline = time.time() + self.WAIT
-            while True:
-                i = bisect.bisect_right(self.starts, sample) - 1
-                if i < self.resolved:
-                    self.reach = max(self.reach, i)
-                    return (i, self.positions[i], self.source, self.starts[i], self.starts[i + 1], self.offsets[i],
-                            self.datas[i])
-                if self.resolved >= len(self.samples):
-                    self.silence_from = sample if self.silence_from is None else min(self.silence_from, sample)
-                    return None
-                left = deadline - time.time()
-                if left <= 0:
-                    log("stream: exact lengths not known in time: the stream ends at track %d"
-                        % (self.positions[self.resolved] + 1))
-                    self.cut(self.resolved)
-                    continue
-                self.cond.wait(min(left, 1.0))
-
-    def ensure_resolver(self):
-        """Under cond: the resolver thread runs while late entries are pending (started again when extend adds some)."""
-        if self.alive and self.resolver is None and self.resolved < len(self.samples):
-            self.resolver = threading.Thread(target=self.resolve, daemon=True)
-            self.resolver.start()
-
-    def resolve(self):
-        """Asks for the exact lengths of the late entries, in order, while the stream is wanted (alive()). A failure ends
-        the stream where the lengths are known."""
-        while True:
-            with self.cond:
-                i = self.resolved
-                if i >= len(self.samples):
-                    self.resolver = None
-                    return
-                pos, src, epoch = self.positions[i], self.source, self.epoch
-            if not self.alive():
-                with self.cond:
-                    self.resolver = None
-                return
-            try:
-                e = src.exact(pos)
-            except Exception as ex:
-                with self.cond:
-                    if epoch == self.epoch and i == self.resolved and i < len(self.samples):
-                        log("stream: track %d: no exact length (%r): the stream ends before it" % (pos + 1, ex))
-                        self.cut(i)
-                    self.resolver = None
-                return
-            with self.cond:
-                if epoch != self.epoch or i != self.resolved or i >= len(self.samples):
-                    continue                        # remapped, extended or cut meanwhile: asked again
-                self.settle(i, e)
-
-    def settle(self, i, e):
-        """Late entry i gets its exact entry e (under cond): its exact length; None (refused): left out; another format,
-        or no room for it in the declared length: the stream ends before it."""
-        pos = self.positions[i]
-        if not e:
-            for name in self.LISTS:
-                del getattr(self, name)[i]
-            log("stream: track %d left out (refused)" % (pos + 1))
-        elif (bool(e.get("dsd")) != (self.GRAIN == 8) or int(e["rate"]) != self.rate
-              or int(e.get("channels") or 2) != self.channels or (e.get("bits") or 16) > self.bits):
-            log("stream: track %d is %s/%g: the stream ends before it" % (pos + 1, e.get("bits"), e["rate"] / 1000))
-            self.cut(i)
-            return
-        else:
-            self.samples[i] = int(e["samples"]) // self.GRAIN * self.GRAIN
-            self.totals[i] = int(e["samples"])
-            self.late[i] = False
-            self.restart()
-            if self.starts[-1] > self.declared:
-                j = bisect.bisect_left(self.starts, self.declared + 1) - 1     # the first entry ending past it
-                log("stream: track %d does not fit in the declared length: the stream ends before it"
-                    % (self.positions[j] + 1))
-                self.cut(j)
-                return
-        self.restart()
-        self.cond.notify_all()
-
-
-class StreamSession(Session):
-    """One continuous WAV of consecutive tracks of one format, served at /stream/<token>.wav (see Session). A byte range
-    restarts the decoder at its sample (ffmpeg -ss is sample-exact on FLAC); each track gives exactly its sample count,
-    padded with silence when its file ends early or never comes (a Tidal track still downloading is waited for WAIT
-    seconds).
-    Late entries (Tidal, since 0.13.1): a track whose exact length needs a manifest is given its catalogue length plus
-    LATE_MARGIN, so the stream starts without them (21 manifests, one request at a time, held a Tidal album's start for
-    9 s); resolve() asks for them in order while the stream plays and the reader waits for the exact lengths before the
-    sample it is asked for (entry_at)."""
-    PREROLL = 65536          # samples decoded before a range's first one and dropped: ffmpeg's -ss into the last few
-                             # thousand samples of a FLAC gives no audio at all (measured with ffmpeg 9.0)
-    EXT, MIME = "wav", "audio/wav"
-    GRAIN = 1
-    # 16-bit tracks in a 24-bit stream (tracks of one rate and channel count share a stream since 0.13.0): ffmpeg's
-    # pcm_s24le of a 16-bit FLAC is its samples shifted by 8 bits, every value kept
-
-    def describe(self):
-        return "%d/%s" % (self.bits, "%g" % (self.rate / 1000))
-
-    def __init__(self, source, entries, rate, bits, channels, open_end=False):
-        self.rate, self.bits, self.channels = rate, bits, channels
-        self.block = channels * bits // 8
-        self.setup(source, entries)
-        content = self.starts[-1]
-        self.declared = max(content, min(StreamPlayer.MAX_BYTES // self.block, content + self.SLACK * rate)) \
-            if open_end else content
-        self.header = wav_header(rate, channels, bits, self.declared)
-        self.size = len(self.header) + self.declared * self.block
-        self.duration = self.declared / rate
-
-    def read(self, start, end, write):
-        """Writes bytes start..end (inclusive) of the WAV (silence past the real end)."""
-        left, pos = end - start + 1, start
-        if pos < len(self.header):
-            part = self.header[pos:pos + left]
-            write(part)
-            left, pos = left - len(part), pos + len(part)
-        sample, skip = divmod(pos - len(self.header), self.block)
-        while left > 0:
-            got = self.entry_at(sample)
-            if got is None:
-                while left > 0:
-                    n = min(left, 1 << 16)
-                    write(bytes(n))
-                    left -= n
-                break
-            i, track_pos, src, first_sample, stop, offset, _ = got
-            want = min(left, (stop - sample) * self.block - skip)
-            self.track(track_pos, src, offset, sample - first_sample, skip, want, write)
-            left -= want
-            skip = 0
-            sample = stop
-
-    def track(self, pos, src, offset, first, skip, want, write):
-        """want bytes of track pos of src (offset: the entry's first sample in it) from the entry's sample first (skip
-        bytes into it), as raw PCM. The decoder starts PREROLL samples earlier and that part is dropped. No -ar / -ac: the
-        tracks of a stream share their format, and -ac N would remix a 3- or 4-channel layout into ffmpeg's default one.
-        A file that came late (over 1 s) is logged, once per track: it tells whether the renderer ever catches up with
-        the caching (only the start track is cached before a start)."""
-        asked = time.time()
-        path = src.path(pos, self.WAIT)
-        waited = time.time() - asked
-        if waited > 1 and pos not in self.waited:
-            self.waited.add(pos)
-            log("stream: track %d: the renderer waited %.1f s for its file" % (pos + 1, waited))
-        proc = None
-        try:
-            if path:
-                first += offset
-                seek = max(0, first - self.PREROLL)
-                skip += (first - seek) * self.block
-                args = [DR.ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error"]
-                if seek:
-                    args += ["-ss", "%.6f" % (seek / self.rate)]
-                args += ["-i", path, "-map", "0:a:0", "-f", "s%dle" % self.bits, "-acodec", "pcm_s%dle" % self.bits, "-"]
-                proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-                while skip > 0:
-                    chunk = proc.stdout.read(min(skip, 1 << 16))
-                    if not chunk:
-                        break
-                    skip -= len(chunk)
-                while want > 0:
-                    chunk = proc.stdout.read(min(want, 1 << 16))
-                    if not chunk:
-                        break
-                    write(chunk)
-                    want -= len(chunk)
-            if want > 0 and pos not in self.missing:
-                self.missing.add(pos)
-                log("stream: track %d %s: %.1f s of silence instead" % (pos + 1, "ended early" if path else "not available",
-                                                                        want / self.block / self.rate))
-            while want > 0:
-                n = min(want, 1 << 16)
-                write(bytes(n))
-                want -= n
-        finally:
-            if proc:
-                proc.kill()
-                proc.wait()
-
-
-class DsdSession(Session):
-    """One continuous DSF of consecutive DSF tracks of one rate and channel count, served at /stream/<token>.dsf (see
-    Session; samples: DSD bits per channel, in whole bytes). Nothing is decoded: each channel's DSD bytes of the tracks
-    are joined (each file's padding in its last block left out) and cut again into DSF blocks of 4096 bytes; the player
-    decodes one stream, with no stop between tracks (its own playlist stopped its decoder for 0.75 s between files,
-    2026-11-24). DSF sizes are 64-bit: no length limit. Past the end of the last track: DSD silence (0x69)."""
-    EXT, MIME = "dsf", "audio/x-dsf"
-    HEADER = 92
-    SILENCE = 0x69
-    GRAIN = 8
-
-    def __init__(self, source, entries, rate, bits, channels, open_end=False):
-        self.rate, self.bits, self.channels = rate, 1, channels
-        self.ctype = int(entries[0].get("ctype") or (2 if channels == 2 else 0))
-        self.setup(source, entries)
-        content = self.starts[-1]
-        self.declared = content + self.SLACK * rate // 8 * 8 if open_end else content
-        chan = self.declared // 8                                       # bytes per channel
-        self.blocks = -(-chan // DSF_BLOCK)
-        data = self.blocks * DSF_BLOCK * channels
-        self.size = self.HEADER + data
-        self.header = (b"DSD " + struct.pack("<QQQ", 28, self.size, 0) +
-                       b"fmt " + struct.pack("<QIIIIIIQII", 52, 1, 0, self.ctype, channels, rate, 1, self.declared,
-                                             DSF_BLOCK, 0) +
-                       b"data" + struct.pack("<Q", 12 + data))
-        self.block = 1                                                  # unused (PCM bytes per sample)
-        self.duration = self.declared / rate
-
-    def describe(self):
-        return "DSD%d" % round(self.rate / 44100)
-
-    def chan(self, files, ch, j, n):
-        """n bytes of channel ch of the joined DSD from its byte j (within one block of the stream)."""
-        out = bytearray()
-        while n > 0:
-            got = self.entry_at(j * 8)
-            if got is None:
-                out += bytes((self.SILENCE,)) * n
-                break
-            i, pos, src, start, stop, offset, data = got
-            off = j - start // 8 + offset // 8                          # byte of the channel in the track's file
-            m = min(n, (stop - j * 8) // 8, DSF_BLOCK - off % DSF_BLOCK)
-            key = (id(src), pos)
-            if key not in files:
-                path = src.path(pos, 0)
-                try:
-                    files[key] = open(path, "rb") if path else None
-                except OSError:
-                    files[key] = None
-            f = files[key]
-            chunk = b""
-            if f:
-                f.seek(data + (off // DSF_BLOCK) * DSF_BLOCK * self.channels + ch * DSF_BLOCK + off % DSF_BLOCK)
-                chunk = f.read(m)
-            if len(chunk) < m:
-                if pos not in self.missing:
-                    self.missing.add(pos)
-                    log("stream: track %d %s: DSD silence instead" % (pos + 1, "ended early" if f else "not available"))
-                chunk += bytes((self.SILENCE,)) * (m - len(chunk))
-            out += chunk
-            j, n = j + m, n - m
-        return out
-
-    def read(self, start, end, write):
-        """Writes bytes start..end (inclusive) of the DSF."""
-        files = {}
-        try:
-            a, b = start, end + 1
-            if a < self.HEADER:
-                write(self.header[a:min(b, self.HEADER)])
-                a = self.HEADER
-            buf = bytearray()
-            while a < b:
-                k, r = divmod(a - self.HEADER, DSF_BLOCK * self.channels)
-                ch, off = divmod(r, DSF_BLOCK)
-                m = min(b - a, DSF_BLOCK - off)
-                buf += self.chan(files, ch, k * DSF_BLOCK + off, m)
-                a += m
-                if len(buf) >= 1 << 16:
-                    write(bytes(buf))
-                    buf = bytearray()
-            if buf:
-                write(bytes(buf))
-        finally:
-            for f in files.values():
-                if f:
-                    f.close()
-
-
-def rel_time(text):
-    """Seconds of a UPnP time "H:MM:SS[.mmm]", None when it is not one."""
-    m = re.match(r"^\s*(\d+):(\d{1,2}):(\d{1,2}(?:\.\d+)?)\s*$", text or "")
-    return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3)) if m else None
-
-
-STREAM_FALLBACK = ("dlna_unavailable", "dlna_refused", "not_started")    # StreamPlayer.start errors: the OPPO's playlist instead
-
-
-class StreamPlayer:
-    """Plays a queue (local album, Tidal) as continuous streams through the OPPO's DLNA renderer, which has no
-    SetNextAVTransportURI: one stream per run of consecutive tracks of one kind, rate and channel count (WAV for PCM,
-    DSF for DSD); a WAV at most MAX_BYTES (its sizes are 32-bit: the renderer played and sought a 3.9 GB WAV on
-    2026-11-24 but refused RF64 and a WAV with unknown sizes; a longer track is cut into parts); when a stream ends
-    the next one is sent. Track changes are seeks; the current track comes from the renderer's position, polled every second
-    while a stream of ours plays. The renderer's Stop is only sent to a stream of ours (never to a disc image: it wedged
-    the renderer). The renderer reports STOPPED or TRANSITIONING for a moment while it loads or seeks: a stream is taken
-    as stopped on the player only after STOP_POLLS polls in a row in another state than PLAYING or PAUSED_PLAYBACK
-    (TRANSITIONING: TRANSITIONING_POLLS), never during SETTLE_LOAD / SETTLE_SEEK s after a load or a seek."""
-    MAX_BYTES = 3_900_000_000       # 24/192 stereo: 56 min (2 GB until 0.13.0: 31 min)
-    KEEP = 8
-    SETTLE_LOAD, SETTLE_SEEK, STOP_POLLS, TRANSITIONING_POLLS = 10, 5, 5, 30
-
-    def __init__(self):
-        self.lock = threading.RLock()
-        self.load_lock = threading.Lock()            # a stream sent to the renderer vs a stop: one at a time
-        self.sessions = collections.OrderedDict()    # token -> StreamSession (the last few: the renderer may ask again)
-        self.source = self.current = None
-        self.generation = 0
-        self.polled, self.polled_at = (None, None), 0.0      # (transport state, seconds) from the renderer
-        self.last_seconds, self.loaded_at, self.switching, self.sought = None, 0.0, False, None
-        self.settle_until = 0.0
-        self.starting = None                         # token of the start in progress (see start)
-        self.expect = None                           # (low, high, until): the position believed after a load or a seek
-        self.local = threading.local()               # .starting: this thread is the OPPO side of a start
-
-    def session(self, token):
-        with self.lock:
-            return self.sessions.get(token)
-
-    def build(self, source, pos, offset=0):
-        """The stream starting at queue position pos (offset: the sample of that track to start at): the following tracks
-        of the same format, up to MAX_BYTES; a track longer than that alone is cut into parts, one per stream. A refused or
-        unknown track is left out; a track whose exact length is not known yet (Tidal, entry "exact": False) starts the
-        next stream, where it is waited for. None when nothing is left."""
-        # A stream: tracks of one kind (PCM, DSD), rate and channel count. 16- and 24-bit PCM tracks share a 24-bit
-        # stream (the 16-bit samples shifted, every value kept), so a 16/44 track next to a 24/44 one goes on without a
-        # stop; a change of rate or kind starts a new stream (no resampling: the samples stay the recorded ones).
-        entries, key, bits, count = [], None, 0, 0
-        late = hasattr(source, "exact")             # Tidal: the tracks after the first may come as late entries
-        while pos < source.count:
-            e = source.entry(pos, like=entries[0]) if late and entries else source.entry(pos)
-            if e and e.get("exact") is False:
-                if entries:
-                    break
-                e = source.entry(pos, wait=True)
-            if e and e.get("samples"):
-                dsd, ch = bool(e.get("dsd")), int(e.get("channels") or 2)
-                k = ("dsd" if dsd else "pcm", int(e["rate"]), ch)
-                b = 1 if dsd else 16 if (e.get("bits") or 16) <= 16 else 24
-                length = int(e["samples"]) - offset
-                if length > 0:
-                    if key and k != key:
-                        break
-                    nb = max(bits, b)
-                    limit = None if dsd else self.MAX_BYTES // (ch * nb // 8)     # PCM samples per stream (WAV: 32-bit)
-                    if key and limit is not None and count + length > limit:
-                        break
-                    part = length if limit is None else min(length, limit - count)   # only a first entry is cut
-                    key, bits, count = k, nb, count + part
-                    entries.append(dict(e, pos=pos, offset=offset, samples=part, total=int(e["samples"])))
-                    if part < length:
-                        break                                          # its next part: the next stream
-            pos, offset = pos + 1, 0
-        if not entries:
-            return None
-        session = (DsdSession if key[0] == "dsd" else StreamSession)(source, entries, key[1], bits, key[2],
-                                                                     open_end=getattr(source, "open_end", False))
-        with self.lock:
-            self.sessions[session.token] = session
-            while len(self.sessions) > self.KEEP:
-                self.sessions.popitem(last=False)
-        made = time.time()
-
-        def alive():
-            """The stream is current, or about to be sent (at most 60 s after it was built)."""
-            with self.lock:
-                current = self.current
-            cancelled = getattr(source, "cancelled", None)
-            return not (cancelled and cancelled()) and (current is session or (session.loaded is None and time.time() - made < 60))
-        with session.cond:
-            session.alive = alive
-            session.ensure_resolver()
-        return session
-
-    def didl(self, session, url):
-        src = session.source
-        ms = int(session.duration * 1000)
-        duration = "%d:%02d:%02d.%03d" % (ms // 3600000, ms // 60000 % 60, ms // 1000 % 60, ms % 1000)
-        return ('<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/" '
-                'xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/"><item id="1" parentID="0" restricted="1">'
-                '<dc:title>%s</dc:title><dc:creator>%s</dc:creator><upnp:artist>%s</upnp:artist><upnp:album>%s</upnp:album>'
-                '<upnp:albumArtURI>%s</upnp:albumArtURI><upnp:class>object.item.audioItem.musicTrack</upnp:class>'
-                '<res protocolInfo="http-get:*:%s:DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000" '
-                'duration="%s">%s</res></item></DIDL-Lite>'
-                % tuple(html.escape(str(x or "")) for x in (src.title, src.artist, src.artist, src.album, src.cover,
-                                                            session.MIME, duration, url)))
-
-    def load(self, session, generation, took=None):
-        """Sends a stream to the renderer and plays it, unless the queue was stopped or replaced meanwhile (generation):
-        False then, nothing sent. took: a dict given the seconds of the two SOAP calls ("uri", "play")."""
-        url = DLNA_BASE + "/stream/%s.%s" % (session.token, session.EXT)
-        with self.load_lock:
-            with self.lock:
-                if generation != self.generation:
-                    return False
-                self.settle_until = time.time() + self.SETTLE_LOAD
-            t0 = time.time()
-            OPPO.dlna("SetAVTransportURI", "<CurrentURI>%s</CurrentURI><CurrentURIMetaData>%s</CurrentURIMetaData>"
-                      % (html.escape(url), html.escape(self.didl(session, url))))
-            t1 = time.time()
-            OPPO.dlna("Play", "<Speed>1</Speed>")
-            if took is not None:
-                took.update(uri=t1 - t0, play=time.time() - t1)
-            with self.lock:
-                if generation != self.generation:
-                    return False
-                self.current, self.loaded_at, self.last_seconds, self.sought = session, time.time(), None, None
-                self.expect = (0, 3, self.loaded_at + self.SETTLE_LOAD)
-                self.source = session.source        # the play queue's next stream may come from a newer list
-                session.loaded = self.loaded_at
-                self.settle_until = time.time() + self.SETTLE_LOAD
-        late = session.pending()
-        log("stream: tracks %d-%d, %s, %d ch, %.0f s, %.0f MB%s" % (
-            session.positions[0] + 1, session.positions[-1] + 1, session.describe(),
-            session.channels, session.duration, session.size / 1e6,
-            ", %d exact lengths asked while it plays" % late if late else ""))
-        return True
-
-    def start(self, source, pos, ready=None):
-        """Plays source from queue position pos; returns the first stream. The slow steps run at the same time (one
-        after the other, a 24/192 Tidal album took 22 s to start): the OPPO side in a thread (wake, stop what plays, the
-        renderer answering), ready() in another when given (Tidal: the start track's file cached, so the renderer gets
-        audio at once), and the stream built here (Tidal: the manifests of the following tracks). The stream is sent only
-        once all of them are done: stopping what plays may stop a stream of ours (STREAMS.stop: a new generation), so the
-        new stream's generation is taken after that, and nothing reaches the renderer for it before the stop. As the
-        stop no longer waits for the rest, what played is stopped even when this start then fails (ready()'s error,
-        nothing_to_play: first_playable and local_stream_entries make them rare). A stop meanwhile (STREAMS.stop from
-        anything but the start's own stop of what played; the stop key goes through it even while OPPO.now shows no
-        stream: Oppo.stop_starting), another start, or the source cancelled (a Tidal queue stopped: checked before the
-        stream is sent and while waiting for PLAYING, the renderer then stopped) supersedes it. A failed start stops its
-        own stream only while no newer start has taken over (stop's token). Errors: ffmpeg_missing (checked first), then
-        ready()'s (tidal_not_playable, aborted…), the build's (nothing_to_play), the OPPO side's (oppo_unreachable,
-        dlna_unavailable); then dlna_refused, not_started (dlna_unavailable, dlna_refused, not_started: STREAM_FALLBACK),
-        superseded. One log line gives the time of each step."""
-        if not DR.ensure_ffmpeg():
-            raise RuntimeError("ffmpeg_missing")
-        t0, marks, errors, token = time.time(), {}, {}, object()
-        with self.lock:
-            self.starting = token
-
-        def oppo():
-            self.local.starting = True              # its stop of a stream of ours does not supersede this start
-            try:
-                if not OPPO.wake():
-                    raise RuntimeError("oppo_unreachable")
-                marks["stopped"] = OPPO.stop_playback()
-                if OPPO.dlna_state() is None:
-                    raise RuntimeError("dlna_unavailable")
-            except Exception as ex:
-                errors["oppo"] = ex
-            marks["oppo"] = time.time() - t0
-
-        def first():
-            try:
-                ready()
-            except Exception as ex:
-                errors["ready"] = ex
-            marks["ready"] = time.time() - t0
-        outcome = "failed"
-        try:
-            threads = [threading.Thread(target=f, daemon=True) for f in ((oppo, first) if ready else (oppo,))]
-            for th in threads:
-                th.start()
-            try:
-                session = self.build(source, pos)
-            except Exception as ex:
-                session, errors["build"] = None, ex
-            marks["build"] = time.time() - t0
-            for th in threads:
-                th.join()
-            for step in ("ready", "build"):
-                if step in errors:
-                    raise errors[step]
-            if not session:
-                raise RuntimeError("nothing_to_play")
-            if "oppo" in errors:
-                raise errors["oppo"]
-            with self.lock:
-                if self.starting is not token or (hasattr(source, "cancelled") and source.cancelled()):
-                    raise RuntimeError("superseded")
-                self.generation += 1
-                generation, self.source = self.generation, source
-            try:
-                loaded = self.load(session, generation, marks)
-            except Exception as ex:
-                log("the DLNA renderer refused the stream:", repr(ex))
-                if not self.stop(notify=False, token=token):
-                    raise RuntimeError("superseded")
-                raise RuntimeError("dlna_refused")
-            if "play" in marks:                     # load returned False before sending: no SOAP times
-                marks["sent"] = time.time() - t0
-            deadline, seen = time.time() + 20, []
-            while loaded and time.time() < deadline:
-                time.sleep(0.5)
-                if generation != self.generation:
-                    break
-                if hasattr(source, "cancelled") and source.cancelled():
-                    self.stop(notify=False, token=token)       # a Tidal queue stopped while its stream loaded
-                    raise RuntimeError("superseded")
-                state = self.poll()[0]
-                if not seen or seen[-1] != state:
-                    seen.append(state)
-                if state == "PLAYING" or session.flowing():
-                    if state != "PLAYING":
-                        session.flow_noted = True
-                        log("stream: the DLNA renderer says %s but reads the stream: taken as playing" % state)
-                    threading.Thread(target=self.watch, args=(generation,), daemon=True).start()
-                    outcome = "playing %.1f s" % (time.time() - t0)
-                    return session
-            if not loaded or generation != self.generation:
-                raise RuntimeError("superseded")
-            log("the DLNA renderer did not play the stream (states seen: %s; %.1f MB read)"
-                % (" > ".join(str(x) for x in seen) or "none", session.served / 1e6))
-            if not self.stop(notify=False, token=token):
-                raise RuntimeError("superseded")
-            raise RuntimeError("not_started")
-        except Exception as ex:
-            outcome = "failed: %s (%.1f s)" % (ex if isinstance(ex, RuntimeError) else type(ex).__name__, time.time() - t0)
-            raise
-        finally:
-            with self.lock:
-                if self.starting is token:
-                    self.starting = None
-            log(self.timing(marks, errors, outcome))
-
-    @staticmethod
-    def timing(marks, errors, outcome):
-        """The log line of a stream start: when each step was done, in seconds from its beginning."""
-        def step(key, name, failed_name):
-            if key not in marks:
-                return None
-            failed = errors.get(key)
-            if not failed:
-                return "%s %.1f s" % (name, marks[key])
-            return "%s %.1f s (%s)" % (failed_name, marks[key], failed if isinstance(failed, RuntimeError) else type(failed).__name__)
-        stopped = marks.get("stopped")
-        oppo = step("oppo", "OPPO ready", "OPPO failed")
-        if oppo and stopped:
-            oppo += " (stopped %s)" % ("our stream" if stopped == "stream" else stopped)
-        parts = [step("ready", "first track", "first track failed"), step("build", "tracks known", "tracks failed"), oppo,
-                 "sent %.1f s (SetAVTransportURI %.1f s, Play %.1f s)" % (marks["sent"], marks["uri"], marks["play"])
-                 if "sent" in marks else None, outcome]
-        return "stream start: " + ", ".join(p for p in parts if p)
-
-    def poll(self):
-        """(transport state, seconds into the stream) from the renderer, kept for the status. Right after a load or a
-        seek the renderer may still give the position before it (a stream change on 2026-11-24 read 439 s, the end of
-        the stream before, and was taken for the end of the new one): until it gives one near where it should be
-        (expect), or for SETTLE_LOAD / SETTLE_SEEK s at most, the position is unknown (None)."""
-        try:
-            m = re.search(r"<CurrentTransportState>([^<]*)<", OPPO.dlna("GetTransportInfo", timeout=4))
-            state = m.group(1).strip() if m else None
-            m = re.search(r"<RelTime>([^<]*)<", OPPO.dlna("GetPositionInfo", timeout=4))
-            seconds = rel_time(m.group(1)) if m else None
-        except Exception:                           # no answer, or not a SOAP answer
-            state, seconds = None, None
-        with self.lock:
-            if self.expect and seconds is not None:
-                low, high, until = self.expect
-                if low <= seconds <= high or time.time() >= until:
-                    self.expect = None
-                else:
-                    seconds = None              # still the position before a load or a seek
-            self.polled, self.polled_at = (state, seconds), time.time()
-            if state in ("PLAYING", "PAUSED_PLAYBACK") and seconds is not None:
-                self.last_seconds = seconds
-        return state, seconds
-
-    EARLY_CUT = 0.3     # s before the real end of a stream cut while it played: the next one is sent then
-
-    @staticmethod
-    def next_of(source, session):
-        """(source, position, offset) of the stream after session; None at the end of the queue. A source that decides
-        it itself (the play queue: from its list as it is now) has after()."""
-        with session.cond:
-            own, (pos, offset) = session.source, session.follow
-        if hasattr(own, "after"):
-            return own.after(session)
-        return (source, pos, offset) if pos < source.count else None
-
-    def watch(self, generation):
-        """While a stream of ours plays: polls the renderer; at the end of a stream sends the next one (see the class).
-        A stream whose real end is followed by silence (late lengths, an open stream of the play queue, a cut) is polled
-        every 0.25 s in its last 3 s, the moment each whole second of the renderer's position starts is noted (the
-        position is then known to a poll, never ahead), and the next stream (or the stop) is sent once the real end is
-        passed; for a stream cut after a reader had gone past (the renderer may hold the old next track:
-        PlayQueue.restream), EARLY_CUT s before it, so that nothing past the cut is heard."""
-        misses = idle = 0
-        tick, ticked, fast = (None, 0.0), None, False     # (whole second the renderer gave, when first seen), of session
-        while True:
-            time.sleep(0.25 if fast else 1)
-            with self.lock:
-                if generation != self.generation:
-                    return
-                if self.switching:                  # a stream is being sent (a jump)
-                    idle, fast = 0, False
-                    continue
-                session, source = self.current, self.source
-            state, seconds = self.poll()
-            if state is None:
-                misses += 1
-                if misses >= 60:
-                    log("stream: the DLNA renderer stopped answering")
-                    return self.end(generation)
-                continue
-            misses = 0
-            at = time.time()
-            if ticked is not session:
-                tick, ticked = (None, 0.0), session
-            if state == "PLAYING" and seconds is not None and seconds != tick[0]:
-                tick = (seconds, at)
-            early = fast = False
-            if session and state == "PLAYING" and tick[0] is not None and session.tail():
-                # the position underestimated by at most a poll: past the real end once it says so
-                left = session.length() - (tick[0] + min(1.0, at - tick[1]))
-                fast, early = left <= 3, left <= (self.EARLY_CUT if session.edited else -0.05)
-            # Past the real end of a stream whose lengths were learned while it played: its silence is not waited for.
-            tail = early or bool(session and state == "PLAYING" and seconds is not None and session.past_end(seconds))
-            reading = bool(session and state not in ("PLAYING", "PAUSED_PLAYBACK") and session.flowing())
-            if reading and not session.flow_noted:
-                session.flow_noted = True
-                log("stream: the DLNA renderer says %s but reads the stream: taken as playing" % state)
-            if not tail and (state in ("PLAYING", "PAUSED_PLAYBACK") or reading or at < self.settle_until):
-                idle = 0
-                continue
-            idle += 1
-            last = self.last_seconds
-            ended = tail or bool(session and last is not None and session.length() - last <= 6)
-            if ended and state in ("STOPPED", "NO_MEDIA_PRESENT", "PLAYING"):
-                pass                                # the stream has ended: the next one at once
-            elif idle < (self.TRANSITIONING_POLLS if state == "TRANSITIONING" and not ended else self.STOP_POLLS):
-                continue
-            target = None
-            if ended and session:
-                try:
-                    target = self.next_of(source, session)
-                except Exception as ex:
-                    log("stream: no next stream:", repr(ex)[:200])
-            if target:
-                with self.lock:
-                    if generation != self.generation:
-                        return
-                    self.switching = True
-                try:
-                    following = self.build(*target)
-                    if following:
-                        if not self.load(following, generation):
-                            return                  # stopped or replaced meanwhile
-                        self.announce(following)
-                        idle, fast = 0, False
-                        continue
-                except Exception as ex:
-                    log("stream: the next tracks could not be sent:", repr(ex)[:200])
-                finally:
-                    with self.lock:
-                        self.switching = False
-            log("stream: %s" % ("end of the queue" if ended else "stopped on the player (%s)" % state))
-            if tail:                                # the renderer would play on past the real end
-                with self.load_lock:
-                    with self.lock:
-                        if generation != self.generation:
-                            return
-                    try:
-                        OPPO.dlna("Stop")
-                    except Exception as ex:
-                        log("stream stop: renderer not answering:", repr(ex))
-            return self.end(generation)
-
-    def end(self, generation):
-        with self.lock:
-            if generation != self.generation:
-                return
-            self.generation += 1
-            source, self.current, self.source = self.source, None, None
-            self.polled, self.polled_at = (None, None), 0.0
-        if hasattr(source, "stopped"):
-            source.stopped()
-
-    def announce(self, session):
-        """A new stream of the queue: OPPO.now follows it."""
-        now = OPPO.now
-        if now and now.get("mode") == "stream" and now.get("token") in self.sessions:
-            OPPO.now = dict(now, token=session.token)
-        OPPO.status_at = 0
-
-    def transport(self):
-        """"PLAY", "PAUSE", None (stopped) or "UNKNOWN" (no answer) for our stream, from the last poll (the renderer is
-        asked again when it is older than 3 s). While a stream of ours is current, a load or a seek settling and
-        TRANSITIONING count as playing (see the class)."""
-        with self.lock:
-            switching, fresh, state = self.switching, time.time() - self.polled_at < 3, self.polled[0]
-            session, settling = self.current, time.time() < self.settle_until
-        current = session is not None
-        if switching or (current and settling and state != "PAUSED_PLAYBACK"):
-            return "PLAY"
-        if not fresh:
-            state = self.poll()[0]
-        if state == "PLAYING" or (state == "TRANSITIONING" and current):
-            return "PLAY"
-        if current and state != "PAUSED_PLAYBACK" and session.flowing():
-            return "PLAY"                           # it reads our stream: it plays it (see Session.flowing)
-        if state == "PAUSED_PLAYBACK":
-            return "PAUSE"
-        return "UNKNOWN" if state is None else None
-
-    def where(self, source=False):
-        """(queue position, seconds into that track, its length) of what the renderer plays, None when unknown. The
-        renderer gives whole seconds: right after a seek to a track, the track sought is taken. source: the stream's
-        source first, read with the position (the play queue gives a stream a newer source while it plays)."""
-        with self.lock:
-            stale = self.polled_at < self.loaded_at
-        if stale:                                   # polled before the current stream was sent
-            self.poll()
-        with self.lock:
-            session, seconds, sought = self.current, self.polled[1], self.sought
-        if not session or seconds is None:
-            return None
-        with session.cond:                          # the play queue may change the lists meanwhile
-            i = session.index_at(seconds)
-            if sought and sought[0] is session and sought[1] < len(session.positions) \
-                    and abs(seconds - session.start_of(sought[1])) < 1.5:
-                i = sought[1]
-            got = (session.positions[i], max(0.0, seconds - session.start_of(i) + session.offsets[i] / session.rate),
-                   session.totals[i] / session.rate)
-            src = session.source
-        return (src,) + got if source else got
-
-    def seek(self, seconds):
-        """DLNA Seek (REL_TIME) into the current stream: with milliseconds, else whole seconds (rounded up)."""
-        ms, whole = int(round(seconds * 1000)), int(math.ceil(seconds))
-        for target in ("%d:%02d:%02d.%03d" % (ms // 3600000, ms // 60000 % 60, ms // 1000 % 60, ms % 1000),
-                       "%d:%02d:%02d" % (whole // 3600, whole // 60 % 60, whole % 60)):
-            try:
-                if "SeekResponse" in OPPO.dlna("Seek", "<Unit>REL_TIME</Unit><Target>%s</Target>" % target):
-                    with self.lock:
-                        self.settle_until = time.time() + self.SETTLE_SEEK
-                        self.expect = (seconds - 1.5, seconds + 3, self.settle_until)
-                    return True
-            except Exception as ex:
-                log("DLNA seek to %s refused: %r" % (target, ex))
-        raise RuntimeError("seek_failed")
-
-    def switch(self, source, pos, generation, offset=0):
-        """A new stream from queue position pos (offset: sample in that track) instead of the current one. False when
-        nothing is left there, or when the queue was stopped or replaced meanwhile."""
-        with self.lock:
-            self.switching = True
-        try:
-            following = self.build(source, pos, offset)
-            if not following or not self.load(following, generation):
-                return False
-            self.announce(following)
-        finally:
-            with self.lock:
-                self.switching = False
-        return True
-
-    def jump(self, pos):
-        """Plays queue position pos: a seek when it is in the current stream, else a new stream from it. False when
-        no stream of ours plays."""
-        with self.lock:
-            session, source, generation = self.current, self.source, self.generation
-        if not session or not source or not 0 <= pos < source.count:
-            return False
-        if hasattr(source, "jumped"):
-            source.jumped(pos)                      # Tidal: that track is cached first
-        i = next((i for i, p in enumerate(session.positions) if p == pos and not session.offsets[i]), None)
-        if i is not None and session.pending():     # its start is known once the lengths before it are exact
-            session.exact_upto(i, 20)
-            i = next((i for i, p in enumerate(session.positions) if p == pos and not session.offsets[i]
-                      and i < session.resolved), None)
-        if i is not None:
-            self.seek(session.start_of(i))
-            with self.lock:
-                self.sought = (session, i)
-            return True
-        return self.switch(source, pos, generation)
-
-    def seek_in_track(self, seconds):
-        where = self.where()
-        with self.lock:
-            session, source, generation = self.current, self.source, self.generation
-        if not where or not session:
-            raise RuntimeError("seek_failed")
-        i = session.positions.index(where[0])
-        sample = int(max(0.0, min(seconds, session.totals[i] / session.rate - 1)) * session.rate)
-        if session.offsets[i] <= sample < session.offsets[i] + session.samples[i]:
-            self.seek(session.start_of(i) + (sample - session.offsets[i]) / session.rate)
-        elif not self.switch(source, where[0], generation, sample):      # another part of a track cut in parts
-            raise RuntimeError("seek_failed")
-
-    def key(self, name):
-        """play, pause, stop, next, prev on our stream."""
-        if name == "play":
-            OPPO.dlna("Play", "<Speed>1</Speed>")
-        elif name == "pause":
-            OPPO.dlna("Pause")
-        elif name == "stop":
-            self.stop()
-        else:
-            where = self.where()
-            with self.lock:
-                session = self.current
-            if not where or not session:
-                return "ER"
-            i = session.positions.index(where[0])
-            if name == "next":
-                target = session.positions[i + 1] if i + 1 < len(session.positions) else session.end
-            else:
-                target = session.positions[i - 1] if i > 0 else where[0] - 1
-            if target < 0 or not self.jump(target):
-                return "ER"
-        return "OK"
-
-    def stop(self, notify=True, token=None):
-        """Stops our stream: the renderer's Stop, only when what it plays is a stream of ours. notify: the source is told
-        (a Tidal queue stops caching). A start in progress is superseded, unless this is a start's own stop of what
-        played (its OPPO side: see start). token: a start's own stop after its stream failed; nothing is done (False)
-        when a newer start took the token over: its load replaces this stream, and the newer start must not be
-        superseded by an older one's cleanup."""
-        with self.load_lock:
-            with self.lock:
-                if token is not None and self.starting is not token:
-                    return False
-                self.generation += 1
-                if token is None and not getattr(self.local, "starting", False):
-                    self.starting = None
-                source, self.current, self.source = self.source, None, None
-                self.polled, self.polled_at, self.settle_until, self.expect = (None, None), 0.0, 0.0, None
-            try:
-                m = re.search(r"<CurrentURI>([^<]*)<", OPPO.dlna("GetMediaInfo", timeout=4))
-                uri = html.unescape(m.group(1)) if m else ""
-                if uri.startswith(DLNA_BASE + "/stream/"):
-                    OPPO.dlna("Stop")
-                    log("stream stopped")
-            except Exception as ex:
-                log("stream stop: renderer not answering:", repr(ex))
-        if notify and hasattr(source, "stopped"):
-            source.stopped()
-        return True
-
-
-# ------------------------------------------------------------------------------ what the player really plays
-
-class PlayerInfo:
-    """oppo-dv-mkv's vidinfo on the player (GET http://OPPO:8436/info): its "audio" block says what the audio decoder
-    plays and what each output gets (HDMI 1 and 2, S/PDIF, the analogue DAC), read from the audio driver's own kernel
-    lines (vidinfo since 2026-11-24). Asked at most every 1.5 s, and only by a status of something playing. Not there
-    (a player without the mod, vidinfo off, an older vidinfo with no "audio"): asked again only after 5 minutes (30 s
-    after a slow answer)."""
-    def __init__(self):
-        self.lock = threading.Lock()
-        self.data, self.at, self.down_until, self.legacy_until = None, 0.0, 0.0, 0.0
-
-    def fetch(self, path):
-        with urllib.request.urlopen("http://%s:%d%s" % (OPPO_HOST, VIDINFO_PORT, path), timeout=3) as r:
-            return json.loads(r.read().decode("utf-8", "replace"))
-
-    def audio(self):
-        if not VIDINFO_PORT or not OPPO_HOST:
-            return None
-        t = time.time()
-        with self.lock:
-            if self.data is not None and t - self.at < 1.5:
-                return self.data
-            if t < self.down_until:
-                return None
-        try:
-            # /audio (vidinfo since 2026-11-24 evening): the kernel log only. /info also runs the player's driver
-            # queries (about a second each, hundreds of log lines): asked every few seconds during music, they made
-            # the vidinfo of that afternoon lose the audio driver's lines of a start (a FLAC 5.1 shown as DSD).
-            info = None
-            if t >= self.legacy_until:
-                try:
-                    info = self.fetch("/audio")
-                except urllib.error.HTTPError as ex:
-                    if ex.code != 404:
-                        raise
-                    self.legacy_until = t + 600            # an older vidinfo: /info, and /audio asked again later
-            if info is None:
-                info = self.fetch("/info")
-            a = info.get("audio")
-            if not isinstance(a, dict):
-                raise ValueError("no audio block")
-            a = dict(a, uptime=info.get("uptime"))
-        except Exception as ex:
-            slow = isinstance(ex, (socket.timeout, TimeoutError)) or "timed out" in str(ex)
-            with self.lock:
-                self.data, self.down_until = None, time.time() + (30 if slow else 300)
-            return None
-        with self.lock:
-            self.data, self.at = a, time.time()
-        return a
-
-
-PLAYER_INFO = PlayerInfo()
-
-
-class SoundWatch:
-    """status["alert"]: the sound cut on its way to the receiver while a track plays: the output feeding it muted
-    (the card's verdict "muted"), the Denon on and set to the player's HDMI input. Held 10 s first: a Denon just switched
-    on gets its sound about 5 s after its HDMI link comes up (the player then logs "AMUTE 2: AUDIO MUTE OFF",
-    2026-11-24). Reported once per play: a log line, the player's own log at that moment saved in DATA_DIR/logs
-    (oppo-sound-lost-*.txt, the 10 latest kept: to find the cause), and the page's warning with "Restart the OPPO".
-    Cleared when the sound is back or nothing plays."""
-    HOLD = 10.0
-
-    def __init__(self):
-        self.since, self.alert, self.reported, self.fine = None, None, False, 0
-
-    def update(self, st):
-        state, chain, den = st.get("state"), st.get("chain") or {}, st.get("denon") or {}
-        if state not in ("PLAY", "PAUSE"):
-            self.since, self.alert, self.reported, self.fine = None, None, False, 0
-            return None
-        if state == "PAUSE":
-            return self.alert
-        cut = chain.get("verdict") == "muted" and den.get("power") == "ON" and den.get("output") == "hdmi"
-        if not cut:
-            self.since = None
-            if self.alert:
-                self.fine += 1
-                if self.fine >= 2:
-                    log("sound back on", self.alert["port"])
-                    self.alert, self.reported = None, False
-            return self.alert
-        self.fine, t = 0, time.time()
-        if self.since is None:
-            self.since = t
-        if self.alert is None and not self.reported and t - self.since >= self.HOLD:
-            self.reported = True
-            port = "HDMI 2" if chain.get("hdmi2") else "HDMI 1"
-            name = time.strftime("oppo-sound-lost-%Y%m%d-%H%M%S.txt")
-            self.alert = {"kind": "muted", "at": int(t), "port": port, "title": st.get("title"), "log": name}
-            log("sound cut: %s muted while %r plays, the Denon on and on its HDMI input; the player's log: %s"
-                % (port, st.get("title"), name))
-            threading.Thread(target=self.save, args=(name, dict(st)), daemon=True).start()
-        return self.alert
-
-    @staticmethod
-    def save(name, st):
-        try:
-            folder = os.path.join(DATA_DIR, "logs")
-            os.makedirs(folder, exist_ok=True)
-            parts = ["# OPPO USB Music %s: the sound was cut on its way to the receiver" % VERSION,
-                     "# status: " + json.dumps({k: st.get(k) for k in ("state", "title", "signal", "chain", "denon", "now")}, default=str)]
-            # /info also reads the driver's status (HDMI 1, which /audio does not cover): what the films' sound loss
-            # showed (the sound sent to the TV, 2026-11-24)
-            for path in ("/info", "/log?n=4096&all=1"):
-                try:
-                    with urllib.request.urlopen("http://%s:%d%s" % (OPPO_HOST, VIDINFO_PORT, path), timeout=8) as r:
-                        parts.append("# vidinfo %s:\n%s" % (path, r.read().decode("utf-8", "replace")))
-                except Exception as ex:
-                    parts.append("# vidinfo %s: %r" % (path, ex))
-            with open(os.path.join(folder, name), "w", encoding="utf-8") as f:
-                f.write("\n".join(parts))
-            for old in sorted(n for n in os.listdir(folder) if n.startswith("oppo-sound-lost-"))[:-10]:
-                os.remove(os.path.join(folder, old))
-        except OSError as ex:
-            log("cannot save the player's log", repr(ex))
-
-
-SOUND_WATCH = SoundWatch()
-
-
-def channel_count(layout):
-    """"5.1" -> 6, "2.0" -> 2; 0 when unknown."""
-    m = re.match(r"^(\d)\.(\d)$", str(layout or ""))
-    return int(m.group(1)) + int(m.group(2)) if m else 0
-
-
-def signal_chain(st):
-    """status["chain"]: what the player really decodes and what goes out (PlayerInfo), and whether the output to the
-    receiver (HDMI 2; HDMI 1 when HDMI 2 carries nothing) gets the source as it is: "verdict" native, converted ("why":
-    dsd_pcm, pcm_dsd, rate, channels) or muted (playing with that output's sound cut). None without vidinfo or while
-    its audio decoder plays nothing: the page then shows what the files say, with no verdict. "pending": a start whose
-    sound has not come yet (no verdict on what the outputs still say of the last one)."""
-    a = PLAYER_INFO.audio()
-    if not a or not a.get("playing"):
-        return None
-    norm = {"LPCM": "PCM"}
-    src, outs, start = a.get("source") or {}, a.get("outputs") or {}, a.get("start") or {}
-    dec = {"codec": norm.get(src.get("codec"), src.get("codec")), "rate": src.get("rate"), "channels": src.get("channels")}
-    ports = {}
-    for name in ("hdmi1", "hdmi2"):
-        h = outs.get(name)
-        ports[name] = dict(h, codec=norm.get(h.get("codec"), h.get("codec"))) if isinstance(h, dict) else None
-    out = ports["hdmi2"] or ports["hdmi1"]
-    up, cmd = a.get("uptime"), start.get("command_at")
-    pending = bool(STREAMS.switching) or (cmd is not None and start.get("playing_at") is None
-                                          and isinstance(up, (int, float)) and up - cmd < 8)
-    verdict = why = None
-    if out and dec["codec"] and not pending:
-        if out.get("muted") and st.get("state") == "PLAY":
-            verdict = "muted"
-        else:
-            dsd_in, dsd_out = dec["codec"] == "DSD", out.get("codec") == "DSD"
-            n_in, n_out = channel_count(dec["channels"]), out.get("channels") or 0
-            if dsd_in != dsd_out and not dsd_in:
-                pass                                  # PCM made DSD: never done by the OPPO, the output lines are stale
-            elif dsd_in != dsd_out:
-                verdict, why = "converted", "dsd_pcm"
-            elif dec["rate"] and out.get("rate") and dec["rate"] != out["rate"]:
-                verdict, why = "converted", "rate"
-            elif n_in and n_out and n_in != n_out:
-                verdict, why = "converted", "channels"
-            else:
-                verdict = "native"
-    return {"decoder": a.get("decoder"), "decoded": dec, "hdmi1": ports["hdmi1"], "hdmi2": ports["hdmi2"],
-            "analog": outs.get("analog"), "spdif": outs.get("spdif"), "pending": pending, "verdict": verdict, "why": why,
-            "start": {"seconds": start.get("seconds"), "wait": bool(start.get("rate_change_wait"))}
-            if start.get("seconds") is not None else None}
-
-
-STREAMS = StreamPlayer()
-
-
-# ------------------------------------------------------------------------------------------- HTTP
 
 # ------------------------------------------------------------------------------------ favorites, history
 
@@ -4499,10 +2282,8 @@ class DR:
 
     @classmethod
     def playing(cls):
-        """Should the measure wait? A play request less than 2 minutes ago, or the player busy: polled at most
-        every 30 s, reusing the status the page or the app keep fresh (no polling of an idle player for nothing)."""
-        if time.time() - OPPO.play_requested < 120:
-            return True
+        """Should the measure wait? The OPPO busy (a disc, a film it plays itself): polled at most every 30 s, reusing
+        the status the page or the app keep fresh (no polling of an idle player for nothing)."""
         if time.time() - cls.checked_at < 30:
             return cls.busy_seen
         st = OPPO.status if OPPO.status and time.time() - OPPO.status_at < 30 else None
@@ -4517,8 +2298,8 @@ class DR:
     @classmethod
     def wait_while_playing(cls):
         """The measure reads the music disk at full speed. On 2026-11-22 it slowed a disc image start over DLNA
-        past the 40 s limit (76 requests instead of 34): wait while the OPPO plays, and for 2 minutes after a
-        play request. A player in standby does not hold it up."""
+        past the 40 s limit (76 requests instead of 34): wait while the OPPO plays. A player in standby does not hold
+        it up."""
         while cls.playing():
             if not cls.paused:
                 log("DR: paused while the OPPO plays")
@@ -5792,10 +3573,6 @@ class AlbumFiles:
         mutagen = cls.load()
         if not mutagen:
             return
-        now = OPPO.now or {}
-        if now.get("album") == album["id"] or QUEUE.uses(album["id"]):
-            log("tags: %s is playing: its files are not rewritten now" % album["title"])
-            return
         flac = {"title": "ALBUM", "artist": "ALBUMARTIST", "year": "DATE", "genre": "GENRE"}
         id3 = {"title": "TALB", "artist": "TPE2", "year": "TDRC", "genre": "TCON"}
         done = failed = 0
@@ -5852,10 +3629,6 @@ class AlbumFiles:
         if not mutagen:
             return
         jpeg = cls.small(jpeg)
-        now = OPPO.now or {}
-        if now.get("album") == album["id"] or QUEUE.uses(album["id"]):
-            log("cover: %s is playing: its files are not rewritten now (folder.jpg is in place)" % album["title"])
-            return
         done = failed = 0
         for path in cls.tracks(album):
             try:
@@ -6077,18 +3850,13 @@ def clean_settings(body):
         name = h if sep and port.isdigit() else value
         return (value, None) if HOST_RE.match(name) else (None, "bad_address")
     out = {}
-    out["pi_host"], err = host(body.get("pi_host", SETTINGS["pi_host"]), False)
+    out["pi_host"], err = host(body.get("pi_host", SETTINGS["pi_host"]), True)
     if err:
         return None, "pi_host:" + err
-    # with the Pi, the NFS share is only the fallback (the OPPO playing by itself): not required
-    for key, required in (("oppo_host", True), ("oppo_ip_control", False), ("nfs_server", not out["pi_host"]), ("app_address", False)):
+    for key, required in (("oppo_host", True), ("oppo_ip_control", False), ("nfs_server", False), ("app_address", False)):
         out[key], err = host(body.get(key), required)
         if err:
             return None, key + ":" + err
-    export = "/" + str(body.get("nfs_export") or "").strip().strip("/")
-    if export == "/" and not out["pi_host"]:
-        return None, "nfs_export:required"
-    out["nfs_export"] = "" if export == "/" else export
     cc = str(body.get("radio_country", SETTINGS["radio_country"]) or "").strip().upper()
     if cc and not re.match(r"^[A-Z]{2}$", cc):
         return None, "radio_country:bad_value"
@@ -6101,7 +3869,6 @@ def clean_settings(body):
     out["libraries"] = libs
     out["audio_files"] = bool(body.get("audio_files"))
     out["dr_analysis"] = bool(body.get("dr_analysis", True))
-    out["dlna_discs"] = bool(body.get("dlna_discs"))
     try:
         out["rescan_minutes"] = max(0.0, min(1440.0, float(body.get("rescan_minutes", 5))))
     except (TypeError, ValueError):
@@ -6128,11 +3895,6 @@ def clean_settings(body):
         out["oppo_max_volume"] = max(1, min(100, int(float(body.get("oppo_max_volume", SETTINGS["oppo_max_volume"])))))
     except (TypeError, ValueError):
         return None, "oppo_max_volume:bad_number"
-    out["zidoo_host"], err = host(body.get("zidoo_host", SETTINGS["zidoo_host"]), False)
-    if err:
-        return None, "zidoo_host:" + err
-    out["ssh_restart"] = bool(body.get("ssh_restart"))
-    out["ssh_password"] = str(body.get("ssh_password") or "oppo")[:64]
     # Tidal: a key the page does not send keeps its current value (a page without the Tidal section); a kept value
     # is only checked when Tidal is on
     out["tidal_enabled"] = bool(body.get("tidal_enabled", SETTINGS["tidal_enabled"]))
@@ -6226,25 +3988,6 @@ def probe_ip_control(host, ip_control):
         result = once()
     result["target"] = "%s:%d" % (target, port)
     return result
-
-
-def test_share(host, server, export):
-    """For the settings page: the OPPO mounts the NFS share and lists its root (codes: ok, oppo_off, busy, mount_failed)."""
-    oppo = Oppo(host)
-    if not oppo.wake(timeout=45):
-        return {"code": "oppo_off"}
-    try:
-        if oppo.busy_state() in Oppo.BUSY:
-            return {"code": "busy"}
-    except OSError:
-        pass
-    oppo.http("signin", {"appIconType": 1, "appIpAddress": APP_ADDRESS or local_ip(host)})
-    oppo.http("loginNfsServer", {"serverName": server})
-    r = oppo.http("mountNfsSharedFolder", {"server": server, "folder": export.strip("/")}, timeout=30)
-    if not r.get("success"):
-        return {"code": "mount_failed", "detail": " / ".join(str(v) for k, v in r.items() if k != "success" and v)}
-    names = oppo.list_folder(OPPO_MOUNT, tries=2)
-    return {"code": "ok", "entries": names[:15], "count": len(names)}
 
 
 # ------------------------------------------------------------------------------------ Denon amplifier (optional)
@@ -6494,7 +4237,7 @@ class OppoVolume:
     """The OPPO's own volume (IP control #SVL / #QVL / #MUT), when the settings give it the volume. It acts in the
     player's DAC, on every input (USB and DSD included: measured 2026-11-30, vidinfo's DAC volume followed #SVL). The
     app puts the player's "Output Volume" on Variable (and back on Fixed when another control is chosen) and its own
-    "Maximum Volume" to the ceiling of the settings, through the setup menu like the SACD priority. Switching to
+    "Maximum Volume" to the ceiling of the settings, through the setup menu (Oppo.setup_item). Switching to
     Variable brings back the last volume the player had: a cautious one is set at once. #QVL answers one step under
     the volume just set (60 -> 59): the value set is shown while #QVL is within one step of it."""
     OUTPUT_OSD, MAX_OSD = 2324, 2838         # "Output Volume" (Variable 0, Fixed 1), "Maximum Volume" (0-100)
@@ -6758,15 +4501,15 @@ def volume_change(body):
     return dict(volume_view(), volume=target if view["control"] == "denon" else int(target))
 
 
-# ------------------------------------------------------------------------------------------ Zidoo
+# --------------------------------------------------------------------------- the OPPO's DAC on its USB input
 
 class OppoDac:
     """What the OPPO's DAC (ES9038PRO) is given while the player is on its USB input, from its kernel log as vidinfo keeps
     it (GET /log): the USB receiver (XMOS) as its source, DSD or PCM (the DAC microcontroller's DSD line, about 2.6 s
     after the start of a track), muted or not, its volume (100: nothing taken off). The sample rate is not in it: the
-    USB receiver and the DAC agree on it by themselves, so it comes from what the Zidoo says it sends. The log scrolls
-    (the input is polled every 0.6 s, 3 lines each time): the first read takes the whole buffer, the next ones the
-    last lines, and the state is kept from one read to the next. Learned 2026-11-25/26 on a UDP-205."""
+    USB receiver and the DAC agree on it by themselves, so it comes from what the USB player says it sends. The log
+    scrolls (the input is polled every 0.6 s, 3 lines each time): the first read takes the whole buffer, the next ones
+    the last lines, and the state is kept from one read to the next. Learned 2026-11-25/26 on a UDP-205."""
     LINE = re.compile(r"^\s*([0-9]+\.[0-9]+)q?\s+(.*)$")
 
     def __init__(self):
@@ -6828,685 +4571,6 @@ class OppoDac:
         self.uptime, self.full = uptime, False
         return dict(st, modeAge=round(uptime - st["modeAt"], 1) if st["modeAt"] is not None else None,
                     muteAge=round(uptime - st["muteAt"], 1) if st["muteAt"] is not None else None, at=time.time())
-
-
-def zidoo_rate(hz):
-    """2822400 -> "DSD64", 96000 -> "96", 44100 -> "44.1"."""
-    try:
-        hz = int(hz or 0)
-    except (TypeError, ValueError):
-        return ""
-    if hz >= 2822400:
-        return "DSD%d" % round(hz / 44100)
-    return ("%g" % (hz / 1000)) if hz else ""
-
-
-def zidoo_signal(ext, codec, rate, bits, channels):
-    """What a track of the Zidoo is, like the OPPO's signal line: "FLAC 24/96 · 5.1", "DSD64 · 2.0", "SACD DSD64 · 5.1"."""
-    ext = (ext or "").lower()
-    try:
-        rate, bits = int(rate or 0), int(bits or 0)
-    except (TypeError, ValueError):
-        rate, bits = 0, 0
-    dsd = rate >= 2822400 or bits == 1 or ext in ("dsf", "dff") or str(codec or "").upper().startswith(("DSD", "DST"))
-    if dsd:
-        fmt = (zidoo_rate(rate) if rate >= 2822400 else "DSD")
-        if ext == "iso":
-            fmt = "SACD " + fmt
-        if str(codec or "").upper().startswith("DST"):
-            fmt += " DST"
-    elif rate and bits:
-        fmt = "%s %d/%s" % (ext.upper() or "PCM", bits, zidoo_rate(rate))
-    else:
-        fmt = ext.upper() or None
-    return " · ".join(x for x in (fmt, channel_label(channels)) if x) or None
-
-
-class Zidoo:
-    """A Zidoo player plugged into the OPPO's USB DAC input (tested: Z3000 PRO, firmware v1.3.75; Eversolo players
-    share its API). The Zidoo tab browses its music library and plays it, the sound going Zidoo → USB → the OPPO's DAC
-    → analog outputs → the Denon's analog input. Its HTTP API, port 9529: plain GET, no authentication, JSON (an error
-    says "status": 4xx/8xx). Learned on the Z3000 PRO (2026-11-25):
-    - its USB audio output is offered ("enable") only while the OPPO is on its USB input, a few seconds after it;
-    - setOutInputList?tag=USB&index=<position among the outputs offered> switches it, outputInfo then names the DAC;
-    - everSoloPlayInfo.everSoloPlayOutputInfo is what it really sends (PCM / DSD, rate);
-    - it wakes up with Wake-on-LAN (getModel's net_mac, learned while it is on; about 15 s to answer), sent as a
-      broadcast: from a container, only on the host's network (a Docker bridge does not pass it on).
-    Nothing here asks the OPPO anything while it is in standby but #QPW (Oppo.powered)."""
-    PORT = 9529
-    MUSIC_APP = "com.zidoo.audioplayer"
-    USB_INPUT = 5                       # Oppo.SOURCES: USB-AUDIO-IN
-    STATES = {3: "PLAY", 4: "PAUSE"}    # getState "state"; anything else: stopped
-    # setSacdPreferred?area= / volumeData.sacdArea: which area of a SACD image the Zidoo plays. Taken in the order of
-    # the music player's "SACD preferred area" menu (Eversolo's manual: Stereo, Multichannel); the API itself says
-    # nothing of the area playing (2026-11-25: same channels, bitrate and USB output, DSD64 2.0, either way)
-    SACD_AREAS = {"stereo": 0, "mch": 1}
-    POWER_TIMERS = {0: 0, 30: 3, 60: 5, 90: 6, 120: 7}   # minutes -> index of getTimePowerOff's list (0: off)
-    # setLoopMode?loop= / getState loopModel, in the order of the music player's play modes (Zidoo's manual: sequential,
-    # playlist loop, single track loop, shuffle)
-    LOOP_MODES = ("order", "all", "one", "shuffle")
-
-    def __init__(self, address):
-        host, sep, port = address.rpartition(":")
-        self.host, self.port = (host, int(port)) if sep and port.isdigit() else (address, self.PORT)
-        self.file = os.path.join(DATA_DIR, "zidoo.json")
-        self.img_dir = os.path.join(DATA_DIR, "zidoo-img")
-        self.info = {}
-        try:
-            with open(self.file, encoding="utf-8") as f:
-                self.info = json.load(f)
-        except (OSError, ValueError):
-            pass
-        self.view, self.view_at, self.wanted_at, self.fails = {"on": None}, 0.0, 0.0, 0
-        self.scene, self.scene_lock, self.chain_lock = None, threading.Lock(), threading.Lock()
-        self.no_image = {}
-        self.dac, self.dac_view, self.dac_at = OppoDac(), None, 0.0
-
-    # ------------------------------------------------------------------ the API
-    def get(self, path, timeout=5, **params):
-        url = "http://%s:%d/%s" % (self.host, self.port, path.lstrip("/"))
-        if params:
-            url += "?" + urllib.parse.urlencode(params)
-        try:
-            with urllib.request.urlopen(url, timeout=timeout) as r:
-                data = json.loads(r.read() or b"{}")
-        except ValueError:
-            raise RuntimeError("zidoo_bad_answer")
-        if isinstance(data, dict) and data.get("status") not in (None, 200):
-            raise RuntimeError("zidoo_refused")
-        return data
-
-    def save(self):
-        try:
-            os.makedirs(DATA_DIR, exist_ok=True)
-            with open(self.file + ".tmp", "w", encoding="utf-8") as f:
-                json.dump(self.info, f)
-            os.replace(self.file + ".tmp", self.file)
-        except OSError as ex:
-            log("Zidoo: could not save", self.file, repr(ex))
-
-    def alive(self, timeout=2.5):
-        """The Zidoo answers (on). Learns its model and MAC address (for Wake-on-LAN) on the way."""
-        try:
-            m = self.get("ZidooControlCenter/getModel", timeout=timeout)
-        except (OSError, RuntimeError):
-            return False
-        info = {"mac": m.get("net_mac"), "model": m.get("model"), "firmware": m.get("firmware")}
-        if info["mac"] and any(self.info.get(k) != v for k, v in info.items()):
-            self.info.update(info)
-            self.save()
-        return True
-
-    def wol(self):
-        """Wake-on-LAN magic packets: to the Zidoo's address (works from a bridged container while the host still
-        knows its MAC) and to the broadcast addresses (from a container on the host's network). False: MAC unknown."""
-        mac = re.sub(r"[^0-9a-fA-F]", "", self.info.get("mac") or "")
-        if len(mac) != 12:
-            return False
-        packet = b"\xff" * 6 + bytes.fromhex(mac) * 16
-        targets = [(self.host, 9), (self.host, 7), ("255.255.255.255", 9)]
-        try:
-            ip = socket.gethostbyname(self.host)
-            targets.append((".".join(ip.split(".")[:3] + ["255"]), 9))
-        except OSError:
-            pass
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-            s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-            for target in targets:
-                try:
-                    s.sendto(packet, target)
-                except OSError:
-                    pass
-        return True
-
-    def wake(self, timeout=75):
-        if self.alive():
-            return True
-        if not self.wol():
-            raise RuntimeError("zidoo_no_mac")
-        log("Zidoo: Wake-on-LAN sent")
-        deadline, sent = time.time() + timeout, time.time()
-        while time.time() < deadline:
-            time.sleep(2)
-            if self.alive(timeout=2):
-                return True
-            if time.time() - sent > 10:
-                self.wol()
-                sent = time.time()
-        return False
-
-    # ------------------------------------------------------------------ what it plays
-    def state_view(self):
-        s = self.get("ZidooMusicControl/v2/getState", timeout=3)
-        m = s.get("playingMusic") or {}
-        out = (s.get("everSoloPlayInfo") or {}).get("everSoloPlayOutputInfo") or {}
-        vol = s.get("volumeData") or {}
-        rate = m.get("sampleRateNumber") or m.get("SampleRate")
-        return {"on": True, "state": self.STATES.get(s.get("state"), "STOP"),
-                "title": m.get("title"), "artist": m.get("artist"), "album": m.get("album"),
-                "albumId": m.get("albumId"), "musicId": m.get("id"),
-                "artistId": (str(m.get("artistIds") or "").split(",") or [None])[0] or None,
-                "elapsed": round((s.get("position") or 0) / 1000.0, 1), "duration": round((s.get("duration") or 0) / 1000.0, 1),
-                "signal": zidoo_signal(m.get("extension"), m.get("codec"), rate, m.get("bits"), m.get("channels")) if m else None,
-                "ext": (m.get("extension") or "").lower() or None, "channels": m.get("channels"),
-                "out": {"codec": out.get("outPutDecodec"), "rate": out.get("outPutSampleRate"),
-                        "bits": out.get("outPutBits"), "channels": out.get("outPutChannels")},
-                "volume": {"port": vol.get("volumeTag"), "value": vol.get("currenttVolume"), "max": vol.get("maxVolume"),
-                           "mute": vol.get("isMute")},
-                "sacdArea": vol.get("sacdArea"),
-                "loop": self.LOOP_MODES[s["loopModel"]] if isinstance(s.get("loopModel"), int) and 0 <= s["loopModel"] < 4 else None,
-                "at": time.time()}
-
-    def start(self):
-        threading.Thread(target=self._poll, daemon=True).start()
-
-    def _poll(self):
-        """Its state every 2 s while a page looks at the status (15 s at most while it does not answer); every 8 s
-        while it plays with no page open, so that the OPPO's DAC lines (kept about 80 s in vidinfo's log) are read."""
-        while True:
-            wanted = time.time() - self.wanted_at <= 30
-            if not wanted and self.view.get("state") not in ("PLAY", "PAUSE"):
-                time.sleep(2)
-                continue
-            try:
-                self.view, self.fails = self.state_view(), 0
-                if not self.info.get("mac"):
-                    self.alive()              # its MAC, for Wake-on-LAN once it sleeps
-                if self.view.get("state") in ("PLAY", "PAUSE") and VIDINFO_PORT and OPPO_HOST and time.time() - self.dac_at > 3.5:
-                    self.dac_at = time.time()
-                    try:
-                        self.dac_view = self.dac.poll()
-                    except (OSError, RuntimeError, ValueError):
-                        self.dac_view = None  # no vidinfo, the OPPO off: the chain without what its DAC says
-            except (OSError, RuntimeError):
-                self.fails += 1
-                self.view = {"on": False, "at": time.time()}
-            self.view_at = time.time()
-            time.sleep((2 if wanted else 8) if self.view.get("on") else min(15, 3 * self.fails))
-
-    def brief(self):
-        """For /api/status (never waits for the Zidoo): its last known state and what a scene is doing."""
-        self.wanted_at = time.time()
-        v = dict(self.view)
-        if self.dac_view and time.time() - self.dac_view["at"] < 15:
-            v["dac"] = self.dac_view
-        sc = self.scene
-        if sc and (not sc["done"] or time.time() - sc["ended"] < 30):
-            v["scene"] = self.scene_view()
-        return v
-
-    def refresh_soon(self):
-        try:
-            self.view, self.view_at = self.state_view(), time.time()
-        except (OSError, RuntimeError):
-            pass
-
-    # ------------------------------------------------------------------ outputs
-    def outputs(self):
-        r = self.get("ZidooMusicControl/v2/getInputAndOutputList", timeout=4)
-        info = r.get("outputInfo") or {}
-        facts = {x.get("title", "").strip(" :："): x.get("value") for x in info.get("infolist") or []}
-        outs = [{"tag": o.get("tag"), "name": o.get("name"), "enabled": bool(o.get("enable"))} for o in r.get("outputData") or []]
-        cur = r.get("outputIndex")
-        current = outs[cur]["tag"] if isinstance(cur, int) and 0 <= cur < len(outs) else None
-        device = info.get("format") if current == "USB" and info.get("isConnect") else None
-        return {"outputs": outs, "current": current, "device": device,
-                "facts": [[k, v] for k, v in facts.items() if k and v]}
-
-    def set_output(self, tag, wait=0):
-        """Switches its audio output; the USB output waits (wait s at most) until it is offered (the OPPO on its USB
-        input). RuntimeError zidoo_output_unavailable."""
-        deadline = time.time() + wait
-        while True:
-            o = self.outputs()
-            if o["current"] == tag:
-                return o
-            offered = [x for x in o["outputs"] if x["enabled"]]
-            pos = next((i for i, x in enumerate(offered) if x["tag"] == tag), None)
-            if pos is not None:
-                self.get("ZidooMusicControl/v2/setOutInputList", tag=tag, index=pos)
-                time.sleep(1.0)
-                o = self.outputs()
-                if o["current"] == tag:
-                    log("Zidoo: output %s (%s)" % (tag, o["device"] or "-"))
-                    return o
-            if time.time() >= deadline:
-                raise RuntimeError("zidoo_output_unavailable")
-            time.sleep(1.5)
-
-    # ------------------------------------------------------------------ the chain: Zidoo → USB → OPPO → Denon
-    def oppo_on_usb(self, wake=True):
-        """The OPPO on its USB input (switched there if needed: what it played stops)."""
-        if not CONFIGURED:
-            raise RuntimeError("oppo_not_configured")
-        if not OPPO.powered():
-            # In network standby its HTTP interface answers (Oppo.wake then takes it as on, which is enough for its
-            # own playback, 2026-11-25): its input only changes once it is really on, so the power key, then #QPW
-            # (answered in standby too) until it says ON.
-            if not wake:
-                raise RuntimeError("oppo_unreachable")
-            log("Zidoo: switching the OPPO on")
-            OPPO.remote_key("PON")
-            deadline = time.time() + 40
-            while not OPPO.powered():
-                if time.time() > deadline:
-                    raise RuntimeError("oppo_unreachable")
-                time.sleep(1.5)
-        src, deadline = None, time.time() + 20
-        while True:                       # just switched on, it may not say its input at once
-            src = OPPO.source(fresh=True, on=True)
-            if src or time.time() > deadline:
-                break
-            time.sleep(1.5)
-        if not src or src["id"] != self.USB_INPUT:
-            OPPO.set_source(self.USB_INPUT)
-
-    def denon_on(self, output):
-        """The Denon on, on the input where the OPPO's analog (or HDMI) outputs arrive. Its volume is never touched."""
-        if not DENON or not DENON.state.get("connected"):
-            return False
-        if DENON.state.get("power") != "ON":
-            DENON.send("PWON")
-            time.sleep(4.5)                       # the unit takes nothing else for 4 s after PWON
-            DENON.refresh()
-            time.sleep(0.5)
-        if DENON.view().get("output") != output:
-            DENON.set_output(output)
-        return True
-
-    def ensure_chain(self):
-        """Before a play from the Zidoo tab: what is not already so (OPPO on USB, the Zidoo's output on USB, the Denon
-        on its analog input) is done; nothing else is touched."""
-        with self.chain_lock:
-            self.oppo_on_usb()
-            self.set_output("USB", wait=20)
-            self.denon_on("analog")
-
-    # ------------------------------------------------------------------ scenes (everything on / off)
-    SCENES = {
-        "on": ["zidoo", "oppo", "usb", "denon", "check"],
-        "off": ["pause", "zidoo_off", "oppo_off", "denon_off"],
-        "oppo": ["pause", "oppo_player", "denon_hdmi", "zidoo_off"],
-    }
-
-    def scene_view(self):
-        sc = self.scene
-        return {"kind": sc["kind"], "done": sc["done"], "error": sc["error"], "started": sc["started"],
-                "seconds": round((sc["ended"] or time.time()) - sc["started"], 1),
-                "steps": [dict(s) for s in sc["steps"]]} if sc else None
-
-    def run_scene(self, kind):
-        """Starts a scene in the background (one at a time); the page follows it through the status."""
-        if kind not in self.SCENES:
-            raise ValueError("bad_scene")
-        with self.scene_lock:
-            if self.scene and not self.scene["done"]:
-                return self.scene_view()
-            self.scene = {"kind": kind, "done": False, "error": None, "started": time.time(), "ended": 0.0,
-                          "steps": [{"id": s, "state": "todo", "detail": None, "seconds": None} for s in self.SCENES[kind]]}
-        threading.Thread(target=self._scene, args=(self.scene,), daemon=True).start()
-        return self.scene_view()
-
-    def _scene(self, sc):
-        log("Zidoo: scene", sc["kind"])
-        for step in sc["steps"]:
-            step["state"], t0 = "run", time.time()
-            try:
-                result = self.step(step["id"])
-                step["state"] = "skip" if result is False else "ok"
-                if isinstance(result, str):
-                    step["detail"] = result
-            except (OSError, RuntimeError, ValueError) as ex:
-                step["state"], step["detail"] = "fail", str(ex)
-                sc["error"] = "%s:%s" % (step["id"], ex)
-                log("Zidoo: scene %s, step %s failed: %r" % (sc["kind"], step["id"], ex))
-            step["seconds"] = round(time.time() - t0, 1)
-            if step["state"] == "fail" and step["id"] in ("zidoo", "oppo", "usb"):
-                break                         # the rest needs that step
-        sc["done"], sc["ended"] = True, time.time()
-        self.refresh_soon()
-        log("Zidoo: scene %s done in %.0f s%s" % (sc["kind"], sc["ended"] - sc["started"], " (" + sc["error"] + ")" if sc["error"] else ""))
-
-    def step(self, name):
-        if name == "zidoo":
-            if not self.wake():
-                # Wake-on-LAN from a container on a Docker bridge never reaches the network (2026-11-25): the
-                # container must be on the host's network
-                raise RuntimeError("zidoo_wol_failed")
-            try:
-                self.get("ZidooControlCenter/Apps/openApp", packageName=self.MUSIC_APP)
-            except (OSError, RuntimeError):
-                pass                          # the music app plays through the API anyway
-            return self.info.get("model") or True
-        if name == "oppo":
-            self.oppo_on_usb()
-            return "USB-AUDIO-IN"
-        if name == "usb":
-            o = self.set_output("USB", wait=25)
-            return o["device"] or True
-        if name == "denon":
-            return DENON.analog_input if self.denon_on("analog") else False
-        if name == "check":
-            o = self.outputs()
-            if o["current"] != "USB" or not o["device"]:
-                raise RuntimeError("zidoo_no_dac")
-            return o["device"]
-        if name == "pause":
-            if not self.alive():
-                return False
-            if self.STATES.get(self.get("ZidooMusicControl/v2/getState", timeout=3).get("state")) == "PLAY":
-                self.get("ZidooMusicControl/v2/playOrPause")
-                return True
-            return False
-        if name == "zidoo_off":
-            if not self.alive():
-                return False
-            # its "Standby" key leaves it awake (it still answered 90 s later, 2026-11-25); "Poweroff" is the standby
-            # its remote's power key gives (red light), from which Wake-on-LAN starts it again in about 15 s
-            self.get("ZidooControlCenter/RemoteControl/sendkey", key="Key.PowerOn.Poweroff")
-            return True
-        if name == "oppo_off":
-            if not CONFIGURED or not OPPO.powered():
-                return False
-            OPPO.remote_key("POF")
-            return True
-        if name == "denon_off":
-            if not DENON or DENON.state.get("power") != "ON":
-                return False
-            DENON.send("PWSTANDBY")
-            return True
-        if name == "oppo_player":
-            if not CONFIGURED or not OPPO.powered():
-                return False
-            src = OPPO.source(fresh=True, on=True)
-            if src and src["id"]:
-                OPPO.set_source(0)
-                return True
-            return False
-        if name == "denon_hdmi":
-            if not DENON or DENON.state.get("power") != "ON":
-                return False
-            if DENON.view().get("output") != "hdmi":
-                DENON.set_output("hdmi")
-            return DENON.hdmi_input
-        raise ValueError("bad_step")
-
-    # ------------------------------------------------------------------ the library
-    @staticmethod
-    def album_item(a):
-        return {"id": a.get("id"), "title": a.get("name"), "artist": a.get("artist"), "year": a.get("pubDate") or None,
-                "iso": str(a.get("directoryUri") or "").lower().endswith(".iso") or None}
-
-    def albums(self, start, count, sort):
-        params = {"new": {"sortNew": 0}, "az": {"sort": 0}, "year": {"sort": 4}}.get(sort, {"sortNew": 0})
-        r = self.get("ZidooMusicControl/v2/getAlbums", start=start, count=count, **params)
-        items = [self.album_item(a) for a in r.get("array") or []]
-        self.warm("album", [a["id"] for a in items])
-        return {"total": r.get("total") or 0, "items": items}
-
-    def artists(self, start, count):
-        r = self.get("ZidooMusicControl/v2/getArtists", start=start, count=count, sort=0)
-        items = [{"id": a.get("id"), "name": a.get("name")} for a in r.get("array") or []]
-        self.warm("artist", [a["id"] for a in items])
-        return {"total": r.get("total") or 0, "items": items}
-
-    def artist(self, artist_id):
-        r = self.get("ZidooMusicControl/v2/getArtistAlbums", id=artist_id, start=0, count=200)
-        items = [self.album_item(a) for a in r.get("array") or []]
-        self.warm("album", [a["id"] for a in items])
-        return {"total": r.get("total") or 0, "items": items}
-
-    @staticmethod
-    def track_item(m):
-        rate = m.get("SampleRate") or m.get("sampleRateNumber")
-        return {"id": m.get("id"), "n": m.get("number"), "disc": m.get("diskNumber") or 1, "title": m.get("title"),
-                "artist": m.get("artist"), "album": m.get("album"), "albumId": m.get("albumId"),
-                "duration": round((m.get("duration") or 0) / 1000.0), "ext": (m.get("extension") or "").lower(),
-                "channels": m.get("channels") or 0, "channels2": m.get("channels_second") or 0,
-                "signal": zidoo_signal(m.get("extension"), m.get("codec"), rate, m.get("bits"), m.get("channels")),
-                "uri": m.get("uri")}
-
-    def album(self, album_id):
-        r = self.get("ZidooMusicControl/v2/getAlbumMusics", id=album_id, start=0, count=500)
-        tracks = [self.track_item(m) for m in r.get("array") or []]
-        if not tracks:
-            raise RuntimeError("not_found")
-        first, raw = tracks[0], (r.get("array") or [{}])[0]
-        areas = sorted({x for x in (first["channels"], first["channels2"]) if x})
-        iso = first["ext"] == "iso"
-        match = oppo_disc_for(first["uri"]) if iso else None
-        return {"id": album_id, "title": raw.get("album"), "artist": raw.get("albumArtist") or raw.get("artist"),
-                "artistId": (raw.get("artistIdList") or [None])[0], "year": raw.get("date") or None,
-                "genre": raw.get("genreName") or None, "duration": sum(x["duration"] for x in tracks), "tracks": tracks,
-                "signal": first["signal"], "iso": iso, "areas": areas, "hybrid": iso and len(areas) > 1 and max(areas) > 2,
-                "oppoAlbum": match[0]["id"] if match else None}
-
-    def search(self, q):
-        out = {}
-        for key, path in (("albums", "searchAlbum"), ("artists", "searchArtist"), ("tracks", "searchMusic")):
-            try:
-                r = self.get("ZidooMusicControl/v2/" + path, key=q, start=0, count=30)
-            except (OSError, RuntimeError):
-                out[key] = []
-                continue
-            arr = r.get("array") or []
-            out[key] = ([self.album_item(a) for a in arr] if key == "albums" else
-                        [{"id": a.get("id"), "name": a.get("name")} for a in arr] if key == "artists" else
-                        [self.track_item(m) for m in arr])
-        return out
-
-    def warm(self, kind, ids):
-        """Fetches the covers of a list ahead (one at a time, in the background): the Zidoo sends 2000 px originals that
-        take a while to cut down, the grid then fills at once."""
-        todo = [i for i in ids if isinstance(i, int) and not os.path.isfile(os.path.join(self.img_dir, "%s-%d-300.jpg" % (kind, i)))]
-        if not todo:
-            return
-        with self.scene_lock:
-            queue = getattr(self, "warm_queue", None)
-            if queue is None:
-                queue = self.warm_queue = collections.deque()
-                threading.Thread(target=self._warm, daemon=True).start()
-            queue.extendleft(reversed([(kind, i) for i in todo[:200]]))
-
-    def _warm(self):
-        while True:
-            try:
-                kind, i = self.warm_queue.popleft()
-            except IndexError:
-                time.sleep(1)
-                continue
-            self.image(kind, i, 300)
-
-    def image(self, kind, item_id, size):
-        """A cover from the Zidoo (album, track), cut down to size (300 / 600 px) and kept in DATA_DIR/zidoo-img.
-        None when it has none (remembered an hour)."""
-        path = os.path.join(self.img_dir, "%s-%d-%d.jpg" % (kind, item_id, size))
-        if os.path.isfile(path):
-            return path
-        if time.time() - self.no_image.get(path, 0) < 3600:
-            return None
-        # type: 0 a track, 1 an album, 2 an artist (its photo); the Zidoo sends the original whatever "target" says
-        url = "http://%s:%d/ZidooMusicControl/v2/getImage?%s" % (self.host, self.port, urllib.parse.urlencode(
-            {"id": item_id, "musicType": 0, "type": {"album": 1, "artist": 2}.get(kind, 0), "target": 32 if kind == "artist" else 16}))
-        try:
-            with urllib.request.urlopen(url, timeout=10) as r:
-                data = r.read(20 * 1024 * 1024)
-        except OSError:
-            return None
-        if not image_type(data):
-            self.no_image[path] = time.time()
-            return None
-        os.makedirs(self.img_dir, exist_ok=True)
-        Thumbs.ready.wait(5)
-        try:
-            if Thumbs.PIL:
-                with Thumbs.PIL.open(io.BytesIO(data)) as im:
-                    im = im.convert("RGB")
-                    im.thumbnail((size, size))
-                    im.save(path + ".tmp", "JPEG", quality=85)
-            else:
-                with open(path + ".tmp", "wb") as f:
-                    f.write(data)
-            os.replace(path + ".tmp", path)
-        except Exception as ex:          # a cover Pillow cannot read: none
-            log("Zidoo: cover %s %s unreadable: %r" % (kind, item_id, ex))
-            self.no_image[path] = time.time()
-            return None
-        return path
-
-    # ------------------------------------------------------------------ playing
-    def play(self, album_id, music_id, index, zone=None):
-        """An album of the Zidoo from one of its tracks (index: its position in the album, from 0). A SACD image:
-        zone "stereo" or "mch" chooses its area first."""
-        self.ensure_chain()
-        if zone in self.SACD_AREAS:
-            self.get("ZidooMusicControl/v2/setSacdPreferred", area=self.SACD_AREAS[zone])
-        self.get("ZidooMusicControl/v2/playMusic", type=4, id=album_id, musicId=music_id or "",
-                 musicType=0, trackIndex=max(0, int(index or 0)), sort=0)
-        log("Zidoo: plays album %s from track %s%s" % (album_id, index, " (" + zone + ")" if zone else ""))
-        threading.Timer(1.5, self.refresh_soon).start()
-
-    def play_on_oppo(self, album_id, number):
-        """A multichannel SACD image: the USB link carries 2 channels, so the OPPO plays the same disc image itself
-        (OPPO USB Music's library), multichannel area, the Denon on HDMI. The Zidoo is paused. Returns OPPO USB Music's
-        album id. RuntimeError not_in_library."""
-        a = self.album(album_id)
-        match = oppo_disc_for(a["tracks"][0]["uri"]) if a["iso"] else None
-        if not match:
-            raise RuntimeError("not_in_library")
-        album, disc = match
-        try:
-            self.step("pause")
-        except (OSError, RuntimeError):
-            pass
-        if not OPPO.wake():
-            raise RuntimeError("oppo_unreachable")
-        if OPPO.sacd_priority() != "mch":
-            OPPO.set_sacd_priority("mch")
-        self.denon_on("hdmi")
-        OPPO.play_requested = time.time()
-        OPPO.play(album, disc, max(1, int(number or 1)))
-        remember_played(album["id"])
-        log("Zidoo: %s - %s in multichannel on the OPPO" % (album["artist"], album["title"]))
-        return album["id"]
-
-    def key(self, name):
-        if name in ("toggle", "play", "pause"):
-            st = self.STATES.get(self.get("ZidooMusicControl/v2/getState", timeout=3).get("state"), "STOP")
-            if name == "toggle" or (name == "play") != (st == "PLAY"):
-                if st != "PLAY":
-                    self.ensure_chain()
-                self.get("ZidooMusicControl/v2/playOrPause")
-        elif name in ("next", "prev"):
-            self.get("ZidooMusicControl/v2/" + ("playNext" if name == "next" else "playLast"))
-        elif name == "stop":
-            self.get("ZidooControlCenter/RemoteControl/sendkey", key="Key.MediaStop")
-        else:
-            raise ValueError("unknown_key")
-        threading.Timer(0.8, self.refresh_soon).start()
-
-    def set_loop(self, mode):
-        if mode not in self.LOOP_MODES:
-            raise ValueError("bad_mode")
-        self.get("ZidooMusicControl/v2/setLoopMode", loop=self.LOOP_MODES.index(mode))
-        threading.Timer(0.5, self.refresh_soon).start()
-
-    def queue(self, start, count):
-        r = self.get("ZidooMusicControl/v2/getPlayQueue", start=start, count=count)
-        return {"total": r.get("total") or 0, "start": start, "items": [self.track_item(m) for m in r.get("array") or []]}
-
-    def play_queue(self, index, music_id):
-        """Jumps to a track of its play queue (index: its position there)."""
-        self.ensure_chain()
-        self.get("ZidooMusicControl/v2/playQueueMusic", trackIndex=int(index), musicType=0, musicId=music_id or "", fileName="")
-        threading.Timer(1.0, self.refresh_soon).start()
-
-    def pause_quietly(self, why):
-        """The OPPO left its USB input (an album of its own, another input): the Zidoo would go on playing into the void."""
-        try:
-            if self.STATES.get(self.get("ZidooMusicControl/v2/getState", timeout=3).get("state")) == "PLAY":
-                self.get("ZidooMusicControl/v2/playOrPause")
-                log("Zidoo: paused (%s)" % why)
-                threading.Timer(1.0, self.refresh_soon).start()
-        except (OSError, RuntimeError):
-            pass
-
-    def seek(self, seconds):
-        self.get("ZidooMusicControl/v2/seekTo", time=int(max(0, float(seconds)) * 1000))
-        threading.Timer(0.6, self.refresh_soon).start()
-
-    def power(self, action, minutes=0):
-        if action == "reboot":
-            self.get("ZidooMusicControl/v2/setPowerOption", tag="reboot")
-        elif action == "timer":
-            index = self.POWER_TIMERS.get(int(minutes))
-            if index is None:
-                raise ValueError("bad_timer")
-            self.get("ZidooMusicControl/v2/setTimePowerOff", index=index, time=int(minutes) * 60 if index else -1,
-                     isCustom="false")
-        else:
-            raise ValueError("bad_action")
-
-    def device(self):
-        """The output and power sheet: its outputs, the timer, its model."""
-        on = self.alive()
-        out = {"model": self.info.get("model"), "firmware": self.info.get("firmware"), "on": on}
-        if out["on"]:
-            out.update(self.outputs())
-            try:
-                r = self.get("ZidooMusicControl/v2/getTimePowerOff", mode=0)
-                out["timer"] = next((m for m, i in self.POWER_TIMERS.items() if i == r.get("index")), None)
-            except (OSError, RuntimeError):
-                out["timer"] = None
-        return out
-
-
-def oppo_disc_for(uri):
-    """The OPPO USB Music album and disc of a disc image the Zidoo names ("/Music MCH/Artist/Album/x.iso", or
-    "3-/Music MCH/…" with its device number): the same file of the shared music folder. None when not indexed."""
-    rel = re.sub(r"^\d+-(?=/)", "", str(uri or "")).strip("/")
-    folder, name = os.path.split(rel)
-    key = (fold(folder), fold(name))
-    with LIB.lock:
-        albums = list(LIB.albums.values())
-    for exact in (True, False):
-        for a in albums:
-            for i, d in enumerate(a.get("discs") or []):
-                if exact and a["dir"] == folder and d["file"] == name:
-                    return a, i
-                if not exact and (fold(a["dir"]), fold(d["file"])) == key:
-                    return a, i
-    # the same file name in a folder of the same name (the Zidoo may see the share from another root)
-    tail = (fold(os.path.basename(folder)), fold(name))
-    for a in albums:
-        for i, d in enumerate(a.get("discs") or []):
-            if (fold(os.path.basename(a["dir"])), fold(d["file"])) == tail:
-                return a, i
-    return None
-
-
-ZIDOO = Zidoo(SETTINGS["zidoo_host"]) if SETTINGS["zidoo_host"] else None
-
-
-def zidoo_active(st=None):
-    """The Zidoo is what plays (or is paused): the OPPO plays nothing of its own, it is on its USB input (or off).
-    st: the OPPO's status when at hand; else what is known of its input."""
-    if not ZIDOO:
-        return False
-    v = ZIDOO.view
-    if not (v.get("on") and v.get("state") in ("PLAY", "PAUSE") and v.get("title")):
-        return False
-    if st is not None:
-        return st.get("state") == "INPUT" or not st.get("reachable")
-    return not OPPO.now and (OPPO._source or {}).get("id") == Zidoo.USB_INPUT
-
-
-def zidoo_media(z):
-    """The Zidoo playing, in the fields of the OPPO's status that the Android app's lock-screen controls read."""
-    elapsed, duration = int(z.get("elapsed") or 0), int(z.get("duration") or 0)
-    return {"reachable": True, "state": z.get("state"), "title": z.get("title"), "track": None, "tracks": None, "info": None,
-            "album": {"id": "z%s" % z.get("albumId"), "title": z.get("album"), "artist": z.get("artist"), "cover": bool(z.get("albumId"))},
-            "elapsed": elapsed, "remaining": max(0, duration - elapsed) if duration else None, "signal": z.get("signal")}
 
 
 # ------------------------------------------------------------------------------------ Raspberry Pi (MPD)
@@ -8220,7 +5284,7 @@ class PiPlayer:
     TIDAL_URL = re.compile(r"/pi/tidal/([0-9a-f]{32})\.flac$")
 
     def tidal_queue(self, kind, ident, ids, start=0, shuffle=False, start_id=None):
-        """A TidalQueue of what the page asked for (the same tracks, cache folder and files a play on the OPPO uses)."""
+        """A TidalQueue of what the page asked for: its tracks, its folder of the cache and the files' names."""
         try:
             start = int(start or 0)
         except (TypeError, ValueError):
@@ -8240,7 +5304,7 @@ class PiPlayer:
             raise RuntimeError("tidal_cache_unwritable")
         q = TidalQueue(key, folder, title, artist, album_id, tracks, TIDAL_CACHE.dir)
         q.order, q.mode = list(range(len(tracks))), "pi"
-        os.makedirs(q.dir, exist_ok=True)         # as a play on the OPPO does: the album's folder of the cache
+        os.makedirs(q.dir, exist_ok=True)         # the album's folder of the cache
         TIDAL_CACHE.played(folder)
         return q, max(0, min(start, len(tracks) - 1))
 
@@ -8971,11 +6035,6 @@ class PiPlayer:
 
 
 PI = PiPlayer(SETTINGS["pi_host"]) if SETTINGS["pi_host"] else None
-
-
-def pi_active():
-    """The USB player is set up (it is the player: the OPPO is its DAC)."""
-    return bool(PI)
 
 
 # ------------------------------------------------------------------------------------ Internet radio (Radio Browser)
@@ -9896,111 +6955,6 @@ RADIO = RadioDirectory(DATA_DIR)
 SONG_ART = SongArt()
 
 
-# ------------------------------------------------------------------------------------ OPPO restart (SSH)
-
-class OppoSsh:
-    """The jailbroken OPPO's SSH server (dropbear, user root): restarts the player when it is stuck (a playback
-    accepted but never started, no sound on HDMI…), as the Emby plugin does. busybox "reboot" does nothing on
-    this firmware; "reboot -f" restarts it in about 40 s and it comes back on. paramiko is installed once into
-    DATA_DIR/pylib (pip), like Pillow."""
-    RESTART = "(sleep 1; sync; sync; reboot -f) </dev/null >/dev/null 2>&1 &"
-    lock, module, restarting = threading.Lock(), None, False
-
-    @classmethod
-    def load(cls):
-        with cls.lock:
-            if cls.module:
-                return cls.module
-            target = os.path.join(DATA_DIR, "pylib")
-            if target not in sys.path:
-                sys.path.insert(0, target)
-            try:
-                import paramiko
-            except ImportError:
-                log("installing paramiko into", target, "(once) to restart the OPPO over SSH…")
-                try:
-                    subprocess.run([sys.executable, "-m", "pip", "install", "--quiet", "--disable-pip-version-check",
-                                    "--target", target, "--root-user-action", "ignore", "paramiko"], check=True, timeout=600)
-                    importlib.invalidate_caches()
-                    import paramiko
-                except Exception as ex:
-                    log("paramiko unavailable:", repr(ex))
-                    raise RuntimeError("ssh_unavailable")
-            logging_module = importlib.import_module("logging")
-            logging_module.getLogger("paramiko").setLevel(logging_module.CRITICAL)
-            cls.module = paramiko
-            return paramiko
-
-    @classmethod
-    def run(cls, command, password=None, timeout=10, wait=True):
-        """Runs a command as root; returns its output (wait=False: does not wait for it)."""
-        paramiko = cls.load()
-        client = paramiko.SSHClient()
-        client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-        try:
-            client.connect(OPPO_HOST, port=22, username="root", password=password or SETTINGS["ssh_password"] or "oppo",
-                           timeout=timeout, banner_timeout=timeout, auth_timeout=timeout, allow_agent=False, look_for_keys=False)
-            _, out, _ = client.exec_command(command, timeout=timeout)
-            if not wait:
-                time.sleep(0.5)
-                return ""
-            return out.read().decode("utf-8", "replace").strip()
-        except paramiko.AuthenticationException:
-            raise RuntimeError("ssh_bad_password")
-        except (OSError, paramiko.SSHException) as ex:
-            log("SSH to the OPPO failed:", repr(ex))
-            raise RuntimeError("ssh_unreachable")
-        finally:
-            client.close()
-
-    @classmethod
-    def restart(cls):
-        if not SETTINGS["ssh_restart"]:
-            raise RuntimeError("ssh_disabled")
-        if cls.restarting:
-            return {"ok": True, "already": True}
-        try:
-            power = OPPO.ip("#QPW", timeout=3) or ""
-        except OSError:
-            power = ""
-        was_off = power.endswith("OFF")
-        cls.run(cls.RESTART, wait=False)
-        log("OPPO restarted over SSH (it was %s)" % ("in standby" if was_off else "on"))
-        cls.restarting = True
-        OPPO.now = None
-        OPPO.status_at = 0
-
-        def follow():
-            started = time.time()
-            try:
-                time.sleep(18)
-                while time.time() - started < 150:
-                    try:
-                        if (OPPO.ip("#QPW", timeout=3) or "").startswith("OK"):
-                            log("OPPO back after %.0f s" % (time.time() - started))
-                            # its HTTP port (436) stays closed until a control app announces itself (2026-11-24: the
-                            # page showed the player as off until the notice was sent by hand)
-                            for _ in range(10):
-                                OPPO.notify_login()
-                                time.sleep(2)
-                                if OPPO.port_open():
-                                    break
-                            else:
-                                log("OPPO: its HTTP port is still closed after the restart")
-                            OPPO.status_at = 0
-                            if was_off:
-                                OPPO.ip("#POF", timeout=3)      # it comes back on: put it back in standby
-                            return
-                    except OSError:
-                        pass
-                    time.sleep(3)
-                log("OPPO not back after the restart (150 s)")
-            finally:
-                cls.restarting = False
-        threading.Thread(target=follow, daemon=True).start()
-        return {"ok": True}
-
-
 # ------------------------------------------------------------------------------------------- Tidal
 
 TIDAL_ENABLED = bool(SETTINGS["tidal_enabled"])
@@ -10430,7 +7384,7 @@ def tree_size(path):
 
 
 class TidalCache:
-    """The folder where Tidal tracks are written for the OPPO (on the music disk, shared over NFS as tidal_cache_nfs):
+    """The folder where Tidal tracks are written for the USB player (it reads them through this service, /pi/tidal/):
     created at start, with a size cap. One folder per queue (t<album id>, q<playlist, mix or tracks>); which track
     each file holds and when each folder was last played are kept in DATA_DIR/tidal/cache.json."""
     RETRY = 600
@@ -10463,12 +7417,6 @@ class TidalCache:
             index.setdefault(folder, {}).setdefault("files", {})[name] = str(track_id)
             self.save(index)
 
-    def forget(self, folder, name):
-        with self.lock:
-            index = self.index()
-            if ((index.get(folder) or {}).get("files") or {}).pop(name, None) is not None:
-                self.save(index)
-
     def has(self, folder, name, track_id):
         """True when that file of the folder was written for that track (a placeholder or another track is not)."""
         with self.lock:
@@ -10476,12 +7424,11 @@ class TidalCache:
 
     def evict(self, keep=()):
         """Keeps the folder under its cap: deletes whole queue folders (only ours: t<digits>, q<letters and digits>),
-        the least recently played first, never one in keep, the one playing nor those of the play queue. A folder the OPPO still holds open
-        cannot always be deleted: it is tried again RETRY s later."""
+        the least recently played first, never one in keep (the one being cached). A folder still held open cannot
+        always be deleted: it is tried again RETRY s later."""
         if not self.dir:
             return
-        now = OPPO.now
-        keep = set(keep) | ({now.get("folder")} if now and now.get("kind") == "tidal" else set()) | QUEUE.folders()
+        keep = set(keep)
         with self.lock:
             used, folders = 0, []
             try:
@@ -11520,20 +8467,18 @@ def queue_files(tracks):
 
 
 class TidalQueue:
-    """A queue of Tidal tracks being played: metadata, file names in its cache folder and, per track, the state of its
-    file (None: not cached yet, "downloading", "cached", "refused", "failed", "trimmed": deleted to keep the cache cap),
-    its format and Tidal's stream answer. cursor: the position the player is on (a jump, the status), from cursor_at:
-    the caching goes on from there."""
+    """A queue of Tidal tracks being played (PiPlayer.tidal_queue): metadata, file names in its cache folder and, per
+    track, the state of its file (None: not cached yet, "downloading", "cached", "refused", "failed"), its format and
+    Tidal's stream answer."""
     def __init__(self, key, folder, title, artist, album_id, tracks, base):
         self.key, self.folder, self.title, self.artist, self.album_id, self.tracks = key, folder, title, artist, album_id, tracks
-        self.serial = uuid.uuid4().hex[:12]           # OPPO.now["qid"]: which queue a status or a stop is about
+        self.serial = uuid.uuid4().hex[:12]           # the status's now["qid"]: which queue it is about
         self.dir = os.path.join(base, folder)
         self.files = queue_files(tracks)
         self.state = [None if t.get("available", True) else "refused" for t in tracks]
         self.fmt, self.info, self.reason = {}, {}, {}
         self.cond, self.abort = threading.Condition(), threading.Event()
-        self.mode, self.start, self.order, self.priority, self.reached = None, 0, [], None, set()
-        self.cursor, self.cursor_at, self.seen, self.worker, self.over_cap = None, time.time(), None, None, False
+        self.mode, self.order = None, []
 
     def path(self, pos):
         return os.path.join(self.dir, self.files[pos])
@@ -11547,145 +8492,17 @@ class TidalQueue:
                 self.reason[pos] = reason
             self.cond.notify_all()
 
-    def ring(self):
-        """The queue's positions from the cursor to the end, then the ones before it."""
-        i = bisect.bisect_left(self.order, self.start if self.cursor is None else self.cursor)
-        return self.order[i:] + self.order[:i]
-
-    def next_wanted(self):
-        """The next track to cache: a jump's or a waiting reader's, else the first missing one from the cursor on."""
-        with self.cond:
-            if self.priority is not None and self.state[self.priority] is None:
-                return self.priority
-            return next((p for p in self.ring() if self.state[p] is None), None)
-
-    def seconds(self, pos):
-        fmt = self.fmt.get(pos)
-        return fmt["samples"] / fmt["rate"] if fmt else float(self.tracks[pos].get("duration") or 240)
-
-    def ahead(self, pos):
-        """How far ahead of the player track pos starts, in seconds of music (the player is taken as moving on in real
-        time from where it was last seen)."""
-        with self.cond:
-            total = 0.0
-            for p in self.ring():
-                if p == pos:
-                    break
-                total += self.seconds(p)
-            return total - (time.time() - self.cursor_at)
-
-    def moved(self, pos):
-        """The status shows the player on track pos: the caching goes on from there (only a change counts, so the status
-        of the track still playing does not undo a jump)."""
-        with self.cond:
-            if pos != self.seen:
-                self.seen, self.cursor, self.cursor_at = pos, pos, time.time()
-                self.cond.notify_all()
-
-    def wait(self, pos, timeout):
-        """The track's file once cached; None when refused, failed, stopped or not there in time."""
-        deadline = time.time() + timeout
-        with self.cond:
-            while self.state[pos] not in ("cached", "refused", "failed") and not self.abort.is_set():
-                left = deadline - time.time()
-                if left <= 0:
-                    break
-                self.cond.wait(min(left, 1.0))
-            return self.path(pos) if self.state[pos] == "cached" else None
-
-
-class TidalStreamSource:
-    """A Tidal queue as the source of a continuous stream: formats and exact lengths from Tidal's manifests (asked as
-    the streams are built) or from the cached files; the reader waits for files still being downloaded (and asks for
-    them first)."""
-    def __init__(self, player, q):
-        self.player, self.q, self.count = player, q, len(q.tracks)
-        self.title, self.artist, self.album = q.title, q.artist, q.title
-        self.cover = DLNA_BASE + "/api/cover/t%s?s=600" % q.album_id if q.album_id else ""
-
-    LATE_MARGIN = 2.0       # s added to a catalogue length (whole seconds) for a late entry: never shorter than the track
-
-    def entry(self, pos, wait=False, like=None):
-        """Format and length of track pos; "exact": False when the manifest does not give its exact length (it is then only
-        known from its cached file: wait=True waits for it). like: the stream's first entry; a track whose exact length
-        is not known without a request (or not from its manifest) then comes at once as a late entry (StreamSession):
-        its format as far as known (else like's) and its catalogue length plus LATE_MARGIN."""
-        q = self.q
-        if q.state[pos] == "refused":
-            return None
-        fmt = q.fmt.get(pos)
-        if not fmt and wait:
-            if self.path(pos, StreamSession.WAIT):
-                fmt = q.fmt.get(pos)
-            if not fmt:
-                return None
-        if not fmt:
-            info = q.info.get(pos)
-            if not info and like is not None and q.tracks[pos].get("duration"):
-                return self.late(pos, like["rate"], like["bits"], q.tracks[pos]["duration"])
-            if not info:
-                try:
-                    info = q.info[pos] = self.player.fetcher.stream(q.tracks[pos]["id"])
-                except ValueError as ex:
-                    q.set(pos, "refused", reason=str(ex))
-                    return None
-            if not info.get("samples"):           # BTS, or a timescale that is not the rate: an estimate only
-                seconds = info.get("seconds") or q.tracks[pos].get("duration") or 0
-                if like is not None and seconds:
-                    return self.late(pos, info["rate"], info["bits"], seconds)
-                return {"rate": info["rate"], "bits": info["bits"], "channels": 2, "samples": int(round(seconds * info["rate"])),
-                        "pos": pos, "exact": False}
-            fmt = {"rate": info["rate"], "bits": info["bits"], "channels": 2, "samples": info["samples"]}
-        return dict(fmt, pos=pos)
-
-    def late(self, pos, rate, bits, seconds):
-        return {"rate": rate, "bits": bits, "channels": 2, "samples": int((float(seconds) + self.LATE_MARGIN) * rate),
-                "pos": pos, "late": True}
-
-    def exact(self, pos):
-        """Track pos's exact format and length for a stream that holds it already: from its manifest (one request), else
-        from its cached file, asked for first (as a reader of the stream would). None: refused; an error: no file in time
-        (the stream then ends before it)."""
-        e = self.entry(pos)
-        if e and e.get("exact") is False:
-            fmt = self.q.fmt.get(pos) if self.path(pos, StreamSession.WAIT) else None
-            if not fmt:
-                if self.q.state[pos] == "refused":
-                    return None
-                raise RuntimeError("its file did not come")
-            e = dict(fmt, pos=pos)
-        return e
-
-    def path(self, pos, timeout):
-        self.player.want(self.q, pos)
-        return self.q.wait(pos, timeout)
-
-    def jumped(self, pos):
-        self.player.want(self.q, pos, jump=True)
-
-    def stopped(self):
-        self.q.abort.set()
-
-    def cancelled(self):
-        """The queue was stopped while its stream started: the stream is not sent (its tracks would never come)."""
-        return self.q.abort.is_set()
-
 
 class TidalPlayer:
-    """Plays Tidal on the OPPO (POST /api/tidal/play): the queue's tracks are cached as FLAC files in the cache folder
-    (one download at a time, in order from the player's position, up to AHEAD s of music ahead of it). The start track's
-    real format picked the mode until 0.13.0: up to 96 kHz "native", the OPPO's own playlist of the cached files after the
-    silent lead-in, exactly like local files (gapless; the following files are announced before they exist and written
-    ahead of the player); above, "stream", one continuous WAV over DLNA (StreamPlayer). Since 0.13.0 (STREAM_ALL) every
-    queue is a stream; the native playlist stays for a renderer that cannot play it. A refused track is left out of a stream; in a native playlist a short silence takes its file name, so
-    the OPPO goes on."""
-    SHORT, WAIT, MAX_TRACKS, MAX_REFUSED, AHEAD = 60, 120, 500, 8, 1800
+    """Tidal for the USB player (PiPlayer: POST /api/tidal/play, the play queue): the tracks of what the page asked to
+    play (build), the start track Tidal gives (first_playable), a track cached as a FLAC file of the cache folder
+    (ensure: one download at a time, see TidalTrackFile), and what the status says of a Tidal queue (now,
+    status_album)."""
+    MAX_TRACKS, MAX_REFUSED = 500, 8
 
     def __init__(self, account, catalog, cache):
         self.account, self.catalog, self.cache = account, catalog, cache
         self.fetcher = TidalTrackFile(account, os.path.join(TIDAL_DIR, "work"))
-        self.lock = threading.Lock()
-        self.q = None
 
     @staticmethod
     def entry(t, album=None):
@@ -11725,60 +8542,6 @@ class TidalPlayer:
                     single["albumId"] if single else None, tracks)
         raise ValueError("bad_kind")
 
-    def play(self, kind, ident="", ids=None, start=0, shuffle=False, start_id=None):
-        try:
-            start = int(start or 0)
-        except (TypeError, ValueError):
-            raise ValueError("bad_request")
-        key, folder, title, artist, album_id, tracks = self.build(kind, str(ident or ""), ids)
-        if not tracks:
-            raise RuntimeError("tidal_empty")
-        if start_id:                              # the track clicked, in case the list changed since the page got it
-            found = [i for i, t in enumerate(tracks) if str(t["id"]) == str(start_id)]
-            if found:
-                start = found[0]
-        if shuffle:                               # a new queue of its own (own folder name: never a jump in the album)
-            tracks = random.sample(tracks, len(tracks))
-            seed = short_id(key + ":" + ",".join(str(t["id"]) for t in tracks))
-            key, folder, start = key + ":shuffle:" + seed, "q" + seed, 0
-        start = max(0, min(start, len(tracks) - 1))
-        OPPO.check_input()                        # on another input nothing of ours plays: a full start, never a jump
-        with self.lock:
-            q = self.jumpable(key, start)
-        if q:
-            self.wait_cached(q, start)          # not under the lock: a new start meanwhile aborts q, which ends the wait
-            with self.lock:
-                if q is not self.q or q.abort.is_set():
-                    log("Tidal: jump to track %d dropped (stopped or replaced meanwhile)" % (start + 1))
-                    return {"ok": True, "mode": None, "start": start, "superseded": True}
-                if self.jump(q, start):
-                    return {"ok": True, "mode": q.mode, "start": start, "jumped": True}
-        with self.lock, Starting():               # not around the jump above: the album goes on playing during its wait
-            return self.begin(key, folder, title, artist, album_id, tracks, start)
-
-    def begin(self, key, folder, title, artist, album_id, tracks, start):
-        """Starts a queue at position start (self.lock held). The queue playing goes on until the new one is known to be
-        playable (stream answers only: no second download)."""
-        if not self.cache.state()["writable"]:
-            raise RuntimeError("tidal_cache_not_writable")
-        q = TidalQueue(key, folder, title, artist, album_id, tracks, self.cache.dir)
-        pos, info = self.first_playable(q, start)
-        self.stop()
-        QUEUE.cancel_start()                      # a play queue still starting from idle gives up: this request came later
-        self.q = q
-        os.makedirs(q.dir, exist_ok=True)
-        self.cache.played(folder)
-        rate = q.fmt[pos]["rate"] if pos in q.fmt else info["rate"]
-        q.mode, q.start, q.cursor, q.cursor_at = ("stream" if rate > NATIVE_MAX_RATE or STREAM_ALL else "native"), pos, pos, time.time()
-        q.order = [p for p in range(pos, len(tracks)) if q.state[p] != "refused"]
-        log("Tidal: %s, %d tracks from %d, %s mode (%s)" % (key[:60], len(tracks), pos + 1, q.mode, "%g kHz" % (rate / 1000)))
-        try:
-            (self.play_stream if q.mode == "stream" else self.play_native)(q, pos, info)
-        except BaseException:
-            q.abort.set()
-            raise
-        return {"ok": True, "mode": q.mode, "start": pos}
-
     def first_playable(self, q, start):
         """(position, stream answer or None when its file is cached): the start track, else the next one Tidal gives."""
         refused = 0
@@ -11805,75 +8568,9 @@ class TidalPlayer:
                                 "album": t["album"], "albumId": t["albumId"], "duration": t["duration"]} for i, t in enumerate(q.tracks)],
                      "index": pos, "startTrack": pos + 1, "at": time.time()}, **extra)
 
-    def item(self, q, pos, folder):
-        t = q.tracks[pos]
-        return playlist_item(folder + "/" + q.files[pos], q.files[pos], t["album"], t["artist"],
-                             DLNA_BASE + "/api/cover/t%s?s=600" % t["albumId"] if t.get("albumId") else "")
-
-    def play_native(self, q, pos, info):
-        """Native mode: the OPPO's playlist once the start track is cached (the player stops and mounts the share
-        meanwhile). The second track is waited for only when the first one is short (under SHORT s of music): the OPPO
-        opens the next file only 6-11 s before the end of the current one (gapless) and the caching runs at 20-100x real
-        time, so it is there long before it is needed (waiting for it whenever the first track came quickly made a mix
-        wait 17 s)."""
-        failed = []
-
-        def prepare():                            # the player stops and mounts the share while the tracks download
-            try:
-                OPPO.prepare()
-            except BaseException as ex:
-                failed.append(ex)
-        OPPO.play_requested = time.time()
-        mounting = threading.Thread(target=prepare, daemon=True)
-        mounting.start()
-        try:
-            self.ensure(q, pos, info, strict=True)
-            if len(q.order) > 1 and q.seconds(pos) < self.SHORT:
-                self.ensure(q, q.order[1])        # a short first track: the second one there before the playlist
-            self.ensure_worker(q)                 # the following tracks download while the share is mounted
-        finally:
-            mounting.join()
-        if failed:
-            raise failed[0]
-        lead = Silence.item(q.fmt[pos], q.tracks[pos]["album"], q.tracks[pos]["artist"])
-        folder = "/".join(x for x in (OPPO_MOUNT, self.cache.nfs, q.folder) if x)
-        listed = {name for name, kind, sub in OPPO.list_folder(folder, entries=True) if kind == 2}
-        if q.files[pos] not in listed:
-            log("not visible on the OPPO:", folder, "/", q.files[pos], "(%d files listed): check the cache folder's path "
-                "in the NFS share (tidal_cache_nfs)" % len(listed))
-            raise RuntimeError("not_found_on_oppo")
-        items = ([lead] if lead else []) + [self.item(q, p, folder) for p in q.order]
-        self.ensure_worker(q)
-        OPPO.launch_playlist(items, 0, self.now(q, pos, order=q.order, lead=1 if lead else 0), pause=0 if lead else 2)
-
-    def play_stream(self, q, pos, info):
-        """Stream mode: STREAMS.start caches the start track (its ready(): the renderer must get audio at once, so the
-        stream is never sent before that file is there) while the OPPO stops what plays and the stream is built from the
-        manifests of the following tracks; the caching thread starts once the start track is there. The renderer
-        unusable: the OPPO's own playlist (native mode)."""
-        if info:
-            q.info[pos] = info                    # the stream being built does not ask Tidal again
-
-        def ready():
-            if not self.ensure(q, pos, info, strict=True):
-                raise RuntimeError("tidal_not_playable")     # refused by a download of it already running
-            self.ensure_worker(q)
-        OPPO.play_requested = time.time()
-        try:
-            session = STREAMS.start(TidalStreamSource(self, q), pos, ready=ready)
-        except RuntimeError as ex:
-            if str(ex) not in STREAM_FALLBACK:
-                raise
-            log("Tidal: no stream over DLNA (%s): the OPPO's own playlist instead (with its pauses between 24/192 files)" % ex)
-            q.mode = "native"
-            return self.play_native(q, pos, None)
-        OPPO.now = self.now(q, pos, token=session.token, order=q.order)
-        OPPO.status_at = 0
-
     def ensure(self, q, pos, info=None, strict=False):
         """Caches track pos of q; True when its file is there (a download of it already running is waited for). Refused or
-        failed: in a native playlist a short silence takes its file name (the OPPO goes on); strict (the start track):
-        raises instead."""
+        failed: False (the USB player skips that track); strict (the start track): raises instead."""
         with q.cond:
             while q.state[pos] == "downloading" and not q.abort.is_set():
                 q.cond.wait(1.0)
@@ -11893,14 +8590,12 @@ class TidalPlayer:
             q.set(pos, "refused", reason=str(ex))
             if strict:
                 raise RuntimeError("tidal_not_playable")
-            self.placeholder(q, pos)
             return False
         except RuntimeError as ex:
             aborted = str(ex) == "aborted"
             q.set(pos, None if aborted else "failed", reason=None if aborted else str(ex))
             if not aborted and not strict and not str(ex).startswith("tidal_"):
                 log("Tidal: track %d not cached: %s" % (pos + 1, ex))
-                self.placeholder(q, pos)
                 return False
             raise
         except Exception as ex:
@@ -11908,233 +8603,11 @@ class TidalPlayer:
             if strict:
                 raise
             log("Tidal: track %d not cached: %s" % (pos + 1, type(ex).__name__))
-            self.placeholder(q, pos)
             return False
         self.cache.remember(q.folder, q.files[pos], t["id"])
         q.set(pos, "cached", got)
         self.cache.evict(keep={q.folder})
         return True
-
-    def placeholder(self, q, pos):
-        """Native playlist: a 0.5 s silence under the file name of a track that cannot be cached (not remembered as
-        cached: tried again next time)."""
-        if q.mode != "native":
-            return
-        fmt = next((q.fmt[p] for p in range(pos - 1, -1, -1) if p in q.fmt), None) or q.fmt.get(q.start) or {}
-        src = Silence.path(Silence.name(fmt) or "44100-16-2.flac")
-        try:
-            if src:
-                shutil.copyfile(src, q.path(pos))
-        except OSError as ex:
-            log("Tidal: no placeholder for track %d: %r" % (pos + 1, ex))
-
-    def ensure_worker(self, q):
-        """The queue's caching thread, started again when it had stopped (queue cached, failures) and a track is wanted."""
-        with q.cond:
-            if q.abort.is_set() or (q.worker and q.worker.is_alive()) or q.next_wanted() is None:
-                return
-            q.worker = threading.Thread(target=self.prefetch, args=(q,), daemon=True)
-            q.worker.start()
-
-    def want(self, q, pos, jump=False):
-        """Track pos is needed now (a stream reader waits for it, a jump): it is cached next, the caching thread started
-        again if needed. A jump also moves the cursor (the tracks after it come next) and tries a failed track again. In
-        stream mode a track before the queue's start ("previous") joins the queue."""
-        with q.cond:
-            if q.mode == "stream" and pos not in q.order and q.state[pos] != "refused":
-                q.order = sorted(set(q.order) | {p for p in range(pos, len(q.tracks)) if q.state[p] != "refused"})
-            if q.state[pos] == "trimmed" or (jump and q.state[pos] == "failed"):
-                q.state[pos] = None
-            if jump:
-                q.cursor, q.cursor_at = pos, time.time()
-            if q.state[pos] is None:
-                q.priority = pos
-            q.cond.notify_all()
-        self.ensure_worker(q)
-
-    def prefetch(self, q):
-        """Caches the queue's tracks one at a time: a wanted track first, then in order from the player's position, at
-        most AHEAD s of music ahead of it (the cache cap: see keep_cap), until the end, an abort or 3 failed tracks."""
-        failures, started = 0, time.time()
-        try:
-            while True:
-                with q.cond:
-                    pos = None if q.abort.is_set() else q.next_wanted()
-                    if pos is None:
-                        q.worker = None
-                        if not q.abort.is_set():
-                            log("Tidal: queue cached in %d s" % (time.time() - started))
-                        return
-                    early = 0 if pos == q.priority else q.ahead(pos) - self.AHEAD
-                    if early > 0:                   # far enough ahead: wait for the player (a jump, a reader wakes it)
-                        q.cond.wait(min(early, 30))
-                        continue
-                self.keep_cap(q, pos)
-                if self.ensure(q, pos):
-                    failures = 0
-                elif q.state[pos] == "failed":
-                    failures += 1
-                    if failures >= 3:
-                        log("Tidal: caching stopped after 3 failed tracks")
-                        break
-        except RuntimeError as ex:
-            if str(ex) != "aborted":
-                log("Tidal: caching stopped:", ex)
-        except Exception as ex:
-            log("Tidal: caching stopped:", repr(ex)[:200])
-        finally:
-            with q.cond:
-                if q.worker is threading.current_thread():
-                    q.worker = None
-
-    def keep_cap(self, q, pos):
-        """Before track pos is cached: the queue's own folder stays under the cache cap too (the other folders go first,
-        after each track): tracks already played (before the one before the player's) are deleted, the oldest first, and
-        cached again if asked. Logged once when even that is not enough."""
-        used = tree_size(q.dir)
-        with q.cond:
-            done = [p for p in q.order if q.state[p] == "cached"]
-            seconds = sum(q.seconds(p) for p in done)
-            need = q.seconds(pos) * (used / seconds if done and seconds and used else 1e6)    # bytes per second so far
-            if used + need <= self.cache.cap:
-                return
-            i = bisect.bisect_left(q.order, q.start if q.cursor is None else q.cursor)
-            old = [p for p in q.order[:max(0, i - 1)] if q.state[p] == "cached"]
-        freed = 0
-        for p in old:
-            if used + need <= self.cache.cap:
-                break
-            try:
-                size = os.path.getsize(q.path(p))
-                os.remove(q.path(p))
-            except OSError:
-                continue
-            used, freed = used - size, freed + 1
-            q.set(p, "trimmed")
-            self.cache.forget(q.folder, q.files[p])
-        if freed:
-            log("Tidal cache: %d played track(s) of %s deleted to stay under %d GB" % (freed, q.folder, self.cache.cap // 10 ** 9))
-        if used + need > self.cache.cap and not q.over_cap:
-            q.over_cap = True
-            log("Tidal cache: %s alone needs more than %d GB (what is ahead of the player): the cap is passed"
-                % (q.folder, self.cache.cap // 10 ** 9))
-
-    def wait_cached(self, q, pos):
-        """A jump: its track is cached first; the caching goes on from there."""
-        self.want(q, pos, jump=True)
-        return q.wait(pos, self.WAIT)
-
-    def jumpable(self, key, pos):
-        """The queue playing, when the page asks for its track pos (self.lock held); None: start it again."""
-        q, now = self.q, OPPO.now
-        if not q or q.key != key or q.abort.is_set() or not now or now.get("key") != key or q.state[pos] == "refused":
-            return None
-        if q.mode == "native":
-            if pos not in q.order:
-                return None
-            try:
-                return q if OPPO.busy_state() in Oppo.BUSY else None
-            except OSError:
-                return None
-        return q if STREAMS.transport() in ("PLAY", "PAUSE") else None
-
-    def jump(self, q, pos):
-        """Goes to track pos of the queue playing (self.lock held). False: start it again."""
-        now = OPPO.now
-        if not now or now.get("key") != q.key:
-            return False
-        if q.mode == "native":
-            OPPO.play_index(now["playlistId"], (now.get("lead") or 0) + q.order.index(pos))
-            OPPO.now = dict(now, index=pos, startTrack=pos + 1, at=time.time())
-            return True
-        if not STREAMS.jump(pos):
-            return False
-        OPPO.now = dict(OPPO.now or now, index=pos, startTrack=pos + 1, at=time.time())
-        return True
-
-    def previous(self, now):
-        """"previous" on the first track of a native playlist: the playlist is built again from the track before."""
-        q = self.q
-        if not q or q.key != now.get("key") or q.mode != "native":
-            return False
-        pos = next((p for p in range(q.start - 1, -1, -1) if q.state[p] != "refused"), None)
-        if pos is None:
-            return False
-        log("previous: Tidal playlist built again from track", pos + 1)
-        with self.lock, Starting():
-            self.begin(q.key, q.folder, q.title, q.artist, q.album_id, q.tracks, pos)
-        return True
-
-    def stop(self):
-        q = self.q
-        if q:
-            q.abort.set()
-
-    def release(self, now):
-        """Something else starts on the OPPO (Oppo.stop_playback): the Tidal queue now playing stops caching."""
-        q = self.q
-        if q and now and (now.get("qid") == q.serial or (not now.get("qid") and now.get("key") == q.key)):
-            q.abort.set()
-
-    def resume(self, now):
-        """At start (a restart after the settings were saved…) while a native Tidal queue plays: its caching goes on (the
-        OPPO has the whole playlist and would stop at the first file never written). True when resumed."""
-        folder, queue = str((now or {}).get("folder") or ""), (now or {}).get("queue") or []
-        if not now or now.get("kind") != "tidal" or now.get("mode") != "native" or not TIDAL_QUEUE_RE.match(folder) or not queue:
-            return False
-        tracks = [{"id": t.get("id"), "title": t.get("title") or "", "artist": t.get("artist") or "", "album": t.get("album") or "",
-                   "albumId": t.get("albumId"), "duration": t.get("duration")} for t in queue]
-        order = sorted({p for p in now.get("order") or [] if isinstance(p, int) and 0 <= p < len(tracks)})
-        if not order or not self.cache.dir:
-            return False
-        album = str(now.get("album") or "")
-        q = TidalQueue(now.get("key"), folder, now.get("title"), now.get("artist"), album[1:] or None, tracks, self.cache.dir)
-        q.serial, q.mode, q.start, q.order = now.get("qid") or q.serial, "native", order[0], order
-        index = now.get("index")
-        q.cursor = index if index in order else order[0]
-        q.cursor_at = float(now.get("at") or time.time())     # the player went on from there since
-        cached = 0
-        for p in range(len(tracks)):
-            if p > order[0] and p not in order:
-                q.state[p] = "refused"                          # left out of the playlist when it started
-                continue
-            fmt = self.cache.has(folder, q.files[p], tracks[p]["id"]) and flac_streaminfo(q.path(p))
-            if fmt:
-                q.set(p, "cached", fmt)
-                cached += 1
-        with self.lock:
-            if self.q:
-                return False
-            self.q = q
-        log("Tidal: caching of %s resumed after the restart (%d of %d tracks cached)" % (folder, cached, len(order)))
-        self.ensure_worker(q)
-        return True
-
-    def format_of(self, now, pos):
-        q = self.q
-        if q and q.key == now.get("key"):
-            return q.fmt.get(pos)
-        queue = now.get("queue") or []
-        if not now.get("folder") or not 0 <= pos < len(queue):
-            return None
-        return flac_streaminfo(os.path.join(self.cache.dir, now["folder"], queue_files(queue)[pos]))
-
-    def describe(self, st, now, pos):
-        """Track x/y, title and signal ("FLAC 24/96 · Tidal") of queue position pos for the status; the caching follows
-        the player."""
-        queue = now.get("queue") or []
-        if not 0 <= pos < len(queue):
-            return
-        st["track"], st["tracks"], st["title"] = pos + 1, len(queue), queue[pos].get("title")
-        fmt = self.format_of(now, pos)
-        st["signal"] = "FLAC %d/%s · Tidal" % (fmt["bits"], "%g" % (fmt["rate"] / 1000)) if fmt else "Tidal"
-        q = self.q
-        if q and q.key == now.get("key"):
-            q.moved(pos)
-            if q.mode == "native" and pos not in q.reached:
-                q.reached.add(pos)
-                if q.state[pos] != "cached":
-                    log("Tidal: the OPPO reached track %d before its file was cached (%s)" % (pos + 1, q.state[pos] or "waiting"))
 
     @staticmethod
     def status_album(now, st):
@@ -12149,26 +8622,6 @@ class TidalPlayer:
             return None
         return {"id": "t%s" % t["albumId"], "title": t.get("album"), "artist": t.get("artist"), "cover": True}
 
-    def view(self):
-        """GET /api/tidal/queue: the queue with the state of each track's file: cached, downloading, missing, refused."""
-        q, now = self.q, OPPO.now
-        if not q:
-            if not now or now.get("kind") != "tidal":
-                return {"tracks": []}
-            queue, files = now.get("queue") or [], queue_files(now.get("queue") or [])
-            return {"key": now.get("key"), "mode": now.get("mode"), "title": now.get("title"), "start": now.get("index"),
-                    "playing": True, "tracks": [dict(t, state="cached" if os.path.isfile(os.path.join(
-                        self.cache.dir, now.get("folder") or "", files[i])) else "missing") for i, t in enumerate(queue)]}
-        with q.cond:
-            tracks = [{"n": i + 1, "id": t["id"], "title": t["title"], "artist": t["artist"], "artistId": t.get("artistId"),
-                       "album": t["album"], "albumId": t["albumId"], "duration": t["duration"],
-                       "state": {"cached": "cached", "downloading": "downloading", "refused": "refused"}.get(q.state[i], "missing"),
-                       "failed": q.state[i] == "failed", "reason": q.reason.get(i),
-                       "format": {"rate": q.fmt[i]["rate"], "bits": q.fmt[i]["bits"]} if i in q.fmt else None}
-                      for i, t in enumerate(q.tracks)]
-        return {"key": q.key, "mode": q.mode, "title": q.title, "artist": q.artist, "start": q.start,
-                "playing": bool(now and now.get("key") == q.key) and not q.abort.is_set(), "tracks": tracks}
-
 
 def glob_files(folder, prefix, suffix):
     try:
@@ -12179,7 +8632,7 @@ def glob_files(folder, prefix, suffix):
 
 def tidal_prepare():
     """At start, when Tidal is enabled: tidalapi ready (installed once), cache folder created, downloads and remuxes left
-    by a stop removed (work/*.mp4, *.part in our queue folders), the caching of a native queue still playing resumed."""
+    by a stop removed (work/*.mp4, *.part in our queue folders)."""
     TIDAL_CACHE.prepare()
     left = glob_files(os.path.join(TIDAL_DIR, "work"), "", ".mp4")
     try:
@@ -12198,7 +8651,6 @@ def tidal_prepare():
         TIDAL.load()
     except RuntimeError:
         pass
-    TIDAL_PLAYER.resume(OPPO.now)
 
 
 TIDAL = TidalAccount(TIDAL_DIR)
@@ -12311,1809 +8763,11 @@ TIDAL_PLAYER = TidalPlayer(TIDAL, TIDAL_CATALOG, TIDAL_CACHE)
 
 # ------------------------------------------------------------------------------------------------ play queue
 
-class Starting:
-    """A plain play request under way (Oppo.play, TidalPlayer.begin, the rebuild of "previous"): `with Starting():`
-    around it. Between its stop of what played and its own initAndPlay or stream, OPPO.now is empty and the player is
-    stopped: an operation of the play queue would take that for "nothing plays" and answer with a second, competing
-    start (or abort the Tidal download of the first one). PlayQueue.ground waits until count is back to 0."""
-    count, lock = 0, threading.Lock()
-
-    def __enter__(self):
-        with Starting.lock:
-            Starting.count += 1
-
-    def __exit__(self, *exc):
-        with Starting.lock:
-            Starting.count -= 1
-
-
-class QueueTidalView(TidalStreamSource):
-    """TidalStreamSource over a Tidal source of the play queue (formats, manifests, late entries): its files are cached
-    by the queue's own thread, so a file waited for is asked for there."""
-    def __init__(self, queue, q):
-        super().__init__(TIDAL_PLAYER, q)
-        self.queue = queue
-
-    def path(self, pos, timeout):
-        item = self.queue.item_for(self.q, pos)
-        if item:
-            self.queue.want(item)
-        return self.q.wait(pos, timeout)
-
-
-class QueueSource:
-    """The play queue's items as the source of continuous streams (stage B, since 0.13.1; StreamPlayer): a snapshot of
-    the list taken when a stream is built, so that a stream keeps the items it was built with whatever the list becomes
-    (PlayQueue.restream cuts it then, and the next stream comes from the list as it is: after). items[pos]: a queue
-    item, or None at a position the queue does not hold (an album stream the queue adopted keeps its own positions:
-    see PlayQueue.engage_stream). Local items are FLAC or DSF files; Tidal items files of their source's cache folder,
-    cached by the queue's thread (a file the stream needs is asked for first)."""
-    title, artist, album, cover = "OPPO USB Music", "", "", ""
-    open_end = True         # its streams take the items added while they play (Session.extend)
-
-    def __init__(self, queue, items, serial):
-        self.queue, self.items, self.count, self.serial = queue, list(items), len(items), serial
-        self.views = {}
-
-    def item(self, pos):
-        return self.items[pos] if 0 <= pos < self.count else None
-
-    def view(self, item):
-        v = self.views.get(id(item["src"]))
-        if v is None:
-            v = self.views[id(item["src"])] = QueueTidalView(self.queue, item["src"])
-        return v
-
-    def entry(self, pos, wait=False, like=None):
-        item = self.item(pos)
-        if not item:
-            return None
-        if item["source"] == "local":
-            return dict(item["stream"], pos=pos)
-        e = self.view(item).entry(item["pos"], wait=wait, like=like)
-        return dict(e, pos=pos) if e else None
-
-    def exact(self, pos):
-        item = self.item(pos)
-        if not item:
-            return None
-        if item["source"] == "local":
-            return dict(item["stream"], pos=pos)
-        e = self.view(item).exact(item["pos"])
-        return dict(e, pos=pos) if e else None
-
-    def path(self, pos, timeout):
-        item = self.item(pos)
-        if not item:
-            return None
-        if item["source"] == "local":
-            return item["path"]
-        self.queue.want(item)
-        return item["src"].wait(item["pos"], timeout)
-
-    def jumped(self, pos):
-        item = self.item(pos)
-        if item and item["source"] == "tidal":
-            self.queue.want(item)
-
-    def after(self, session):
-        return self.queue.stream_after(self, session)
-
-    def stopped(self):
-        self.queue.stream_stopped(self.serial)
-
-    def cancelled(self):
-        return self.queue.serial != self.serial or self.queue.abort.is_set()
-
-
 class QueueError(RuntimeError):
     """A request on the play queue that is refused: error code and HTTP status for the page."""
     def __init__(self, code, status):
         super().__init__(code)
         self.code, self.status = code, status
-
-
-class PlayQueue:
-    """The play queue (GET /api/queue, POST /api/queue/add|move|remove|clear|play): one ordered list of Tidal tracks
-    and library tracks, kept in memory only (not across a restart). Stage A: items the OPPO plays from its own playlist,
-    FLAC files up to 96 kHz from the Tidal cache or the library, mixed. Stage B (STREAM_ALL, since 0.13.1): the queue
-    plays as continuous streams (StreamPlayer over a QueueSource): FLAC at any rate, DSF and Tidal mixed, the items of
-    one format in a row gapless in one stream, a new stream where the format changes; an album that plays as a stream
-    is adopted without a stop (engage_stream). See the "stream" methods below; the native ones stay for STREAM_ALL=0
-    and for a native playlist that plays (the renderer unusable).
-    Three states. "empty". "mirror": a read-only picture of a native playlist started by Oppo.play_audio or
-    TidalPlayer.play_native, built from OPPO.now; looking at the queue never takes that playlist over. "engaged": the
-    queue owns the OPPO's playlist (OPPO.now = {kind: "queue", qid: serial, playlistId, lead}); the first change or
-    /api/queue/play engages a mirror without sending anything to the OPPO, so what plays is not interrupted. Whatever
-    starts something else (Oppo.stop_playback, the stop key) releases the queue.
-    While engaged, item i of the queue is item lead + i of the OPPO's playlist (cur_idx = lead + i + 1), always. The
-    playlist is changed in the two ways measured on 2026-11-22, both without interruption: "addTracks" at a position
-    (an insertion) and "newTracks" with the same playlist id (anything else), every item up to the current one sent
-    again unchanged, since the OPPO keeps its cur_idx.
-    The OPPO plays the file it has already prepared as next even when the list changed. prepared: the item that was
-    right after the current one when the current one started; while it is not the one there now, a jump is pending:
-    the watch thread sends play_index for the right item when the current track has EARLY s left (a short gap,
-    accepted; see early), so that the prepared file is not heard. When that moment was missed, the jump is sent as
-    soon as the OPPO has left the current track, unless the file playing is already the right item's. An album left
-    alone is never pending: gapless untouched.
-    Tidal items are files of their own album's or playlist's cache folder (TidalQueue objects used as "sources": same
-    folders, names and cache index as a normal play, so nothing depends on the place in the queue), cached ahead of
-    the player by one thread: the current and next items first. A track Tidal refuses, or above 96 kHz, keeps its
-    place with the short silence TidalPlayer.placeholder writes under its file name (the OPPO's list is not changed).
-    Locks: op (one operation at a time, held during the requests to the OPPO), cond (the fields below, never held
-    during a request or disk work), gate (an early jump against a transport key sent through the server: held for that
-    one play_index, see touched). Order: Oppo.status_lock -> cond, op -> gate -> cond; the status never waits for op."""
-    MAX_ITEMS, CHUNK = 1000, 100
-    # The one timing of the watch: period (s) while a jump is pending and the current track is in its last seconds,
-    # how many last seconds, period otherwise.
-    WATCH = (0.3, 15, 2.0)
-    EARLY = 1               # a pending jump is sent when the current track has this many seconds left (cur_time and
-                            # total_time of getmusicplayinfo are whole seconds: 1 is the last second or so)
-    HOLD = 1.5              # after our own play_index: the OPPO's answers may still show the track before (and after
-                            # a key or a seek of the user: the position before, see touched)
-    SETTLE = 3              # an operation finding the queue's playlist not playing waits this long before giving it up
-    START_WAIT = 30         # an operation waits this long for a plain play request that is still starting, then 409
-    IDLE, LOST = 10, 120    # nothing plays for IDLE s: the queue ended; no usable answer for LOST s: given up
-    UNKNOWN, END = "?", "end"   # prepared: cannot tell; due: nothing left to play (the list was cut): stop
-
-    def __init__(self):
-        self.op, self.cond, self.looking = threading.RLock(), threading.Condition(), threading.Lock()
-        self.gate = threading.Lock()
-        self.version, self.what, self.unadoptable = int(time.time()), None, None
-        self.abort, self.sources = threading.Event(), {}
-        self.wipe()
-
-    def wipe(self):
-        """Everything but the version and the sources back to nothing (cond held)."""
-        self.state, self.items, self.cur, self.serial = "empty", [], -1, uuid.uuid4().hex[:12]
-        self.playlist_id, self.lead, self.lead_item, self.adopted = None, 0, None, None
-        self.prepared, self.due, self.due_at, self.priority, self.history = None, None, 0.0, None, None
-        self.seen_at, self.cur_at, self.hold_until, self.touched_at, self.early_at = 0.0, time.time(), 0.0, 0.0, 0.0
-        self.cur_time, self.total_time, self.paused, self.over_cap = None, None, False, False
-        self.worker, self.watcher = None, None
-        self.streaming, self.launching = False, False       # stage B: the engagement (or mirror) is streams; start()
-
-    def reset(self):
-        """Empties the queue: its downloads stop at once (a Tidal start that follows gets the download lock), its
-        threads end. Nothing is sent to the OPPO."""
-        with self.cond:
-            if self.state == "empty" and not self.sources:
-                return
-            self.abort.set()
-            self.abort = threading.Event()
-            for src in self.sources.values():
-                src.abort.set()
-            self.sources = {}
-            self.wipe()
-            self.version += 1
-            self.cond.notify_all()
-
-    def owns(self, now):
-        return bool(now and now.get("kind") == "queue" and now.get("qid") == self.serial and self.state == "engaged")
-
-    def uses(self, album_id):
-        """True while a library track of that album is in the engaged queue (its files must not be rewritten)."""
-        with self.cond:
-            return self.state == "engaged" and any(i.get("source") == "local" and (i.get("ids") or {}).get("album") == album_id
-                                                   for i in self.items)
-
-    def release(self, now):
-        """Something else starts on the OPPO, or it was stopped (Oppo.stop_playback, stop_starting, get_status): the
-        queue that now describes ends. cond only: never waits for an operation, which notices before its next step."""
-        if now and now.get("kind") == "queue" and now.get("qid") == self.serial:
-            self.reset()
-
-    def cancel_start(self):
-        """The stop key (Oppo.stop_starting) or a plain play request (Oppo.play, TidalPlayer.begin) while start() is
-        under way: OPPO.now is only the queue's from its initAndPlay on, so release() does not know this start (engaged
-        without a playlist id: only inside start). The queue is emptied: the download of its first item is aborted and
-        start() gives up, as a plain Tidal start does; otherwise both starts would go through, the queue's last."""
-        with self.cond:
-            starting = self.state == "engaged" and (self.launching if self.streaming else self.playlist_id is None)
-        if starting:
-            self.reset()
-
-    def finish(self, serial):
-        """The queue with that serial is over (ended, stopped on the player, lost): forgotten, with its OPPO.now."""
-        now = OPPO.now
-        if now and now.get("kind") == "queue" and now.get("qid") == serial:
-            OPPO.now = None
-            OPPO.status_at = 0
-        if self.serial == serial:
-            self.reset()
-
-    def touched(self):
-        """A transport key (pause, next, previous, stop) or a seek is about to be sent to the player through the server
-        (Oppo.key, remote_key, seek): no early jump on what the player said before it, nor for HOLD s after it (its
-        answers may still show the position before); the jump after the change stays. An early jump being sent at this
-        very moment is waited for (gate), so that the key acts on what that jump started (a stop stops it) and is
-        never overtaken by it."""
-        if self.state == "engaged":
-            with self.gate:
-                self.touched_at = time.time()
-
-    def poke(self):
-        """The OPPO pushed an event: the watch looks at once."""
-        if self.state == "engaged":
-            with self.cond:
-                self.cond.notify_all()
-
-    def folders(self):
-        """Cache folders the queue's Tidal items are in: never evicted (TidalCache.evict)."""
-        with self.cond:
-            return {src.folder for src in self.sources.values()} | {it["src"].folder for it in self.items if it["source"] == "tidal"}
-
-    # ---------------------------------------------------------------------------------------------- items
-
-    @staticmethod
-    def ready(item):
-        """Its file is there: a library file, a cached Tidal track, or the silence that stands for a refused one."""
-        return item["source"] == "local" or item["src"].state[item["pos"]] in ("cached", "refused", "failed")
-
-    @staticmethod
-    def seconds(item):
-        return item["src"].seconds(item["pos"]) if item["source"] == "tidal" else float(item.get("duration") or 240)
-
-    def uid(self, i):
-        """uid of item i, None beyond the list (cond held)."""
-        return self.items[i]["uid"] if 0 <= i < len(self.items) else None
-
-    def pending(self):
-        """The item after the current one is not the one the OPPO prepared: a jump is needed at the change (cond held)."""
-        return self.uid(self.cur + 1) != self.prepared
-
-    def local_item(self, album, n, added, stream=False):
-        """Queue item of track n of a library album, None when the queue cannot play it: in the OPPO's playlist with the
-        others (not a FLAC file up to 96 kHz), or in a stream (stream: not a FLAC or DSF file whose length is known).
-        "oppo": its playlist item, built once (the very call play_audio makes) and sent again as it is in every
-        newTracks; "stream": its stream entry (format and exact length)."""
-        t = album["tracks"][n - 1]
-        path = os.path.join(MUSIC_ROOT, album["dir"], t["file"])
-        name = t["file"].lower()
-        if stream:
-            entry = flac_streaminfo(path) if name.endswith(".flac") else dsf_streaminfo(path) if name.endswith(".dsf") else None
-            if not entry or not entry.get("samples"):
-                return None
-            fmt, oppo = {k: entry[k] for k in ("rate", "bits", "channels")}, None
-        else:
-            entry, fmt = None, flac_streaminfo(path) if name.endswith(".flac") else None
-            if not fmt or fmt["rate"] > NATIVE_MAX_RATE:
-                return None
-        tag = audio_info(path)
-        if not stream:
-            oppo = OPPO.track_item(album, OPPO_MOUNT + "/" + album["dir"].replace(os.sep, "/"), t["file"])
-        return {"uid": "u" + uuid.uuid4().hex[:10], "source": "local", "ids": {"album": album["id"], "track": n},
-                "title": (Edits.get(album["id"]).get("tracks") or {}).get("f:%d" % n) or tag.get("title") or t["title"],
-                "artist": tag.get("artist") or album["artist"], "artistId": album.get("artistId"), "album": album["title"],
-                "albumId": album["id"], "cover": "/api/cover/%s" % album["id"] if album.get("cover") else None,
-                "duration": tag.get("duration"), "added": added, "fmt": fmt, "path": path, "url": oppo and oppo["playUrl"],
-                "oppo": oppo, "stream": entry}
-
-    def tidal_item(self, src, pos, added):
-        """Queue item of track pos of a Tidal source: its file is the source's (cache folder t<album> or q…, "NN - Title"
-        with NN its place in the album or playlist), exactly what a normal play of it writes and reuses."""
-        t = src.tracks[pos]
-        oppo = TIDAL_PLAYER.item(src, pos, "/".join(x for x in (OPPO_MOUNT, TIDAL_CACHE.nfs, src.folder) if x))
-        return {"uid": "u" + uuid.uuid4().hex[:10], "source": "tidal", "ids": {"track": t["id"]}, "title": t["title"],
-                "artist": t["artist"], "artistId": t.get("artistId"), "album": t["album"], "albumId": t.get("albumId"),
-                "cover": "/api/cover/t%s" % t["albumId"] if t.get("albumId") else None, "duration": t.get("duration"),
-                "added": added, "src": src, "pos": pos, "path": src.path(pos), "url": oppo["playUrl"], "oppo": oppo}
-
-    @staticmethod
-    def json_item(item):
-        out = {k: item[k] for k in ("uid", "source", "ids", "title", "artist", "artistId", "album", "albumId", "cover",
-                                    "duration", "added")}
-        if item["source"] == "local":
-            return dict(out, state="cached", format={k: item["fmt"][k] for k in ("bits", "rate", "channels")})
-        src, pos = item["src"], item["pos"]
-        fmt, state = src.fmt.get(pos), src.state[pos]
-        out["format"] = {"bits": fmt["bits"], "rate": fmt["rate"]} if fmt else None
-        out["state"] = state if state in ("cached", "downloading", "refused", "failed") else "missing"
-        if src.reason.get(pos):
-            out["reason"] = src.reason[pos]
-        return out
-
-    @staticmethod
-    def source_key(src):
-        """Two adds of the same album or playlist share one source (its files, their states) as long as its tracks are
-        the same (a playlist edited meanwhile gets a source of its own: the file names follow the positions)."""
-        return src.key + "/" + short_id(",".join(str(t["id"]) for t in src.tracks))
-
-    @staticmethod
-    def known(src):
-        """States of a new source from the cache index: the files a normal play or an earlier queue already wrote."""
-        files = (TIDAL_CACHE.index().get(src.folder) or {}).get("files") or {}
-        for pos, t in enumerate(src.tracks):
-            if files.get(src.files[pos]) == str(t["id"]):
-                fmt = flac_streaminfo(src.path(pos))
-                if fmt:
-                    src.set(pos, "cached", fmt)
-        return src
-
-    def source(self, key, folder, title, artist, album_id, tracks):
-        """The source of a Tidal add (op held): a TidalQueue never handed to TidalPlayer, so that TidalPlayer.ensure,
-        placeholder, item and now work on it unchanged."""
-        src = TidalQueue(key, folder, title, artist, album_id, tracks, TIDAL_CACHE.dir)
-        with self.cond:
-            had = self.sources.get(self.source_key(src))
-        if had:
-            return had
-        src.mode = "stream" if STREAM_ALL else "native"     # stream: no silence written for a refused track
-        os.makedirs(src.dir, exist_ok=True)
-        TIDAL_CACHE.played(folder)
-        self.known(src)
-        with self.cond:
-            self.sources[self.source_key(src)] = src
-        return src
-
-    def from_local(self, local):
-        """What a local add asks for: (make() -> items, how many, how many left out). Nothing of the queue is touched."""
-        if not AUDIO_FILES:
-            raise RuntimeError("audio_files_disabled")
-        album = LIB.album(str(local.get("album") or ""))
-        if not album:
-            raise QueueError("not_found", 404)
-        if album["discs"]:
-            raise QueueError("queue_unsupported_item", 409)         # a disc image: stage B
-        track, count = local.get("track"), len(album["tracks"])
-        if track is not None and (isinstance(track, bool) or not isinstance(track, int) or not 1 <= track <= count):
-            raise QueueError("bad_track", 400)
-        wanted = [track] if track else list(range(1, count + 1))
-        items = [it for it in (self.local_item(album, n, True, STREAM_ALL) for n in wanted) if it]
-        if not items:
-            raise QueueError("queue_unsupported_item", 409)         # stage A: DSD, another format, above 96 kHz
-        return (lambda: items), len(items), len(wanted) - len(items)
-
-    def from_tidal(self, tidal):
-        """What a Tidal add asks for, as from_local. Checked without downloading: the album's format (catalog), then
-        the first track that would be queued: its cached file, else Tidal's stream answer (one request, kept for the
-        download). A track refused or above 96 kHz is left out and the next one tried, MAX_REFUSED times at most; the
-        following tracks are checked when they are cached (see cache)."""
-        if not TIDAL_ENABLED:
-            raise QueueError("tidal_disabled", 403)
-        kind, ident = str(tidal.get("kind") or ""), str(tidal.get("id") or "")
-        built = TIDAL_PLAYER.build(kind, ident, tidal.get("ids"))
-        key, folder, title, artist, album_id, tracks = built
-        if not tracks:
-            raise RuntimeError("tidal_empty")
-        if not TIDAL_CACHE.state()["writable"]:
-            raise RuntimeError("tidal_cache_not_writable")
-        if not STREAM_ALL and kind == "album" and \
-                ((TIDAL_PLAYER.catalog.album(ident).get("format") or {}).get("rate") or 0) > NATIVE_MAX_RATE:
-            raise QueueError("queue_unsupported_item", 409)
-        files, known = queue_files(tracks), (TIDAL_CACHE.index().get(folder) or {}).get("files") or {}
-        positions, infos, refused, high = [], {}, 0, 0
-        for pos, t in enumerate(tracks):
-            if not t.get("available", True):
-                continue
-            if not positions:
-                if refused + high >= TidalPlayer.MAX_REFUSED:
-                    break
-                fmt = known.get(files[pos]) == str(t["id"]) and flac_streaminfo(os.path.join(TIDAL_CACHE.dir, folder, files[pos]))
-                if not fmt:
-                    try:
-                        fmt = infos[pos] = TIDAL_PLAYER.fetcher.stream(t["id"])
-                    except ValueError:
-                        refused += 1
-                        continue
-                if fmt["rate"] > NATIVE_MAX_RATE and not STREAM_ALL:
-                    infos.pop(pos, None)
-                    high += 1
-                    continue
-            positions.append(pos)
-        if not positions:
-            if high:
-                raise QueueError("queue_unsupported_item", 409)     # above 96 kHz: stage B
-            raise RuntimeError("tidal_not_playable")
-
-        def make():
-            src = self.source(*built)
-            for pos, info in infos.items():
-                src.info.setdefault(pos, info)
-            return [self.tidal_item(src, pos, True) for pos in positions]
-        return make, len(positions), len(tracks) - len(positions)
-
-    # ---------------------------------------------------------------------------- mirror, engage, start
-
-    @staticmethod
-    def playinfo():
-        try:
-            return OPPO.http("getmusicplayinfo", timeout=3).get("playinfo") or {}
-        except (OSError, ValueError, AttributeError):
-            return None
-
-    @staticmethod
-    def rebuilt(now):
-        """The source of a native Tidal playlist that TidalPlayer no longer holds, from OPPO.now alone (as
-        TidalPlayer.resume builds it)."""
-        folder, queue = str(now.get("folder") or ""), now.get("queue") or []
-        if not TIDAL_QUEUE_RE.match(folder) or not queue or not TIDAL_CACHE.dir:
-            return None
-        tracks = [{"id": t.get("id"), "title": t.get("title") or "", "artist": t.get("artist") or "", "artistId": t.get("artistId"),
-                   "album": t.get("album") or "", "albumId": t.get("albumId"), "duration": t.get("duration")} for t in queue]
-        src = TidalQueue(now.get("key") or "", folder, now.get("title"), now.get("artist"), str(now.get("album") or "")[1:] or None,
-                         tracks, TIDAL_CACHE.dir)
-        src.serial, src.mode = now.get("qid") or src.serial, "native"
-        return PlayQueue.known(src)
-
-    def picture(self, now):
-        """(items, lead-in item, the TidalPlayer queue they are read from) for exactly what the OPPO's playlist of a
-        native album holds, rebuilt as play_audio / play_native built it; None when the queue cannot adopt it in stage A
-        (a file that is not FLAC up to 96 kHz: DSD, the native fallback of a 24/192 album)."""
-        lead, order, legacy = now.get("lead") or 0, now.get("order") or [], None
-        if not order or len(order) > self.MAX_ITEMS:
-            return None
-        if now.get("kind") == "audio":
-            album = LIB.album(now.get("album"))
-            if not album or album["discs"] or any(not isinstance(n, int) or not 0 < n <= len(album["tracks"]) for n in order):
-                return None
-            items = [self.local_item(album, n, False) for n in order]
-            if not all(items):
-                return None
-            lead_item = Silence.item(items[0]["fmt"], album["title"], album["artist"]) if lead else None
-        else:
-            q = TIDAL_PLAYER.q
-            legacy = q if q and q.serial == now.get("qid") and not q.abort.is_set() else None
-            src = legacy or self.rebuilt(now)
-            if not src or any(not isinstance(p, int) or not 0 <= p < len(src.tracks) for p in order):
-                return None
-            fmt = src.fmt.get(order[0]) or flac_streaminfo(src.path(order[0]))
-            if not fmt or fmt["rate"] > NATIVE_MAX_RATE:
-                return None
-            items = [self.tidal_item(src, p, False) for p in order]
-            lead_item = Silence.item(fmt, src.tracks[order[0]]["album"], src.tracks[order[0]]["artist"]) if lead else None
-        if lead and not lead_item:
-            return None
-        return items, lead_item, legacy
-
-    def mirror(self, now):
-        """The read-only picture of the native playlist now describes, built once per playlist (then followed by the
-        status: follow). True when the queue has it; False: not adoptable. Nothing is sent to the OPPO but one
-        getmusicplayinfo, and nothing of the playlist's own code is touched."""
-        pid = now.get("playlistId")
-        with self.looking:
-            with self.cond:
-                if self.state == "mirror" and self.playlist_id == pid:
-                    return True
-                if self.state == "engaged" or self.unadoptable == pid:
-                    return False
-            built = self.picture(now)
-            p = self.playinfo() if built else None
-            with self.cond:
-                if self.state == "engaged" or (OPPO.now or {}).get("playlistId") != pid:
-                    return False
-                if not built:
-                    self.unadoptable = pid
-                    return False
-                self.wipe()
-                self.state, self.playlist_id, self.lead, self.cur = "mirror", pid, now.get("lead") or 0, 0
-                self.items, self.lead_item, self.adopted = built
-                self.version += 1
-        self.observe(p)
-        return True
-
-    def follow(self, now, p):
-        """Oppo.audio_status read the player's index for the playlist of now: the mirror of it, if any, follows."""
-        if self.state == "mirror" and now.get("playlistId") == self.playlist_id:
-            self.observe(p)
-
-    def engage(self, p):
-        """The mirror becomes the queue (op held; p: a fresh playinfo): from here the queue owns the OPPO's playlist.
-        Nothing is sent to the OPPO. A Tidal album's queue is cloned (same files, same serial: the page keeps its
-        list) and TidalPlayer's own is aborted: its caching thread stops, the queue's takes over and writes the same
-        file names the OPPO already has. The mirror of a stream: engage_stream."""
-        if self.streaming:
-            return self.engage_stream()
-        now = OPPO.now
-        with self.cond:
-            items, pid, lead, adopted = self.items, self.playlist_id, self.lead, self.adopted
-            ok = self.state == "mirror" and bool(now) and now.get("playlistId") == pid and now.get("kind") in ("audio", "tidal")
-        total = (p or {}).get("total_cnt")
-        if ok and isinstance(total, int) and total != lead + len(items):
-            log("play queue: the OPPO's playlist has %d items, %d expected: not taken over" % (total, lead + len(items)))
-            ok = False
-        if not ok:
-            raise QueueError("queue_unsupported_now", 409)
-        if adopted is not None:
-            clone = TidalQueue(adopted.key, adopted.folder, adopted.title, adopted.artist, adopted.album_id, adopted.tracks,
-                               os.path.dirname(adopted.dir))
-            with adopted.cond:
-                clone.serial, clone.mode, clone.start = adopted.serial, "native", adopted.start
-                clone.state = [None if s == "downloading" else s for s in adopted.state]
-                clone.fmt, clone.info, clone.reason = dict(adopted.fmt), dict(adopted.info), dict(adopted.reason)
-                adopted.abort.set()
-                adopted.cond.notify_all()
-            items = [dict(it, src=clone) if it.get("src") is adopted else it for it in items]
-        with self.cond:
-            now = OPPO.now
-            if self.state != "mirror" or self.playlist_id != pid or not now or now.get("playlistId") != pid \
-                    or now.get("kind") not in ("audio", "tidal"):
-                raise QueueError("queue_unsupported_now", 409)     # replaced meanwhile
-            self.items, self.adopted, self.state = items, None, "engaged"
-            self.sources = {self.source_key(it["src"]): it["src"] for it in items if it["source"] == "tidal"}
-            self.prepared = self.uid(self.cur + 1)
-            cur = items[self.cur] if 0 <= self.cur < len(items) else None
-            self.history = cur["ids"]["album"] if cur and cur["source"] == "local" else None
-            self.version += 1
-            taken = {"kind": "queue", "mode": "native", "qid": self.serial, "playlistId": pid, "lead": lead, "album": None,
-                     "disc": None, "startTrack": 1, "at": now.get("at") or time.time()}
-        OPPO.now = taken                              # from here the album's own code no longer knows this playlist
-        OPPO.status_at = 0
-        log("play queue: took over the playlist playing (%d items, on item %d)" % (len(items), self.cur + 1))
-        self.spawn()
-
-    def spawn(self):
-        with self.cond:
-            self.watcher = threading.Thread(target=self.stream_watch if self.streaming else self.watch,
-                                            args=(self.abort, self.serial), daemon=True)
-            self.watcher.start()
-        self.ensure_worker()
-
-    def start(self, items):
-        """Nothing plays: a new playlist of the queue's items, started like an album (op held): the player stops and
-        mounts the share while a Tidal first item is cached, the first item's folder is listed (the OPPO only plays a
-        file from a folder it has listed), then [lead-in of the first item's format] + items. Stage B: stream_start."""
-        if STREAM_ALL:
-            return self.stream_start(items)
-        first = items[0]
-        OPPO.play_requested = time.time()
-        TIDAL_PLAYER.stop()                       # a Tidal queue that ended goes on caching: the download lock is ours
-        with self.cond:
-            self.abort.set()
-            self.abort = threading.Event()
-            self.wipe()
-            self.state, self.items, self.cur, self.version = "engaged", items, 0, self.version + 1
-            self.prepared, serial = self.uid(1), self.serial    # the whole list is there before the first change
-        try:
-            if first["source"] == "tidal":
-                failed = []
-
-                def prepare():
-                    try:
-                        OPPO.prepare()
-                    except BaseException as ex:
-                        failed.append(ex)
-                mounting = threading.Thread(target=prepare, daemon=True)
-                mounting.start()
-                try:
-                    if not TIDAL_PLAYER.ensure(first["src"], first["pos"], first["src"].info.get(first["pos"]), strict=True):
-                        raise RuntimeError("tidal_not_playable")
-                    if len(items) > 1 and items[1]["source"] == "tidal" and self.seconds(first) < TidalPlayer.SHORT:
-                        self.cache_one(items[1])          # a short first track: the second one too (see play_native)
-                    self.ensure_worker()
-                finally:
-                    mounting.join()
-                if failed:
-                    raise failed[0]
-            else:
-                self.ensure_worker()
-                OPPO.prepare()
-            folder, name = first["url"].rsplit("/", 1)
-            listed = {n for n, kind, sub in OPPO.list_folder(folder, entries=True) if kind == 2}
-            if name not in listed:
-                log("not visible on the OPPO:", folder, "/", name, "(%d files listed)" % len(listed))
-                raise RuntimeError("not_found_on_oppo")
-            lead = Silence.item(first["src"].fmt[first["pos"]] if first["source"] == "tidal" else first["fmt"],
-                                first["album"], first["artist"])
-            with self.cond:
-                if self.serial != serial:
-                    raise RuntimeError("not_started")       # stopped meanwhile
-                self.lead, self.lead_item = (1 if lead else 0), lead
-
-            def sent(playlist_id):
-                """The playlist went out under that id (None: it was not taken and goes out once more, so the queue
-                is "starting" again for cancel_start). False: the stop key, or a play request, came during the
-                initAndPlay (see cancel_start)."""
-                with self.cond:
-                    if self.serial != serial:
-                        return False
-                    self.playlist_id, self.cur_at = playlist_id, time.time()
-                return True
-            if not OPPO.launch_playlist(([lead] if lead else []) + [it["oppo"] for it in items], 0,
-                                        {"kind": "queue", "mode": "native", "qid": serial, "lead": 1 if lead else 0,
-                                         "album": None, "disc": None, "startTrack": 1}, pause=0 if lead else 2, sent=sent):
-                now = OPPO.now
-                if not now or (now.get("kind") == "queue" and now.get("qid") == serial):
-                    OPPO.ip("#STP")                   # what we just started; never what a play request started meanwhile
-                raise RuntimeError("not_started")
-        except BaseException:
-            self.finish(serial)
-            raise
-        log("play queue: started, %d items" % len(items))
-        self.spawn()
-
-    def busy(self, wait=0):
-        """The player plays (or is paused), looked at for up to wait s. False only when the player says so: an idle
-        answer of IP control (busy_state had the HTTP API confirm it), the player on another input than its own (the
-        start that follows switches back), the HTTP API alone when IP control gave no usable
-        answer, or the player in standby (#QPW: the start that follows wakes it). Otherwise RuntimeError
-        oppo_unreachable: one unanswered #QPL (a slow multiplexer, another controller on port 23) must never be taken
-        for "nothing plays", since the operation would then stop and replace the album that plays, or forget the queue."""
-        deadline = time.time() + wait
-        while True:
-            state = ""
-            try:
-                state = OPPO.busy_state()
-            except OSError:
-                pass
-            if state in Oppo.BUSY:
-                return True
-            known = state in Oppo.IDLE or state == Oppo.INPUT     # another input: nothing of ours plays there
-            if not known:                             # #QPL not answered, or an answer of neither list
-                real = OPPO.http_activity()[0]
-                if real in ("PLAY", "PAUSE"):
-                    return True
-                try:
-                    known = real is None or (OPPO.ip("#QPW", timeout=3) or "").endswith("OFF")
-                except OSError:
-                    pass
-            if time.time() >= deadline:
-                if not known:
-                    raise RuntimeError("oppo_unreachable")
-                return False
-            time.sleep(0.5)
-
-    def ground(self):
-        """What an operation works on (op held): "engaged"; "mirror": a native album plays that the queue can adopt
-        (see engage); "idle": nothing plays. Raises queue_unsupported_now when something plays that the queue cannot
-        adopt in stage A: a continuous stream, a disc image, a playback not started here, a playlist with a file that
-        is not FLAC up to 96 kHz, or a plain play request that is still starting after START_WAIT s (see Starting: the
-        operation waits for it, then works on what it started). oppo_unreachable when the player does not say whether
-        it plays (see busy)."""
-        deadline = time.time() + self.START_WAIT
-        while Starting.count:
-            if time.time() >= deadline:
-                raise QueueError("queue_unsupported_now", 409)
-            time.sleep(0.3)
-        now = OPPO.now
-        young = bool(now) and time.time() - (now.get("at") or 0) < 15      # a start under way: give it time to play
-        if self.owns(now):
-            if self.busy(self.SETTLE):
-                return "engaged"
-            self.finish(self.serial)                   # ended or stopped on the player
-            return "idle"
-        if now and now.get("kind") in ("audio", "tidal") and now.get("mode") == "native" and now.get("playlistId"):
-            if not self.busy(5 if young else 0):
-                return "idle"
-            if not self.mirror(now):
-                raise QueueError("queue_unsupported_now", 409)
-            return "mirror"
-        if now and now.get("kind") in ("audio", "tidal") and now.get("mode") == "stream" and STREAM_ALL:
-            if not self.busy(5 if young else 0):
-                return "idle"
-            if not self.mirror_stream(now):
-                raise QueueError("queue_unsupported_now", 409)
-            return "mirror"
-        if self.busy(5 if young else 0):
-            raise QueueError("queue_unsupported_now", 409)
-        return "idle"
-
-    # ------------------------------------------------------------------------------------------ operations
-
-    def answer(self, **extra):
-        with self.cond:
-            return dict({"ok": True, "version": self.version, "index": self.cur, "count": len(self.items)}, **extra)
-
-    def refresh(self):
-        """A fresh look at the player before a change: the current item must be the OPPO's, not a 2 s old one, since
-        everything up to it is kept as it is."""
-        for attempt in range(4):
-            p = self.playinfo()
-            if p and isinstance(p.get("cur_idx"), int):
-                self.observe(p)
-                return p
-            time.sleep(0.3)                           # no index during a track change
-        raise RuntimeError("queue_sync_failed")
-
-    def enter(self, uid=None):
-        """Start of an operation (op held): (ground, fresh playinfo, index of the item uid). A jump that is due is sent
-        first. Nothing is changed yet: a mirror is only engaged once the request is known to be valid."""
-        mode = self.ground()
-        p = None
-        if mode != "idle" and self.streaming:
-            if not self.track():
-                time.sleep(1)                         # a stream being sent: its position a moment later
-                if not self.track():
-                    raise RuntimeError("queue_sync_failed")
-        elif mode != "idle":
-            p = self.refresh()
-            if mode == "engaged":
-                self.settle()
-                if self.state != "engaged":           # nothing was left to play: stopped
-                    mode = "idle"
-        if uid is None:
-            return mode, p, None
-        with self.cond:
-            i = next((k for k, it in enumerate(self.items) if it["uid"] == uid), None)
-        if mode == "idle" or i is None:
-            raise QueueError("not_found", 404)
-        return mode, p, i
-
-    def add(self, body):
-        """POST /api/queue/add: the track or all the tracks, right after the current item ("next": the newest first)
-        or at the very end ("end"). Nothing plays: the queue starts from the first added item."""
-        where, tidal, local = body.get("where"), body.get("tidal"), body.get("local")
-        if where not in ("next", "end") or (tidal is None) == (local is None) or not isinstance(tidal if local is None else local, dict):
-            raise QueueError("bad_request", 400)
-        make, count, skipped = self.from_tidal(tidal) if local is None else self.from_local(local)   # catalog, files: not under op
-        with self.op:
-            mode, p, _ = self.enter()
-            if count + (0 if mode == "idle" else len(self.items)) > self.MAX_ITEMS:
-                raise QueueError("queue_full", 400)
-            if mode == "idle":
-                self.reset()
-                self.start(make())
-                return self.answer(added=count, skipped=skipped, started=True)
-            if mode == "mirror":
-                self.engage(p)
-            block = make()
-            with self.cond:
-                items, i = self.items, (self.cur + 1 if where == "next" else len(self.items))
-            try:
-                self.apply(items[:i] + block + items[i:])
-            finally:
-                self.ensure_worker()                  # also what the OPPO kept of an insertion that failed half-way
-            return self.answer(added=count, skipped=skipped)
-
-    def move(self, body):
-        """POST /api/queue/move {uid, to}: to = its new index, kept after the current item."""
-        uid, to = body.get("uid"), body.get("to")
-        if not isinstance(uid, str) or isinstance(to, bool) or not isinstance(to, int):
-            raise QueueError("bad_request", 400)
-        with self.op:
-            mode, p, i = self.enter(uid)
-            with self.cond:
-                cur, count = self.cur, len(self.items)
-            if i <= cur:
-                raise QueueError("queue_item_playing", 409)      # the items up to the current one cannot change
-            to = max(cur + 1, min(to, count - 1))
-            if to == i:
-                return self.answer()
-            if mode == "mirror":
-                self.engage(p)
-            new = list(self.items)
-            new.insert(to, new.pop(i))
-            self.apply(new)
-            return self.answer()
-
-    def remove(self, body):
-        """POST /api/queue/remove {uid}."""
-        uid = body.get("uid")
-        if not isinstance(uid, str):
-            raise QueueError("bad_request", 400)
-        with self.op:
-            mode, p, i = self.enter(uid)
-            if i <= self.cur:
-                raise QueueError("queue_item_playing", 409)
-            if mode == "mirror":
-                self.engage(p)
-            items = self.items
-            self.apply(items[:i] + items[i + 1:])
-            return self.answer()
-
-    def clear(self, body):
-        """POST /api/queue/clear: everything after the current item."""
-        with self.op:
-            mode, p, _ = self.enter()
-            with self.cond:
-                cur, count = self.cur, len(self.items)
-            if mode == "idle" or count <= cur + 1:
-                return self.answer()
-            if mode == "mirror":
-                self.engage(p)
-            self.apply(self.items[:cur + 1])
-            return self.answer()
-
-    def play(self, body):
-        """POST /api/queue/play {uid}: that item now (any item of the list, the played ones too). A Tidal item not
-        cached yet is cached first (not under op: the other operations go on)."""
-        uid = body.get("uid")
-        if not isinstance(uid, str):
-            raise QueueError("bad_request", 400)
-        with self.op:
-            mode, p, i = self.enter(uid)
-            if mode == "mirror":
-                self.engage(p)
-            item = self.items[i]
-        self.fetched(item, retry=True)
-        if item["source"] == "tidal" and item["src"].state[item["pos"]] != "cached":
-            raise RuntimeError("tidal_not_playable")
-        with self.op:
-            with self.cond:
-                i = next((k for k, it in enumerate(self.items) if it["uid"] == uid), None)
-            if i is None or not self.owns(OPPO.now):
-                raise QueueError("not_found", 404)                # removed or stopped meanwhile
-            if self.streaming:
-                self.stream_jump(i)
-            else:
-                self.jump(i)
-            return self.answer()
-
-    def fetched(self, item, retry=False):
-        """Waits until the item's file is there (a Tidal item is cached first), TidalPlayer.WAIT s at most. retry (the
-        item was tapped): a download that failed is tried again, as TidalPlayer does on a jump; without it the silence
-        written in its place is "there", so the player moving onto it by itself never waits."""
-        if not self.ready(item) or (retry and item["source"] == "tidal" and item["src"].state[item["pos"]] == "failed"):
-            self.want(item)
-            item["src"].wait(item["pos"], TidalPlayer.WAIT)
-
-    def want(self, item):
-        """This Tidal item is needed now: cached next (a failed or trimmed one is tried again)."""
-        src, pos = item["src"], item["pos"]
-        with self.cond:
-            if src.state[pos] in ("trimmed", "failed"):
-                src.state[pos] = None
-            self.priority = item["uid"]
-            self.cond.notify_all()
-        self.ensure_worker()
-
-    def jump(self, i):
-        """play_index for item i, which becomes the current one (op held)."""
-        if not self.owns(OPPO.now):
-            raise QueueError("queue_sync_failed", 502)             # stopped or replaced meanwhile
-        OPPO.play_index(self.playlist_id, self.lead + i)
-        with self.cond:
-            self.cur, self.due, self.prepared = i, None, self.uid(i + 1)
-            self.cur_at, self.hold_until, self.cur_time, self.total_time = time.time(), time.time() + self.HOLD, 0, None
-            self.version += 1
-            self.cond.notify_all()
-        self.ensure_worker()                          # going back: the items after the new current one may not be cached
-
-    def apply(self, new):
-        """The queue becomes new and the OPPO's playlist follows (op held, engaged; new keeps every item up to the
-        current one). The state first, so that a change of the next item is pending before the OPPO can act on it; then
-        the requests; then total_cnt is checked once (a mismatch is logged, nothing is tried again). A request that
-        fails: the queue goes back to what the OPPO has and the page gets 502 queue_sync_failed."""
-        with self.cond:
-            if self.state != "engaged":
-                raise QueueError("queue_sync_failed", 502)         # stopped or replaced meanwhile
-            old, cur = self.items, self.cur
-            self.items, self.version = new, self.version + 1
-            self.cond.notify_all()
-        if self.streaming:                            # stage B: nothing to send, the stream follows the list
-            self.restream()
-            self.ensure_worker()
-            return
-        k = next((j for j, (a, b) in enumerate(zip(old, new)) if a is not b), min(len(old), len(new)))
-        grown = len(new) - len(old)
-        inserted = grown > 0 and all(a is b for a, b in zip(old[k:], new[k + grown:]))
-        if inserted:                                  # addTracks at its place, by CHUNK
-            posts = [("addTracks", self.lead + k + s, [it["oppo"] for it in new[k + s:min(k + s + self.CHUNK, k + grown)]])
-                     for s in range(0, grown, self.CHUNK)]
-        else:                                         # the whole list again under the same playlist id
-            full = ([self.lead_item] if self.lead else []) + [it["oppo"] for it in new]
-            posts = [("newTracks" if s == 0 else "addTracks", -1 if s == 0 else s, full[s:s + self.CHUNK])
-                     for s in range(0, len(full), self.CHUNK)]
-        sent = 0
-        for command, position, tracks in posts:
-            # 0.5 s between two requests as start_playlist does, but not while the part of the list holding the current
-            # item is still to come again after a newTracks: cur_idx must not stay beyond the list
-            if sent and (inserted or position > self.lead + cur):
-                time.sleep(0.5)
-            try:
-                if not self.owns(OPPO.now) or not OPPO.send_tracks(self.playlist_id, command, position, tracks):
-                    break
-            except OSError as ex:
-                log("play queue:", command, "failed:", repr(ex))
-                break
-            sent += 1
-        if not self.owns(OPPO.now):
-            raise QueueError("queue_sync_failed", 502)             # stopped or replaced meanwhile: nothing to put back
-        p = self.playinfo()
-        if sent < len(posts):
-            kept = old[:k] + new[k:k + sent * self.CHUNK] + old[k:] if inserted else new if sent else old
-            log("play queue: the OPPO did not take the change (%d of %d requests)" % (sent, len(posts)))
-            with self.cond:
-                self.items, self.version = kept, self.version + 1
-                self.cond.notify_all()
-            new = kept
-        total = (p or {}).get("total_cnt")
-        if isinstance(total, int) and total != self.lead + len(new):
-            log("play queue: the OPPO's playlist has %d items, %d expected" % (total, self.lead + len(new)))
-        self.observe(p)
-        with self.cond:
-            if self.cur != cur and self.due is None:
-                self.prepared = self.UNKNOWN          # it prepared its next file from a list we cannot date
-        self.settle()
-        if sent < len(posts):
-            raise QueueError("queue_sync_failed", 502)
-
-    # ------------------------------------------------------------------------ the player: watch and jumps
-
-    def observe(self, p, at=None):
-        """What the player says (playinfo of getmusicplayinfo, asked at `at`): the one place where the current item
-        follows the player. A change to the next index while a jump is pending: the jump is due, unless the file
-        playing is exactly the right item's (the OPPO had not prepared the old one after all). While a jump is due or
-        was just sent, the player's index is not followed. cond only: called by the status, the watch, the operations."""
-        at = at or time.time()
-        idx = (p or {}).get("cur_idx")
-        with self.cond:
-            if self.state == "empty" or at < self.seen_at or not isinstance(idx, int) or idx <= 0:
-                return
-            i, was = max(0, idx - 1 - self.lead), self.cur
-            self.seen_at, self.paused = at, p.get("e_play_status") == Oppo.MC_PAUSED
-            if self.state == "mirror":
-                if i >= len(self.items):
-                    return
-                self.cur = i
-            elif self.due is not None or at < self.hold_until:
-                pass
-            elif i != was:
-                target = self.items[i] if i < len(self.items) else None
-                if i == was + 1 and self.pending() and (not target or p.get("file_path") != target["url"]):
-                    self.due, self.due_at = (target["uid"] if target else self.END), at
-                    self.cur = i if target else was
-                    log("play queue: the OPPO went on with the file it had prepared: %s" % (
-                        "jump to item %d" % (i + 1) if target else "nothing left to play, stop"))
-                elif not target:
-                    return                            # an index beyond the list: not ours to follow
-                else:
-                    self.cur, self.prepared = i, self.uid(i + 1)
-            stale = self.due is not None or i != self.cur or idx <= self.lead
-            self.cur_time = 0 if stale else p.get("cur_time") if isinstance(p.get("cur_time"), int) else None
-            self.total_time = p.get("total_time") if not stale and isinstance(p.get("total_time"), int) and p.get("total_time") else None
-            moved = self.cur != was
-            if moved or self.due is not None:
-                if moved:
-                    self.cur_at, self.version = at, self.version + 1
-                self.cond.notify_all()
-        if moved:
-            self.ensure_worker()                      # the caching thread may have ended (all cached from the old item on)
-
-    def settle(self):
-        """Sends the jump that is due (op held): play_index for the current item, or STOP when nothing is left. A Tidal
-        item not cached yet is cached first and waited for (the file the OPPO went on with plays meanwhile),
-        TidalPlayer.WAIT s at most."""
-        with self.cond:
-            due, cur, serial = self.due, self.cur, self.serial
-            item = self.items[cur] if 0 <= cur < len(self.items) else None
-        if due is None or self.state != "engaged":
-            return
-        if due is self.END or not item:
-            try:
-                OPPO.ip("#STP")
-            finally:
-                self.finish(serial)
-            return
-        if not self.ready(item) and time.time() - self.due_at < TidalPlayer.WAIT:
-            self.want(item)
-            return
-        self.jump(cur)
-
-    def key(self, name):
-        """next / prev while the queue plays (Oppo.key). True: handled here; False: the plain key goes to the player.
-        next while the next item is not the one the OPPO prepared: play_index for the right one (never #NXT, which
-        plays the prepared file). prev on the first item: that item again (what is before it is not in the playlist).
-        prev onto a Tidal item whose file is not there (jumped over by /api/queue/play, or deleted by trim): cached
-        first, then play_index (#PRE would send the OPPO to a missing file); any other prev stays the plain key."""
-        before = None
-        if name == "next":
-            with self.cond:
-                nxt = self.items[self.cur + 1] if self.cur + 1 < len(self.items) and (self.due is not None or self.pending()) else None
-            if nxt:
-                self.fetched(nxt)                     # not under op
-        else:
-            with self.cond:
-                before = self.items[self.cur - 1] if 0 < self.cur <= len(self.items) else None
-            if before and self.ready(before):
-                before = None
-            elif before:
-                self.fetched(before)                  # not under op
-        with self.op:
-            if not self.owns(OPPO.now):
-                return False
-            self.observe(self.playinfo())
-            with self.cond:
-                cur, due, pending, count = self.cur, self.due, self.pending(), len(self.items)
-            if due is self.END:
-                self.settle()
-                return True
-            if name == "next" and time.time() - self.early_at < self.HOLD:
-                return True                           # pressed in the last second: the early jump just sent is that next
-            if name == "prev":
-                with self.cond:
-                    back = cur > 0 and bool(before) and self.uid(cur - 1) == before["uid"] and self.ready(before)
-                if cur > 0 and not back:
-                    with self.cond:
-                        self.due = None               # a jump that was due is dropped: the player goes back from there
-                    return False
-                self.jump(cur - 1 if back else 0)
-                return True
-            if due is None and not pending:
-                return False
-            if cur + 1 < count:
-                self.jump(cur + 1)
-            return True                               # nothing after it: the prepared file must not play
-
-    def early_now(self, idx, at):
-        """The look at the player made at `at`, on index idx, may still set off the early jump (cond held): it is the
-        last one made (so paused is its own), of the current item itself (never the lead-in: its index is below),
-        playing; a jump is pending and none is due; no jump of ours and no key or seek of the user in the HOLD s
-        before it. Not when what the OPPO prepared is unknown (a track change during an operation): it may well be
-        the right item, which then plays gapless; that case is decided after the change, as before 0.11.1."""
-        return (self.state == "engaged" and self.due is None and not self.paused and self.seen_at == at
-                and at >= self.hold_until and at - self.touched_at >= self.HOLD and idx - 1 - self.lead == self.cur
-                and self.cur + 1 < len(self.items) and self.pending() and self.prepared != self.UNKNOWN)
-
-    def early(self, p, at):
-        """The watch's look p (asked at `at`) shows the current track playing with EARLY s left or less while a jump is
-        pending: play_index for the right item now, before the OPPO goes on with the file it prepared. Sent only after
-        the change, the jump let about 1.2 s of that wrong track be heard (2026-11-23). The same goes for an item added
-        after the last one of the OPPO's list: the jump instead of the stop at the end and carry_on.
-        Not without a usable total_time (unknown, 0, a track of EARLY s), not while paused, not on the lead-in, not
-        towards a Tidal file still being cached, not on a look older than EARLY s (an operation held op), not right
-        after a key or a seek (touched): the jump after the change (observe, settle) and carry_on stay for all of
-        these. Nothing left to play after the current item (the list was cut) also waits for the change. True when
-        the jump was sent: the item is then the current one and nothing is pending, so it is never sent twice."""
-        idx, cur, total = ((p or {}).get(k) for k in ("cur_idx", "cur_time", "total_time"))
-        if not all(isinstance(v, int) for v in (idx, cur, total)) or total <= self.EARLY or cur < total - self.EARLY:
-            return False
-        with self.cond:
-            if not self.early_now(idx, at):
-                return False
-        with self.op:                                 # after an operation under way: it may change the next item
-            with self.gate:                           # and never across a key or a seek (see touched)
-                with self.cond:
-                    i = self.cur + 1
-                    item = self.items[i] if self.early_now(idx, at) and time.time() - at <= self.EARLY else None
-                if not item or not self.ready(item):
-                    return False
-                log("play queue: the next item changed: jump to item %d before the end of the track" % (i + 1))
-                self.jump(i)
-                self.early_at = time.time()
-        return True
-
-    def fast(self):
-        """The watch polls fast: a jump is pending and the current track is in its last seconds (cond held)."""
-        if self.paused or not (self.due is not None or self.pending()):
-            return False
-        cur = self.items[self.cur] if 0 <= self.cur < len(self.items) else None
-        total = self.total_time or (cur and cur.get("duration"))
-        if not total or self.cur_time is None:
-            return True
-        return total - self.cur_time - (time.time() - self.seen_at) <= self.WATCH[1]
-
-    def watch(self, abort, serial):
-        """The watch thread of an engagement: looks at the player every WATCH[2] s (not when a status poll just did),
-        every WATCH[0] s near the end of a track while a jump is pending (getmusicplayinfo alone then), and sends the
-        jump: early, in the last EARLY s of the track (see early), else the one that is due after the change. It also
-        ends the queue: nothing plays for IDLE s, no usable answer for LOST s (a status poll that saw the playlist play
-        since counts as well as the watch's own look), a due jump that cannot be sent for LOST s."""
-        idle = lost = failing = None
-        natural, checked = False, 0.0
-        while True:
-            with self.cond:
-                if abort.is_set() or self.serial != serial:
-                    return
-                if self.due is None:
-                    self.cond.wait(self.WATCH[0] if self.fast() else self.WATCH[2])
-                if abort.is_set() or self.serial != serial:
-                    return
-                due, fast, seen = self.due, self.fast(), self.seen_at
-            if not self.owns(OPPO.now):
-                self.finish(serial)                   # the OPPO was given something else without a release
-                return
-            if due is not None:
-                try:
-                    with self.op:
-                        self.settle()
-                    failing = None
-                except (OSError, RuntimeError) as ex:
-                    if failing is None:               # the OPPO does not answer (switched off?): logged once, tried
-                        failing = time.time()         # again every WATCH[2] s, LOST s at most
-                        log("play queue: jump not sent:", repr(ex))
-                    elif time.time() - failing >= self.LOST:
-                        log("play queue: the jump could not be sent for %d s, given up" % self.LOST)
-                        self.finish(serial)
-                        return
-                with self.cond:
-                    if self.due is not None and not abort.is_set():
-                        # its file is still being cached (settle said nothing), or the OPPO did not answer
-                        self.cond.wait(self.WATCH[0] if failing is None else self.WATCH[2])
-                continue
-            failing = None
-            if seen > (idle or seen):                 # a status poll saw the playlist play after that sample: neither
-                idle = None                           # idle nor lost (the watch skips its own look after such a poll)
-            if seen > (lost or seen):
-                lost = None
-            at = time.time()
-            if not fast and at - seen < self.WATCH[2]:
-                continue
-            p, state, disc = None, "PLAY", False
-            if fast and at - checked < self.WATCH[2]:
-                p = self.playinfo()
-            if not p or not isinstance(p.get("cur_idx"), int):
-                checked = at
-                state, kind, p = OPPO.http_activity()
-                if state in ("PLAY", "PAUSE") and kind != "audio":
-                    state, disc = None, True          # a disc plays: not the queue's playlist any more
-            self.observe(p, at)
-            try:
-                if state == "PLAY" and self.early(p, at):
-                    idle = lost = None
-                    continue
-            except (OSError, RuntimeError) as ex:     # not sent: the jump after the change is still there
-                log("play queue: early jump not sent:", repr(ex))
-            if state in ("PLAY", "PAUSE"):
-                idle = lost = None
-            elif state is None:
-                lost = None
-                if idle is None:                      # judged once, when the stop is first seen (see ended)
-                    natural = not disc and self.ended()
-                if natural and self.carry_on():
-                    idle = None
-                    continue
-                idle = idle or at
-                if at - idle >= self.IDLE:
-                    log("play queue: ended")
-                    self.finish(serial)
-                    return
-            else:
-                lost = lost or at
-                if at - lost >= self.LOST:
-                    log("play queue: no answer from the OPPO for %d s, given up" % self.LOST)
-                    self.finish(serial)
-                    return
-
-    def ended(self):
-        """The player was last seen playing within 3 s of the end of the current track: that it plays nothing now is
-        the natural end, not the user's stop. Asked once, by the watch, at the first look that finds nothing playing:
-        the time since the last look goes on running while the player is stopped, so asking again later would take a
-        STOP on its remote 10 s before the end for the end of the track."""
-        with self.cond:
-            if self.total_time is None or self.cur_time is None:
-                return False
-            return self.total_time - self.cur_time - (time.time() - self.seen_at) <= 3
-
-    def carry_on(self):
-        """Nothing plays although items were added after the item the OPPO ended on (it was the last one when it started,
-        so the OPPO had nothing prepared and stopped): play_index for the next item; if the ended playlist does not
-        start again within 3 s, a new playlist from that item. Only at the natural end of the track (the watch asks
-        ended() first: stopped earlier is the user's stop). True when the queue goes on."""
-        with self.cond:
-            i = self.cur + 1
-            if self.state != "engaged" or i >= len(self.items) or not self.pending() or self.paused:
-                return False
-            item = self.items[i]
-        self.fetched(item)
-        with self.op:
-            with self.cond:
-                if not self.owns(OPPO.now) or self.cur + 1 != i or self.uid(i) != item["uid"]:
-                    return False
-            log("play queue: the OPPO stopped before the items added after its last one: going on")
-            try:
-                self.jump(i)
-                if not self.busy(3):
-                    self.start(self.items[i:])
-            except (OSError, RuntimeError) as ex:
-                log("play queue: could not go on:", repr(ex))
-                return False
-        return True
-
-    # ------------------------------------------------------------------------------- stage B: streams
-
-    def item_for(self, src, pos):
-        """The item of track pos of the Tidal source src, from the current item on (else any)."""
-        with self.cond:
-            items, cur = self.items, max(0, self.cur)
-        found = [it for it in items if it["source"] == "tidal" and it["src"] is src and it["pos"] == pos]
-        return next((it for it in found if items.index(it) >= cur), found[0] if found else None)
-
-    def playing(self):
-        """(item, seconds into it, its length) of what the stream plays, for the engaged queue (a QueueSource of this
-        queue) or for the mirror of an album stream (its source); None when unknown."""
-        where = STREAMS.where(source=True)
-        if not where:
-            return None
-        src, pos = where[0], where[1]
-        where = where[1:]
-        with self.cond:
-            if isinstance(src, QueueSource) and src.serial == self.serial:
-                item = src.item(pos)
-            elif self.state == "mirror" and self.streaming and self.adopted and src is self.adopted[0]:
-                by_pos = self.adopted[1]
-                item = by_pos[pos] if 0 <= pos < len(by_pos) else None
-            else:
-                item = None
-        return (item, where[1], where[2]) if item else None
-
-    def track(self, got=None):
-        """The current item follows the stream (stage B): the caching order, the page. True when it is known. got: a
-        fresh playing() already asked."""
-        got = got or self.playing()
-        if not got:
-            return False
-        item, elapsed, length = got
-        with self.cond:
-            i = next((k for k, it in enumerate(self.items) if it is item), None)
-            if i is None:
-                return False
-            moved = i != self.cur
-            self.cur, self.cur_time, self.total_time = i, int(elapsed), int(round(length))
-            self.seen_at = time.time()
-            if moved:
-                self.cur_at, self.version = time.time(), self.version + 1
-                self.cond.notify_all()
-        if moved and self.state == "engaged":
-            self.ensure_worker()
-        return True
-
-    def stream_picture(self, now):
-        """(items by stream position, the stream's source) of the album or Tidal queue that plays as one of our streams
-        (now), for the queue to adopt; None when it cannot (another kind of source, a track it cannot hold)."""
-        with STREAMS.lock:
-            session, source = STREAMS.current, STREAMS.source
-        if not session or session.source is not source or session.token != now.get("token"):
-            return None
-        if now.get("kind") == "audio" and isinstance(source, LocalStream):
-            album = LIB.album(now.get("album"))
-            if not album or album["discs"]:
-                return None
-            by_pos = [self.local_item(album, e["n"], False, True) for e in source.entries]
-            if not all(by_pos):
-                return None
-        elif now.get("kind") == "tidal" and isinstance(source, TidalStreamSource) and not isinstance(source, QueueTidalView):
-            q = source.q
-            if q.abort.is_set() or len(q.tracks) > self.MAX_ITEMS:
-                return None
-            by_pos = [self.tidal_item(q, p, False) if q.state[p] != "refused" else None for p in range(len(q.tracks))]
-        else:
-            return None
-        return (by_pos, source) if any(by_pos) and len(by_pos) <= self.MAX_ITEMS else None
-
-    def mirror_stream(self, now):
-        """The read-only picture of the album stream now describes (stage B), built once per stream source and followed
-        by track(). True when the queue has it; False: not adoptable."""
-        token = now.get("token")
-        with self.looking:
-            with self.cond:
-                if self.state == "mirror" and self.streaming and self.adopted and STREAMS.source is self.adopted[0]:
-                    return True
-                if self.state == "engaged" or self.unadoptable == token:
-                    return False
-            built = self.stream_picture(now)
-            with self.cond:
-                if self.state == "engaged" or (OPPO.now or {}).get("token") != token:
-                    return False
-                if not built:
-                    self.unadoptable = token
-                    return False
-                self.wipe()
-                by_pos, source = built
-                self.state, self.streaming, self.cur = "mirror", True, 0
-                self.items, self.adopted = [it for it in by_pos if it], (source, by_pos)
-                self.version += 1
-        self.track()
-        return True
-
-    def engage_stream(self):
-        """The mirror of an album stream becomes the queue (op held). Nothing is sent to the OPPO: the album's streams go
-        on, now read through a snapshot of the queue with the album's own positions (its Tidal source, caching and
-        files are the queue's from here), so that what comes after them follows the queue's list."""
-        now = OPPO.now
-        with self.cond:
-            ok = self.state == "mirror" and self.streaming and bool(self.adopted) and bool(now) and now.get("mode") == "stream"
-            items, adopted, serial = self.items, self.adopted, self.serial
-        if not ok:
-            raise QueueError("queue_unsupported_now", 409)
-        source, by_pos = adopted
-        snapshot = QueueSource(self, by_pos, serial)
-        with STREAMS.lock:
-            session = STREAMS.current
-            if STREAMS.source is not source or not session or OPPO.now is not now:
-                raise QueueError("queue_unsupported_now", 409)     # replaced meanwhile
-            for other in list(STREAMS.sessions.values()):
-                with other.cond:
-                    if other.source is source:
-                        other.source = snapshot
-                        other.epoch += 1
-            STREAMS.source, token = snapshot, session.token
-        with self.cond:
-            self.adopted, self.state = None, "engaged"
-            self.sources = {self.source_key(it["src"]): it["src"] for it in items if it["source"] == "tidal"}
-            cur = items[self.cur] if 0 <= self.cur < len(items) else None
-            self.history = cur["ids"]["album"] if cur and cur["source"] == "local" else None
-            self.version += 1
-        OPPO.now = {"kind": "queue", "mode": "stream", "qid": serial, "token": token, "album": None, "disc": None,
-                    "startTrack": 1, "at": now.get("at") or time.time()}
-        OPPO.status_at = 0
-        log("play queue: took over the stream playing (%d items, on item %d)" % (len(items), self.cur + 1))
-        self.spawn()
-
-    def stream_start(self, items):
-        """Nothing plays: the queue's items as streams from the first one (op held), started like an album stream (the
-        first Tidal item cached while the OPPO stops what plays)."""
-        OPPO.play_requested = time.time()
-        if TIDAL_PLAYER:
-            TIDAL_PLAYER.stop()                   # a Tidal queue that ended goes on caching: the download lock is ours
-        with self.cond:
-            self.abort.set()
-            self.abort = threading.Event()
-            self.wipe()
-            self.state, self.streaming, self.launching = "engaged", True, True
-            self.items, self.cur, self.version = items, 0, self.version + 1
-            serial = self.serial
-        first = items[0]
-
-        def ready():                              # a Tidal first item: its file there before the stream is sent
-            if not TIDAL_PLAYER.ensure(first["src"], first["pos"], first["src"].info.get(first["pos"])):
-                log("play queue: the first item cannot be played: the stream starts after it")
-        try:
-            session = STREAMS.start(QueueSource(self, items, serial), 0,
-                                    ready=ready if first["source"] == "tidal" else None)
-            with self.cond:
-                if self.serial != serial:
-                    raise RuntimeError("not_started")       # stopped meanwhile
-                self.launching = False
-        except BaseException:
-            self.finish(serial)
-            raise
-        OPPO.now = {"kind": "queue", "mode": "stream", "qid": serial, "token": session.token, "album": None, "disc": None,
-                    "startTrack": 1, "at": time.time()}
-        OPPO.status_at = 0
-        log("play queue: started as streams, %d items" % len(items))
-        self.spawn()
-        self.track()
-
-    def stream_watch(self, abort, serial):
-        """The watch thread of a stream engagement: follows the current item every WATCH[2] s (StreamPlayer sends the
-        streams and tells the end: QueueSource.stopped)."""
-        while True:
-            with self.cond:
-                self.cond.wait(self.WATCH[2])
-                if abort.is_set() or self.serial != serial:
-                    return
-            if not self.owns(OPPO.now):
-                self.finish(serial)                   # the OPPO was given something else without a release
-                return
-            try:
-                self.track()
-            except Exception as ex:
-                log("play queue: cannot follow the stream:", repr(ex)[:200])
-
-    def stream_stopped(self, serial):
-        """A stream of this queue ended for good (the end of the list, a stop): the queue is over."""
-        with self.cond:
-            mine = self.serial == serial and self.state == "engaged" and not self.launching
-        if mine:
-            log("play queue: ended")
-            self.finish(serial)
-
-    def stream_after(self, src, session):
-        """Where the stream after session starts (QueueSource.after): the item after its last one in the list as it is
-        now (a change since it was built goes in), or the rest of a track cut in parts. None at the end of the list."""
-        with session.cond:
-            src, (pos, offset), final = session.source, session.follow, session.positions[-1]
-        with self.cond:
-            if self.state != "engaged" or not isinstance(src, QueueSource) or self.serial != src.serial:
-                return None
-            items = self.items
-            if offset:
-                item = src.item(pos)
-                k = next((j for j, it in enumerate(items) if it is item), None)
-                return (QueueSource(self, items, self.serial), k, offset) if k is not None else None
-            last = src.item(final)
-            k = next((j for j, it in enumerate(items) if it is last), self.cur)
-            return (QueueSource(self, items, self.serial), k + 1, 0) if k + 1 < len(items) else None
-
-    def restream(self):
-        """After a change of the list (stage B), the stream playing follows it without a stop where it can (Session):
-        - the items after the current one that it holds are still next in the list: it goes on, and the items added
-          after them join it when they are of its format and no reader has gone where they would go (extend);
-        - otherwise it ends with the current item (cut) and the next items of its format join it the same way; when a
-          reader had already gone past the current item (the renderer holds the old next track), the next stream is
-          sent EARLY_CUT s before the end of the current item instead (StreamPlayer.watch), so that none of it is heard.
-        What does not join it comes in the next stream, from the list as it is then (stream_after)."""
-        got = STREAMS.where(source=True)
-        with STREAMS.lock:
-            session = STREAMS.current
-        if not got or not session:
-            return
-        src, pos = got[0], got[1]
-        if not isinstance(src, QueueSource) or src.serial != self.serial:
-            return
-        item = src.item(pos)
-        with self.cond:
-            items = list(self.items)
-        k = next((j for j, it in enumerate(items) if it is item), None)
-        if k is None:
-            return
-        snapshot = QueueSource(self, items, self.serial)
-        with session.cond:
-            if session.source is not src or pos not in session.positions:
-                return                                # changed meanwhile: the next change looks again
-            i = session.positions.index(pos)
-            held = [src.item(p) for p in session.positions[i + 1:]]
-            kept = [src.item(p) for p in session.positions[:i + 1]]
-            dsd, rate, channels, bits = session.GRAIN == 8, session.rate, session.channels, session.bits
-        same = all(a is b for a, b in zip(held, items[k + 1:])) and len(items) - k - 1 >= len(held)
-        # entries of the stream's format that could follow (no request: a Tidal track not known yet comes as a late
-        # entry, checked once its manifest is there)
-        like, extra = {"rate": rate, "bits": bits, "channels": channels}, []
-        for j in range(k + 1 + (len(held) if same else 0), len(items)):
-            e = snapshot.entry(j, like=like)
-            if not e:
-                continue                              # refused: left out, as build does
-            if e.get("exact") is False or bool(e.get("dsd")) != dsd or int(e["rate"]) != rate \
-                    or int(e.get("channels") or 2) != channels or (e.get("bits") or 16) > bits:
-                break
-            extra.append(dict(e, pos=j, offset=0, total=int(e["samples"])))
-        with session.cond:
-            if session.source is not src or session.positions[i:i + 1] != [pos]:
-                return
-            if not same:
-                gone = session.reach > i              # a reader started an entry after the current one
-                session.cut(i + 1)
-                if gone:
-                    session.edited = time.time()
-                    log("play queue: the list changed after the current item: the stream ends with it")
-                    return
-            # the entries kept, at their places in the new list, then what joins them
-            positions = []
-            for it in kept + (held if same else []):
-                j = next((x for x, y in enumerate(items) if y is it), None)
-                if j is None:
-                    return                            # never: the items up to the current one stay
-                positions.append(j)
-            content, join = session.starts[-1], []
-            for e in extra:
-                n = int(e["samples"]) // session.GRAIN * session.GRAIN
-                if content + n > session.declared:
-                    break
-                content, join = content + n, join + [e]
-            if session.reach > len(session.positions) - 1 or \
-                    (session.silence_from is not None and session.silence_from < content):
-                join = []                             # a reader went past the real end already: the next stream
-            session.remap(snapshot, positions)
-            if join:
-                session.extend(join)
-        if join:
-            log("play queue: %d item(s) join the stream playing" % len(join))
-        elif not same:
-            log("play queue: the list changed after the current item: the stream ends with it")
-
-    def stream_jump(self, i):
-        """Item i now (op held): a seek when it is in the stream playing (its start known: exact lengths), else a new
-        stream from it, from the list as it is now."""
-        with self.cond:
-            item, serial = self.items[i], self.serial
-        if item["source"] == "tidal":
-            self.want(item)
-        with STREAMS.lock:
-            session, generation = STREAMS.current, STREAMS.generation
-
-        def place():
-            """Its entry in the stream playing (under the session's cond), None when it is not there."""
-            src = session.source
-            if not isinstance(src, QueueSource) or src.serial != serial:
-                return None
-            return next((k for k, p in enumerate(session.positions) if src.item(p) is item and not session.offsets[k]), None)
-        if session:
-            with session.cond:
-                k = place()
-            if k is not None and session.exact_upto(k, 20):
-                with session.cond:
-                    k = place()
-                    start = session.start_of(k) if k is not None and k < session.resolved else None
-                if start is not None:
-                    STREAMS.seek(start)
-                    with STREAMS.lock:
-                        STREAMS.sought = (session, k)
-                    self.moved_to(i)
-                    return
-        with self.cond:
-            items = self.items
-        if not STREAMS.switch(QueueSource(self, items, serial), i, generation):
-            raise QueueError("queue_sync_failed", 502)
-        self.moved_to(i)
-
-    def moved_to(self, i):
-        with self.cond:
-            self.cur, self.cur_at, self.cur_time, self.total_time = i, time.time(), 0, None
-            self.version += 1
-            self.cond.notify_all()
-        self.ensure_worker()
-
-    def stream_key(self, name):
-        """next / prev while the queue plays as streams (Oppo.key): the item after or before the current one of the
-        list (prev on the first item: that item again). False: nothing after it (next on the last item)."""
-        with self.op:
-            if not self.owns(OPPO.now):
-                return False
-            self.track()
-            with self.cond:
-                cur, count = self.cur, len(self.items)
-            target = cur + 1 if name == "next" else max(0, cur - 1)
-            if not 0 <= target < count:
-                return False
-            self.stream_jump(target)
-            return True
-
-    def stream_status(self, st):
-        """Oppo.get_status while the queue plays as streams: track x/y, title, signal and times of the current item,
-        in the terms of the album or Tidal queue it comes from."""
-        got = self.playing()
-        if got:
-            item, elapsed, length = got
-            self.track(got)
-        else:                                     # no position for a moment (a stream sent, a seek): the current item
-            with self.cond:
-                item = self.items[self.cur] if 0 <= self.cur < len(self.items) else None
-                elapsed, length = self.cur_time, self.total_time
-        st["track"] = st["tracks"] = st["elapsed"] = st["remaining"] = None     # never the renderer's own numbers
-        if not item:
-            return
-        if elapsed is not None:
-            st["elapsed"] = int(elapsed)
-            st["remaining"] = max(0, int(round(length - elapsed))) if length else None
-        if item["source"] == "local":
-            album = LIB.album(item["ids"]["album"])
-            with self.cond:
-                first = self.history != item["ids"]["album"]
-                if first:
-                    self.history = item["ids"]["album"]
-            if first:
-                remember_played(item["ids"]["album"])
-            if album:
-                st["track"], st["tracks"] = item["ids"]["track"], len(album["tracks"])
-            st["signal"], st["title"] = file_signal(item["path"]), item["title"]
-            return
-        src, pos = item["src"], item["pos"]
-        fmt = src.fmt.get(pos)
-        st["track"], st["tracks"], st["title"] = pos + 1, len(src.tracks), src.tracks[pos]["title"]
-        st["signal"] = "FLAC %d/%s · Tidal" % (fmt["bits"], "%g" % (fmt["rate"] / 1000)) if fmt else "Tidal"
-
-    # ------------------------------------------------------------------------------------ Tidal caching
-
-    def ensure_worker(self):
-        """The queue's caching thread, started again when it had ended (everything cached, failures) and a Tidal item
-        is wanted."""
-        with self.cond:
-            if self.state != "engaged" or (self.worker and self.worker.is_alive()) or self.wanted() is None:
-                return
-            self.worker = threading.Thread(target=self.cache, args=(self.abort,), daemon=True)
-            self.worker.start()
-
-    def wanted(self):
-        """The next Tidal item to cache (cond held): (item, seconds until it is time), None when there is none. An item
-        asked for (a jump that is due, /api/queue/play) first, then the first one not cached from the current item on
-        (never cached, or deleted by trim and ahead again since the player went back); the current and next items at
-        once, the others once they are less than TidalPlayer.AHEAD s of music (of all the items in between, local ones
-        too) ahead of the player."""
-        if self.priority:
-            it = next((x for x in self.items if x["uid"] == self.priority), None)
-            if it and it["source"] == "tidal" and it["src"].state[it["pos"]] is None:
-                return it, 0
-            self.priority = None
-        ahead = self.cur_at - time.time()
-        for j in range(max(0, self.cur), len(self.items)):
-            it = self.items[j]
-            if it["source"] == "tidal" and it["src"].state[it["pos"]] in (None, "trimmed"):
-                return it, (0 if j <= self.cur + 1 else ahead - TidalPlayer.AHEAD)
-            ahead += self.seconds(it)
-        return None
-
-    def cache(self, abort):
-        """The queue's caching thread: the Tidal items one at a time, until nothing is wanted, a stop or 3 failed tracks."""
-        failures = 0
-        try:
-            while not abort.is_set():
-                with self.cond:
-                    pick = None if abort.is_set() else self.wanted()
-                    if pick is None:
-                        if self.worker is threading.current_thread():
-                            self.worker = None
-                        return
-                    item, early = pick
-                    if early > 0:                     # far enough ahead: wait for the player (any change wakes it)
-                        self.cond.wait(min(early, 30))
-                        continue
-                if self.cache_one(item):
-                    failures = 0
-                elif item["src"].state[item["pos"]] == "failed":
-                    failures += 1
-                    if failures >= 3:
-                        log("play queue: caching stopped after 3 failed tracks")
-                        break
-        except RuntimeError as ex:
-            if str(ex) != "aborted":
-                log("play queue: caching stopped:", ex)
-        except Exception as ex:
-            log("play queue: caching stopped:", repr(ex)[:200])
-        finally:
-            with self.cond:
-                if self.worker is threading.current_thread():
-                    self.worker = None
-
-    def cache_one(self, item):
-        """Caches a Tidal item (TidalPlayer.ensure: download, cache index, the silence of a refused or failed track,
-        eviction of other folders); True when its file is there. A track the user added that Tidal only gives above
-        96 kHz is not downloaded: it gets the silence too (stage B will play it). RuntimeError: stopped, Tidal paused."""
-        src, pos, info = item["src"], item["pos"], None
-        t = src.tracks[pos]
-        if not (TIDAL_CACHE.has(src.folder, src.files[pos], t["id"]) and flac_streaminfo(src.path(pos))):
-            info = src.info.get(pos)
-            try:
-                info = src.info[pos] = info or TIDAL_PLAYER.fetcher.stream(t["id"])
-            except ValueError as ex:
-                src.set(pos, "refused", reason=str(ex))
-                TIDAL_PLAYER.placeholder(src, pos)
-                return False
-            except RuntimeError:
-                raise                                 # paused, logged out: the caching stops
-            except Exception as ex:                   # the network: as a failed download
-                src.set(pos, "failed", reason=type(ex).__name__)
-                TIDAL_PLAYER.placeholder(src, pos)
-                return False
-            if item["added"] and info["rate"] > NATIVE_MAX_RATE and src.mode == "native":
-                log("play queue: %s is above 96 kHz on Tidal: left out (a short silence)" % src.files[pos])
-                src.set(pos, "refused", reason="unsupported_rate")
-                TIDAL_PLAYER.placeholder(src, pos)
-                return False
-            self.trim(item)
-        return TIDAL_PLAYER.ensure(src, pos, info)
-
-    def trim(self, item):
-        """Before a track is cached: the queue's own folders stay under the cache cap (TidalCache.evict never deletes
-        them): files of items played before the one before the current one are deleted, the oldest first, never a file
-        an item still to come uses. Logged once when even that is not enough."""
-        with self.cond:
-            items, cur = self.items, self.cur
-        tidal = [it for it in items if it["source"] == "tidal"]
-        used = sum(tree_size(d) for d in {it["src"].dir for it in tidal})
-        done = [it for it in tidal if it["src"].state[it["pos"]] == "cached"]
-        seconds = sum(self.seconds(it) for it in done)
-        need = self.seconds(item) * (used / seconds if done and seconds and used else 1e6)       # bytes per second so far
-        if used + need <= TIDAL_CACHE.cap:
-            return
-        later = {it["path"] for it in items[max(0, cur - 1):] if it["source"] == "tidal"}
-        freed = 0
-        for it in items[:max(0, cur - 1)]:
-            if used + need <= TIDAL_CACHE.cap:
-                break
-            if it["source"] != "tidal" or it["src"].state[it["pos"]] != "cached" or it["path"] in later:
-                continue
-            try:
-                size = os.path.getsize(it["path"])
-                os.remove(it["path"])
-            except OSError:
-                continue
-            used, freed = used - size, freed + 1
-            it["src"].set(it["pos"], "trimmed")
-            TIDAL_CACHE.forget(it["src"].folder, it["src"].files[it["pos"]])
-        if freed:
-            log("Tidal cache: %d played track(s) of the play queue deleted to stay under %d GB" % (freed, TIDAL_CACHE.cap // 10 ** 9))
-        if used + need > TIDAL_CACHE.cap and not self.over_cap:
-            self.over_cap = True
-            log("Tidal cache: the play queue alone needs more than %d GB: the cap is passed" % (TIDAL_CACHE.cap // 10 ** 9))
-
-    # --------------------------------------------------------------------------------- status and view
-
-    def notice(self, now):
-        """What plays changed (another playlist, a stream, a disc, nothing): the version moves, since the answer of
-        GET /api/queue does, and the mirror of a playlist that is gone is dropped."""
-        what = (now.get("playlistId") or now.get("token") or now.get("at")) if now else None
-        with self.cond:
-            if what == self.what:
-                return
-            self.what, self.version = what, self.version + 1
-            if self.state == "mirror" and self.streaming:
-                if not now or now.get("mode") != "stream" or not self.adopted or STREAMS.source is not self.adopted[0]:
-                    self.wipe()
-            elif self.state == "mirror" and (not now or now.get("playlistId") != self.playlist_id):
-                self.wipe()
-
-    def status(self, st, now, p=None):
-        """Oppo.get_status while the queue plays: track x/y, title, signal and times of the current item, in the terms
-        of the album or Tidal queue it comes from (see present), so the page shows it as it shows that album. While the
-        file playing is not the current item's (the lead-in, a jump on its way): 0 s."""
-        if not self.owns(now):
-            return
-        if self.streaming:
-            return self.stream_status(st)
-        at = time.time()
-        p = p or self.playinfo() or {}
-        self.observe(p, at)
-        idx = p.get("cur_idx")
-        with self.cond:
-            item = self.items[self.cur] if 0 <= self.cur < len(self.items) else None
-            stale = self.due is not None or not isinstance(idx, int) or idx <= self.lead or idx - 1 - self.lead != self.cur
-            first = bool(item) and item["source"] == "local" and self.history != item["ids"]["album"]
-            if first:
-                self.history = item["ids"]["album"]
-        st["track"] = st["tracks"] = None             # #QTK counts in the OPPO's playlist: not the album's numbering
-        if not item:
-            return
-        if first:
-            remember_played(item["ids"]["album"])     # as /api/play does when an album starts
-        if item["source"] == "local":                 # the existing code, as for an album whose playlist holds this track
-            OPPO.audio_status(st, {"kind": "audio", "album": item["ids"]["album"], "order": [item["ids"]["track"]], "lead": 1},
-                              dict(p, cur_idx=1 if stale else 2))
-            return
-        cur, total = (0, None) if stale else (p.get("cur_time"), p.get("total_time"))
-        if isinstance(cur, int):
-            st["elapsed"] = cur
-            st["remaining"] = max(0, total - cur) if isinstance(total, int) and total else None
-        src, pos = item["src"], item["pos"]
-        fmt = src.fmt.get(pos)
-        st["track"], st["tracks"], st["title"] = pos + 1, len(src.tracks), src.tracks[pos]["title"]
-        st["signal"] = "FLAC %d/%s · Tidal" % (fmt["bits"], "%g" % (fmt["rate"] / 1000)) if fmt else "Tidal"
-
-    def present(self, now):
-        """status["now"]: while the queue plays, the current item in a shape the page already shows, the one a plain
-        play of its album or Tidal queue has ({kind: "audio", album…} or TidalPlayer.now: kind "tidal", queue, qid of
-        the source), plus queueVersion, queueId and uid. Any other now: a copy with queueVersion. OPPO.now itself is
-        not changed."""
-        self.notice(now)
-        if not now:
-            return None
-        with self.cond:
-            version = self.version
-            item = self.items[self.cur] if self.owns(now) and 0 <= self.cur < len(self.items) else None
-        if not item:
-            return dict(now, queueVersion=version)
-        extra = {"playlistId": now.get("playlistId"), "lead": now.get("lead"), "at": now.get("at"), "queueVersion": version,
-                 "queueId": now.get("qid"), "uid": item["uid"], "token": now.get("token")}
-        if item["source"] == "local":
-            return dict({"album": item["ids"]["album"], "disc": None, "kind": "audio",
-                         "mode": "stream" if self.streaming else "native", "startTrack": item["ids"]["track"]}, **extra)
-        src, pos = item["src"], item["pos"]
-        shown = getattr(src, "shown", None)
-        if shown is None:
-            shown = src.shown = TIDAL_PLAYER.now(src, pos)       # built once per source: the page compares its queue
-        return dict(shown, index=pos, startTrack=pos + 1, **extra)
-
-    def glance(self, now):
-        """mode of GET /api/queue; builds the mirror of a native playlist that plays (never engages)."""
-        if self.state == "engaged":
-            return "queue"
-        if now and now.get("kind") in ("audio", "tidal") and now.get("mode") == "native" and now.get("playlistId"):
-            if not self.mirror(now):
-                return "unsupported"
-            if time.time() - self.seen_at > 2:
-                self.observe(self.playinfo())
-            return "mirror"
-        if now and now.get("kind") in ("audio", "tidal") and now.get("mode") == "stream" and STREAM_ALL:
-            if not self.mirror_stream(now):
-                return "unsupported"
-            if time.time() - self.seen_at > 2:
-                self.track()
-            return "mirror"
-        if now:
-            return "unsupported"                      # a stream, a disc image
-        st = OPPO.status or {}
-        return "unsupported" if time.time() - OPPO.status_at < 5 and st.get("state") in Oppo.BUSY else "idle"
-
-    def view(self, start=None, limit=None):
-        """GET /api/queue?from=&limit=: {version, index, count, remaining (s), from, mode, items}. Without from, the
-        page starts at the current item (the items already played stay in the list: from=0)."""
-        if any(v is not None and not v.isdigit() for v in (start, limit)):
-            raise ValueError("bad_request")
-        now = OPPO.now
-        self.notice(now)
-        mode = self.glance(now)
-        with self.cond:
-            items, cur, version = self.items, self.cur, self.version
-            item = items[cur] if 0 <= cur < len(items) else None
-            left = 0
-            if item:
-                left = self.total_time - (self.cur_time or 0) if self.total_time else (item.get("duration") or 0) - (self.cur_time or 0)
-            remaining = int(max(0, left) + sum(it.get("duration") or 0 for it in items[cur + 1:])) if item else 0
-        first = max(0, cur) if start is None else int(start)
-        return {"version": version, "index": cur, "count": len(items), "remaining": remaining, "from": first, "mode": mode,
-                "items": [self.json_item(it) for it in items[first:first + (min(200, int(limit)) if limit is not None else 100)]]}
-
-
-def queue_prepare():
-    """At start: the play queue is not kept across a restart. What the OPPO still plays of it goes on, shown like a
-    playback started on the player; its Tidal tracks not cached yet are never written (the OPPO stops there)."""
-    now = OPPO.now
-    if now and now.get("kind") == "queue":
-        log("play queue: not kept across the restart (what the OPPO plays of it goes on)")
-        OPPO.now = None
-
-
-QUEUE = PlayQueue()
 
 
 STATIC = {"/": ("index.html", "text/html; charset=utf-8"),
@@ -14156,57 +8810,6 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def send_disc(self, url_path, body=True):
-        """Disc image of an album, byte for byte with Range requests, for the OPPO's DLNA renderer:
-        /dlna/<album id>/<disc>/<name>.iso. HTTP/1.0, one request per connection, like the server the mod was tested with."""
-        parts = url_path.split("/")
-        album = LIB.album(parts[2]) if len(parts) >= 5 else None
-        try:
-            disc = int(parts[3]) if album else -1
-        except ValueError:
-            disc = -1
-        if not album or not (0 <= disc < len(album["discs"])):
-            return self.send_json({"error": "not_found"}, 404)
-        path = os.path.join(MUSIC_ROOT, album["dir"], album["discs"][disc]["file"])
-        try:
-            size = os.path.getsize(path)
-        except OSError:
-            return self.send_json({"error": "not_found"}, 404)
-        DLNA_HITS[url_path] = DLNA_HITS.get(url_path, 0) + 1
-        m = re.match(r"bytes=(\d*)-(\d*)", self.headers.get("Range", ""))
-        if m and (m.group(1) or m.group(2)):
-            a, b = m.groups()
-            start, end = (max(0, size - int(b)), size - 1) if a == "" else (int(a), min(int(b), size - 1) if b else size - 1)
-            if start > end:
-                self.send_response(416)
-                self.send_header("Content-Range", "bytes */%d" % size)
-                self.send_header("Content-Length", "0")
-                self.end_headers()
-                return
-            self.send_response(206)
-            self.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, size))
-        else:
-            start, end = 0, size - 1
-            self.send_response(200)
-        self.send_header("Content-Type", "video/iso")
-        self.send_header("Accept-Ranges", "bytes")
-        self.send_header("Content-Length", str(end - start + 1))
-        self.end_headers()
-        if not body:
-            return
-        try:
-            with open(path, "rb") as f:
-                f.seek(start)
-                left = end - start + 1
-                while left > 0:
-                    chunk = f.read(min(1 << 20, left))
-                    if not chunk:
-                        break
-                    self.wfile.write(chunk)
-                    left -= len(chunk)
-        except (BrokenPipeError, ConnectionResetError):
-            pass   # the player closed the connection (seeking)
-
     def send_range(self, size, ctype, write, body=True, headers=()):
         """An answer of size bytes with Range support (HTTP/1.0, one request per connection); write(start, end) sends
         bytes start..end."""
@@ -14236,45 +8839,6 @@ class Handler(BaseHTTPRequestHandler):
                 write(start, end)
             except (BrokenPipeError, ConnectionResetError):
                 pass   # the player closed the connection (seeking, stopped)
-
-    def send_stream(self, url_path, body=True):
-        """/stream/<token>.wav (PCM, StreamSession) or .dsf (DSD, DsdSession): a continuous stream for the OPPO's DLNA
-        renderer."""
-        m = re.match(r"^/stream/([0-9a-f]{32})\.(wav|dsf)$", url_path)
-        session = STREAMS.session(m.group(1)) if m else None
-        if not session or session.EXT != m.group(2):
-            return self.send_json({"error": "not_found"}, 404)
-        # The first requests of each stream are logged (what the renderer asks while it starts, how fast it gets it).
-        session.requests += 1
-        trace, t0, sent, first = session.requests <= 4, time.time(), [0], [None]
-
-        def write(data):
-            if first[0] is None:
-                first[0] = time.time()
-            sent[0] += len(data)
-            self.wfile.write(data)
-            session.served += len(data)
-            session.served_at = time.time()
-        if trace:
-            log("stream %s: %s %s, %.1f s after it was sent" % (session.token[:6], self.command, self.headers.get("Range") or "-",
-                                                               t0 - (session.loaded or t0)))
-        self.send_range(session.size, session.MIME, lambda a, b: session.read(a, b, write), body, (
-            ("contentFeatures.dlna.org", "DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000"),
-            ("transferMode.dlna.org", "Streaming")))
-        if trace:
-            log("stream %s: %s done: %.1f MB in %.1f s (first data after %.2f s)" % (
-                session.token[:6], self.headers.get("Range") or "-", sent[0] / 1e6, time.time() - t0,
-                (first[0] or time.time()) - t0))
-
-    def send_silence(self, url_path, body=True):
-        """/silence/<rate>-<bits>-<channels>.flac: the lead-in of the OPPO playlists (Silence)."""
-        path = Silence.path(url_path[len("/silence/"):])
-        try:
-            with open(path or "", "rb") as f:
-                data = f.read()
-        except OSError:
-            return self.send_json({"error": "not_found"}, 404)
-        self.send_range(len(data), "audio/flac", lambda a, b: self.wfile.write(data[a:b + 1]), body)
 
     def send_image(self, path, cache):
         try:
@@ -14319,8 +8883,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_image(path, "public, max-age=86400" if ident.startswith("m") else "public, max-age=2592000")
             if what == "status":
                 return self.send_json(TIDAL.status())
-            if what == "queue":
-                return self.send_json(TIDAL_PLAYER.view())
+            if what == "queue":                 # the USB player's queue is in the status (now.queue): no file states
+                return self.send_json({"tracks": []})
             if what == "home":
                 return self.send_json(TIDAL_CATALOG.home())
             if what == "favorites":
@@ -14487,101 +9051,6 @@ class Handler(BaseHTTPRequestHandler):
             code, status = TIDAL.error(ex)
             log("request failed:", url.path, "->", code)
             return self.send_json({"error": code}, status)
-
-    def zidoo_get(self, url, q):
-        """GET /api/zidoo/…: its library (albums, artists, an album, search), a cover, its device sheet, a scene."""
-        if not ZIDOO:
-            return self.send_json({"error": "zidoo_not_configured"}, 404)
-        parts = url.path.split("/")             # "", "api", "zidoo", what, id
-
-        def arg(name, default=""):
-            return (q.get(name) or [default])[0]
-
-        def number(name, default, top=None):
-            value = arg(name, str(default))
-            if not value.isdigit():
-                raise ValueError("bad_request")
-            return min(int(value), top) if top else int(value)
-        what = parts[3] if len(parts) > 3 else ""
-        try:
-            if what == "image" and len(parts) == 6 and parts[4] in ("album", "track", "artist") and parts[5].isdigit():
-                size = 600 if arg("s") == "600" else 300
-                path = ZIDOO.image(parts[4], int(parts[5]), size)
-                if not path:
-                    return self.send_json({"error": "not_found"}, 404)
-                return self.send_file(path, "image/jpeg", "public, max-age=604800")
-            if what == "albums":
-                return self.send_json(ZIDOO.albums(number("start", 0), number("count", 60, 200), arg("sort", "new")))
-            if what == "artists":
-                return self.send_json(ZIDOO.artists(number("start", 0), number("count", 100, 500)))
-            if what == "artist" and len(parts) == 5 and parts[4].isdigit():
-                return self.send_json(ZIDOO.artist(int(parts[4])))
-            if what == "album" and len(parts) == 5 and parts[4].isdigit():
-                return self.send_json(ZIDOO.album(int(parts[4])))
-            if what == "search":
-                text = arg("q").strip()
-                return self.send_json(ZIDOO.search(text[:100]) if text else {"albums": [], "artists": [], "tracks": []})
-            if what == "device":
-                return self.send_json(ZIDOO.device())
-            if what == "queue":
-                return self.send_json(ZIDOO.queue(number("start", 0), number("count", 100, 300)))
-            if what == "status":
-                return self.send_json(ZIDOO.brief())
-        except ValueError as ex:
-            return self.send_json({"error": str(ex)}, 400)
-        except RuntimeError as ex:
-            return self.send_json({"error": str(ex)}, 404 if str(ex) == "not_found" else 502)
-        except OSError as ex:
-            log("Zidoo unreachable:", url.path, repr(ex))
-            return self.send_json({"error": "zidoo_unreachable"}, 502)
-        return self.send_json({"error": "not_found"}, 404)
-
-    def zidoo_post(self, url, body):
-        """POST /api/zidoo/…: play, keys, seek, output, power, the scenes (on, off, back to the OPPO)."""
-        if not ZIDOO:
-            return self.send_json({"error": "zidoo_not_configured"}, 404)
-        what = url.path[len("/api/zidoo/"):]
-        try:
-            if what == "scene":
-                return self.send_json(ZIDOO.run_scene(str(body.get("kind") or "")))
-            if what == "play":
-                zone = body.get("zone")
-                if zone not in (None, "stereo", "mch"):
-                    raise ValueError("bad_zone")
-                album, music, index = int(body.get("album")), body.get("track"), int(body.get("index") or 0)
-                if zone == "mch":
-                    return self.send_json({"ok": True, "oppoAlbum": ZIDOO.play_on_oppo(album, body.get("n"))})
-                ZIDOO.play(album, int(music) if music is not None else None, index, zone)
-                return self.send_json({"ok": True})
-            if what == "key":
-                ZIDOO.key(str(body.get("key") or ""))
-                return self.send_json({"ok": True})
-            if what == "seek":
-                ZIDOO.seek(float(body.get("position") or 0))
-                return self.send_json({"ok": True})
-            if what == "loop":
-                ZIDOO.set_loop(str(body.get("mode") or ""))
-                return self.send_json({"ok": True})
-            if what == "queue":
-                ZIDOO.play_queue(int(body.get("index")), body.get("track"))
-                return self.send_json({"ok": True})
-            if what == "output":
-                tag = str(body.get("tag") or "")
-                if tag not in ("HDMI", "HDMI2", "SPDIF", "AV", "USB"):
-                    raise ValueError("bad_output")
-                return self.send_json(ZIDOO.set_output(tag, wait=3))
-            if what == "power":
-                ZIDOO.power(str(body.get("action") or ""), body.get("minutes") or 0)
-                return self.send_json({"ok": True})
-        except (TypeError, ValueError) as ex:
-            return self.send_json({"error": str(ex) if isinstance(ex, ValueError) and str(ex).isidentifier() else "bad_request"}, 400)
-        except RuntimeError as ex:
-            log("Zidoo:", what, "failed:", ex)
-            return self.send_json({"error": str(ex)}, 502)
-        except OSError as ex:
-            log("Zidoo unreachable:", what, repr(ex))
-            return self.send_json({"error": "zidoo_unreachable"}, 502)
-        return self.send_json({"error": "not_found"}, 404)
 
     def send_pi_tidal(self, url_path, body=True):
         """/pi/tidal/<token>.flac: a Tidal track for MPD on the Pi, cached on the first request (Range for seeking)."""
@@ -15077,7 +9546,8 @@ PUSH_EVENTS = collections.deque(maxlen=50)
 
 class PushHandler(BaseHTTPRequestHandler):
     """The OPPO notifies the control app of its events (GET /sendPushMsg?{json}, /sendHeartbeatMsg), as it
-    does for the official app on port 4360. Answer 200; keep the recent events and refresh the status."""
+    does for the official app on port 4360. Answer 200; keep the recent events (Oppo.setup_item waits for one) and
+    refresh the status."""
     def log_message(self, fmt, *args):
         pass
 
@@ -15090,10 +9560,6 @@ class PushHandler(BaseHTTPRequestHandler):
                 msg = {"raw": url.query[:300]}
             PUSH_EVENTS.append({"at": time.time(), "msg": msg})
             OPPO.status_at = 0
-            QUEUE.poke()
-            # a setting changed on the player: read it again (not for the echoes of our own requests)
-            if str(msg.get("msg_type", "")).startswith("SETUP_") and time.time() - OPPO.sacd_at > 15:
-                OPPO.sacd_at = 0
         self.send_response(200)
         self.send_header("Content-Length", "0")
         self.end_headers()
@@ -15103,19 +9569,16 @@ class PushHandler(BaseHTTPRequestHandler):
 
 def main():
     if not CONFIGURED:
-        log("not set up yet: open the page's settings (the OPPO's address and the NFS share are needed)")
+        log("not set up yet: open the page's settings (the OPPO's and the USB player's addresses are needed)")
     log("OPPO USB Music", VERSION, "| music:", MUSIC_ROOT, "| libraries:", LIBRARIES or ["(all)"],
-        "| OPPO:", OPPO_HOST, "| NFS:", NFS_SERVER + ":/" + NFS_EXPORT,
+        "| OPPO:", OPPO_HOST, "| USB player:", SETTINGS["pi_host"] or "-",
         "| audio files:", "on" if AUDIO_FILES else "off", "| app address:", "%s:%d" % (APP_ADDRESS, PUSH_PORT))
     threading.Thread(target=Thumbs.setup, daemon=True).start()
     threading.Thread(target=volume_mode_sync, daemon=True).start()
     LIB.load_index()
     threading.Thread(target=lambda: (LIB.scan(), Watch.after_scan()), daemon=True).start()
-    queue_prepare()
     if DENON:
         DENON.start()
-    if ZIDOO:
-        ZIDOO.start()
     if PI:
         log("Pi: MPD at %s:%d plays everything (the OPPO is its DAC)" % (PI.host, PI.port))
         PI.start()
@@ -15124,13 +9587,6 @@ def main():
         log("Tidal: on | quality:", SETTINGS["tidal_quality"], "| cache:", SETTINGS["tidal_cache_dir"],
             "(share: %s, %d GB)" % (SETTINGS["tidal_cache_nfs"], SETTINGS["tidal_cache_gb"]))
         threading.Thread(target=tidal_prepare, daemon=True).start()
-    if SETTINGS["ssh_restart"]:
-        def ssh_ready():               # paramiko installed before it is needed
-            try:
-                OppoSsh.load()
-            except RuntimeError:
-                pass
-        threading.Thread(target=ssh_ready, daemon=True).start()
     if PUSH_PORT:
         try:
             push = ThreadingHTTPServer(("0.0.0.0", PUSH_PORT), PushHandler)
