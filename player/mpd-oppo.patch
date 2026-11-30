@@ -166,3 +166,72 @@ index 4d96c3d..005fa05 100644
  	else
  		NToM<F, Traits>(dest, dest_channels, src_channels, src);
  
+diff --git a/src/output/plugins/AlsaOutputPlugin.cxx b/src/output/plugins/AlsaOutputPlugin.cxx
+--- a/src/output/plugins/AlsaOutputPlugin.cxx
++++ b/src/output/plugins/AlsaOutputPlugin.cxx
+@@ -231,6 +231,20 @@
+ 	 */
+ 	const bool close_on_pause;
+ 
++	/**
++	 * Milliseconds of silence played each time the device is
++	 * opened, before the music ("start_silence"): for a DAC which
++	 * keeps its outputs muted for a while after a stream starts
++	 * (the OPPO UDP-205's USB input: about 3.5 seconds), so that
++	 * nothing of the music is lost.  0 = none.
++	 */
++	const unsigned start_silence_ms;
++
++	/**
++	 * Periods of #start_silence_ms still to be played.
++	 */
++	unsigned start_silence_periods = 0;
++
+ 	std::atomic_bool paused;
+ 
+ public:
+@@ -443,7 +457,8 @@
+ 	 thesycon_dsd_workaround(block.GetBlockValue("thesycon_dsd_workaround",
+ 						     false)),
+ #endif
+-	close_on_pause(block.GetBlockValue("close_on_pause", true))
++	close_on_pause(block.GetBlockValue("close_on_pause", true)),
++	start_silence_ms(block.GetBlockValue("start_silence", 0U))
+ {
+ 	const char *allowed_formats_string =
+ 		block.GetBlockValue("allowed_formats", nullptr);
+@@ -866,6 +881,19 @@
+ 	must_prepare = false;
+ 	written = false;
+ 	error = {};
++
++	start_silence_periods = 0;
++	if (start_silence_ms > 0
++#ifdef ENABLE_DSD
++	    && params.dsd_mode != PcmExport::DsdMode::DOP
++#endif
++	    ) {
++		const auto period_us = std::chrono::duration_cast<std::chrono::microseconds>(effective_period_duration).count();
++		if (period_us > 0)
++			start_silence_periods = (start_silence_ms * 1000ULL + period_us - 1) / period_us;
++		FmtDebug(alsa_output_domain, "{} ms of silence first ({} periods)",
++			 start_silence_ms, start_silence_periods);
++	}
+ }
+ 
+ void
+@@ -1284,7 +1312,13 @@
+ 		}
+ 	}
+ 
+-	CopyRingToPeriodBuffer();
++	if (start_silence_periods > 0 && period_buffer.IsCleared()) {
++		/* "start_silence": a period of silence before the
++		   music, while the DAC opens its outputs */
++		period_buffer.FillWithSilence(silence, out_frame_size);
++		--start_silence_periods;
++	} else
++		CopyRingToPeriodBuffer();
+ 
+ 	if (!period_buffer.IsFull()) {
+ 		if (snd_pcm_state(pcm) == SND_PCM_STATE_PREPARED ||
