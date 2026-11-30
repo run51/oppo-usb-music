@@ -128,9 +128,10 @@ say share "Mounting the music share ($MUSIC), read only"
 REST=${MUSIC#*://}; HOST=${REST%%/*}; PATH_PART=/${REST#*/}
 [ "$PATH_PART" != "/$REST" ] || die "--music: the share's path is missing ($MUSIC)"
 sed -i "\#[[:space:]]$MOUNT[[:space:]]#d" /etc/fstab
+fstab_escape() { printf '%s' "$1" | sed 's/ /\\040/g'; }      # a space in a share's name or path: \040 in fstab
 case "$MUSIC" in
   nfs://*)
-    echo "$HOST:$PATH_PART $MOUNT nfs ro,soft,nofail,_netdev,x-systemd.automount 0 0" >>/etc/fstab ;;
+    echo "$HOST:$(fstab_escape "$PATH_PART") $MOUNT nfs ro,soft,nofail,_netdev,x-systemd.automount 0 0" >>/etc/fstab ;;
   smb://*)
     CRED=/etc/oppo-usb-music-smb
     if [ -n "$SMB_USER" ]; then
@@ -144,7 +145,9 @@ case "$MUSIC" in
     else
       OPTS="guest"
     fi
-    echo "//$HOST$PATH_PART $MOUNT cifs ro,$OPTS,iocharset=utf8,nofail,_netdev,x-systemd.automount 0 0" >>/etc/fstab ;;
+    # noserverino: the file numbers come from the Pi, not the server (a server on FUSE, as NTFS through ntfs-3g or
+    # Unraid's user shares, may change its own)
+    echo "//$HOST$(fstab_escape "$PATH_PART") $MOUNT cifs ro,$OPTS,iocharset=utf8,noserverino,nofail,_netdev,x-systemd.automount 0 0" >>/etc/fstab ;;
 esac
 systemctl daemon-reload
 umount "$MOUNT" 2>/dev/null || true

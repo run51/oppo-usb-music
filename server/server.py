@@ -9177,16 +9177,41 @@ echo "installed=$(cat /etc/oppo-usb-music/version 2>/dev/null)"
     def expected_libraries(cls):
         return LIBRARIES or music_folders()
 
+    @staticmethod
+    def music_fs():
+        """The filesystem under MUSIC_ROOT, as this server sees it (/proc/self/mountinfo): e.g. "fuseblk" (NTFS through
+        ntfs-3g), "fuse.shfs" (Unraid's user shares), "ext4"; None if unknown."""
+        best, fs = "", None
+        try:
+            with open("/proc/self/mountinfo", encoding="utf-8") as f:
+                for line in f:
+                    parts = line.split()
+                    if "-" not in parts:
+                        continue
+                    mnt = parts[4].replace("\\040", " ")
+                    if (MUSIC_ROOT == mnt or MUSIC_ROOT.startswith(mnt.rstrip("/") + "/")) and len(mnt) >= len(best):
+                        best, fs = mnt, parts[parts.index("-") + 1]
+        except OSError:
+            pass
+        return fs
+
     @classmethod
     def probe(cls, manual=None, smb_user="", smb_password=""):
         """manual: a share given by hand (nfs://… or smb://…); else every export of the NAS seen by the scan."""
         with cls.lock:
             client, password = cls.client, cls.password
             nas = [d["ip"] for d in cls.state.get("nas") or [] if d.get("nfs")]
+            smb_hosts = [d["ip"] for d in cls.state.get("nas") or [] if d.get("smb")]
         for h in (SETTINGS["nfs_server"], APP_ADDRESS):       # this server's own host often shares the music
             h = str(h or "").split(":")[0]
             if h and h not in nas:
                 nas.append(h)
+            if h and h not in smb_hosts:
+                smb_hosts.append(h)
+        # music on a FUSE filesystem (NTFS through ntfs-3g, Unraid's user shares): NFS loses its files now and then
+        # ("fileid changed", stale handles); SMB goes by names and holds: it comes first then
+        fs = cls.music_fs()
+        prefer = "smb" if fs and fs.startswith("fuse") else "nfs"
         if not client:
             return cls.set(phase="failed", error="not_connected", at="probe")
         cls.set(phase="probing", error=None)
@@ -9198,16 +9223,20 @@ echo "installed=$(cat /etc/oppo-usb-music/version 2>/dev/null)"
             else:
                 targets = []
                 code, lines = Ssh.run(client, r"""
-command -v showmount >/dev/null && command -v mount.nfs >/dev/null || {
-  export DEBIAN_FRONTEND=noninteractive; apt-get update -qq >/dev/null 2>&1; apt-get install -y -qq --no-install-recommends nfs-common cifs-utils >/dev/null 2>&1; }
+command -v showmount >/dev/null && command -v mount.nfs >/dev/null && command -v smbclient >/dev/null || {
+  export DEBIAN_FRONTEND=noninteractive; apt-get update -qq >/dev/null 2>&1
+  apt-get install -y -qq --no-install-recommends nfs-common cifs-utils smbclient >/dev/null 2>&1; }
 for h in %s; do showmount -e --no-headers "$h" 2>/dev/null | awk -v h="$h" '{print "@@export " h " " $1}'; done
-""" % " ".join(shlex.quote(h) for h in nas), sudo_password=password, timeout=600)
+for h in %s; do smbclient -L "//$h" -N -g 2>/dev/null | awk -F'|' -v h="$h" '$1=="Disk" && $2 !~ /[$]$/ {print "@@smb " h " " $2}'; done
+""" % (" ".join(shlex.quote(h) for h in nas), " ".join(shlex.quote(h) for h in smb_hosts)), sudo_password=password, timeout=600)
                 targets = ["nfs://%s%s" % tuple(line.split(" ", 2)[1:3]) for line in lines if line.startswith("@@export ")]
+                targets += ["smb://%s/%s" % tuple(line.split(" ", 2)[1:3]) for line in lines if line.startswith("@@smb ")]
+                targets.sort(key=lambda u: not u.startswith(prefer + "://"))
             shares = []
             for url in targets[:12]:
                 kind, rest = url.split("://", 1)
                 host, _, path = rest.partition("/")
-                opts = "ro,soft,timeo=50,retrans=1" if kind == "nfs" else "ro,iocharset=utf8,vers=3.0," + (
+                opts = "ro,soft,timeo=50,retrans=1" if kind == "nfs" else "ro,iocharset=utf8,noserverino," + (
                     "guest" if not smb_user else "username=%s,password=%s" % (smb_user, smb_password))
                 src = "%s:/%s" % (host, path) if kind == "nfs" else "//%s/%s" % (host, path)
                 code, lines = Ssh.run(client, """
@@ -9219,8 +9248,8 @@ rmdir "$d"
                 found = [x for x in expected if x in entries]
                 shares.append({"url": url, "opened": "@@nomount" not in lines, "found": found,
                                "missing": [x for x in expected if x not in entries], "entries": entries[:12]})
-            shares.sort(key=lambda s: (-len(s["found"]), not s["opened"], s["url"]))
-            cls.set(phase="ready", shares=shares, expected=expected, manual=bool(manual))
+            shares.sort(key=lambda s: (-len(s["found"]), not s["opened"], not s["url"].startswith(prefer + "://"), s["url"]))
+            cls.set(phase="ready", shares=shares, expected=expected, manual=bool(manual), music_fs=fs, prefer=prefer)
         threading.Thread(target=work, daemon=True).start()
 
     # -- 4. install
