@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- First-setup assistant: finds the OPPO and the amplifier on the network, checks the OPPO's IP control and player patch, then the USB player
+- The OPPO's player patch from the app: installed over the network on a jailbroken OPPO with SSH, or as a ready USB stick; it then updates itself from OPPO USB Music
+- The OPPO's USB DAC firmware written by the USB player: the USB DAC 7.1 (8 channels) or back to OPPO's own 1.18, with each step shown and a recovery when the chip does not come back
+- Test of the 8 channels: a short beep on each speaker, from the assistant
+
 ## 1.0.0-beta — 2026-11-30
 
 First public version: the OPPO UDP-205 as the DAC of a music system, through its USB DAC input.

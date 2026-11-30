@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""oppo-dac-fw: the OPPO UDP-205's USB chip (XMOS) seen from the USB player, and its firmware update over USB.
+
+  oppo-dac-fw status          JSON: present, product, version (bcdDevice, e.g. 3.40 or 1.18), multichannel
+  oppo-dac-fw flash FILE      writes FILE (a .bin of the USB DAC 7.1 project, or OPPO's own 0118) with dfu-util
+
+OPPO's firmware (1.x) has two USB configurations numbered alike and does not detach by itself: it is sent DFU_DETACH
+(interface 2) and reset at once, after which it shows a single DFU interface and dfu-util writes. The project's own
+firmware (2.x / 3.x) detaches by itself. The chip keeps OPPO's factory image apart: a failed write brings that back.
+Lines "@@step ID" mark the steps for OPPO USB Music; the last line is JSON. Run as root.
+"""
+import ctypes
+import ctypes.util
+import json
+import os
+import subprocess
+import sys
+import time
+
+VID, PID = 0x22D9, 0x0461
+
+
+def status():
+    base = "/sys/bus/usb/devices"
+    for d in sorted(os.listdir(base)) if os.path.isdir(base) else []:
+        p = os.path.join(base, d)
+        try:
+            with open(os.path.join(p, "idVendor")) as f:
+                if f.read().strip().lower() != "%04x" % VID:
+                    continue
+            with open(os.path.join(p, "bcdDevice")) as f:
+                bcd = f.read().strip()
+            try:
+                with open(os.path.join(p, "product")) as f:
+                    product = f.read().strip()
+            except OSError:
+                product = ""
+        except OSError:
+            continue
+        version = "%d.%02d" % (int(bcd[:2]), int(bcd[2:])) if len(bcd) == 4 and bcd.isdigit() else bcd
+        return {"present": True, "product": product, "version": version, "bcd": bcd, "multichannel": "7.1" in product}
+    return {"present": False}
+
+
+def step(name):
+    print("@@step " + name, flush=True)
+
+
+def detach_oppo():
+    """DFU_DETACH then a USB reset at once (OPPO's 1.x firmware does not detach by itself)."""
+    lib = ctypes.CDLL(ctypes.util.find_library("usb-1.0") or "libusb-1.0.so.0")
+    lib.libusb_open_device_with_vid_pid.restype = ctypes.c_void_p
+    lib.libusb_open_device_with_vid_pid.argtypes = [ctypes.c_void_p, ctypes.c_uint16, ctypes.c_uint16]
+    for f in ("libusb_claim_interface", "libusb_release_interface", "libusb_set_auto_detach_kernel_driver"):
+        getattr(lib, f).argtypes = [ctypes.c_void_p, ctypes.c_int]
+    lib.libusb_control_transfer.argtypes = [ctypes.c_void_p, ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint16,
+                                            ctypes.c_uint16, ctypes.c_void_p, ctypes.c_uint16, ctypes.c_uint]
+    lib.libusb_reset_device.argtypes = [ctypes.c_void_p]
+    lib.libusb_close.argtypes = [ctypes.c_void_p]
+    lib.libusb_init(None)
+    h = lib.libusb_open_device_with_vid_pid(None, VID, PID)
+    if not h:
+        raise RuntimeError("no_device")
+    try:
+        lib.libusb_set_auto_detach_kernel_driver(h, 1)
+        print("claim interface 2:", lib.libusb_claim_interface(h, 2), flush=True)
+        print("DFU_DETACH:", lib.libusb_control_transfer(h, 0x21, 0, 250, 2, None, 0, 1000), flush=True)
+        lib.libusb_release_interface(h, 2)
+        print("USB reset:", lib.libusb_reset_device(h), flush=True)
+    finally:
+        lib.libusb_close(h)
+
+
+def run(cmd, timeout):
+    print("$ " + " ".join(cmd), flush=True)
+    p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout)
+    out = p.stdout.decode("utf-8", "replace")
+    for line in out.splitlines():
+        if line.strip() and not line.startswith("Download\t[") and "%" not in line[-6:]:
+            print("  " + line, flush=True)
+    return p.returncode, out
+
+
+def flash(path):
+    data = open(path, "rb").read()
+    if not 1024 <= len(data) <= 256 * 1024:
+        raise RuntimeError("bad_file")
+    before = status()
+    print("before:", json.dumps(before), flush=True)
+    if not before.get("present"):
+        raise RuntimeError("no_device")
+    step("prepare")
+    if before.get("bcd", "").startswith("01"):        # OPPO's firmware: detach + reset
+        detach_oppo()
+        time.sleep(2)
+    step("write")
+    for attempt in range(8):                            # the DFU device may take a moment to show
+        code, out = run(["dfu-util", "-d", "%04x:%04x" % (VID, PID), "-D", path, "-R"], 180)
+        if code == 0 or "Download done" in out:
+            break
+        if "No DFU capable USB device" not in out and "Cannot open DFU device" not in out:
+            raise RuntimeError("dfu_failed")
+        time.sleep(1.5)
+    else:
+        raise RuntimeError("dfu_not_found")
+    step("restart")
+    time.sleep(3)                                       # the chip leaves the bus, then comes back on the new firmware
+    deadline = time.time() + 40
+    after = status()
+    while time.time() < deadline:
+        after = status()
+        if after.get("present") and after.get("bcd") != "":
+            time.sleep(2)
+            after = status()
+            break
+        time.sleep(1)
+    print("after:", json.dumps(after), flush=True)
+    step("verify")
+    if not after.get("present"):
+        raise RuntimeError("lost")
+    return {"ok": True, "before": before, "after": after}
+
+
+def main():
+    if len(sys.argv) >= 2 and sys.argv[1] == "status":
+        print(json.dumps(status()))
+        return 0
+    if len(sys.argv) == 3 and sys.argv[1] == "flash":
+        try:
+            result = flash(sys.argv[2])
+        except RuntimeError as ex:
+            print(json.dumps({"ok": False, "error": str(ex), "now": status()}))
+            return 1
+        print(json.dumps(result))
+        return 0
+    print(__doc__)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

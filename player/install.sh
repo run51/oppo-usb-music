@@ -111,7 +111,7 @@ case "$MUSIC" in nfs://*|smb://*) ;; *) die "--music: nfs://host/export or smb:/
 say packages "Installing the packages"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq >>"$LOG" 2>&1
-PKGS="ca-certificates curl python3 alsa-utils mpc nfs-common cifs-utils gnupg"
+PKGS="ca-certificates curl python3 alsa-utils mpc nfs-common cifs-utils gnupg dfu-util"   # dfu-util: the OPPO's USB DAC firmware
 [ "$DSP" = 1 ] && PKGS="$PKGS git make gcc libc6-dev pkg-config libasound2-dev"    # the CamillaDSP ALSA plugin
 apt-get install -y -qq --no-install-recommends $PKGS >>"$LOG" 2>&1 || die "apt-get failed (see $LOG)"
 info "done"
@@ -222,7 +222,7 @@ systemctl disable --now mpd.socket >/dev/null 2>&1 || true
 # ---------------------------------------------------------------------------------------------- the agent
 say agent "The agent (port 8095)"
 install -d /usr/local/lib/oppo-pi-agent
-install -m 755 "$HERE/agent/oppo-pi-agent.py" "$HERE/agent/cdsp-config" /usr/local/lib/oppo-pi-agent/
+install -m 755 "$HERE/agent/oppo-pi-agent.py" "$HERE/agent/cdsp-config" "$HERE/dac/oppo-dac-fw" /usr/local/lib/oppo-pi-agent/
 install -m 755 "$HERE/agent/oppo-source" "$HERE/agent/oppo-spotify-event" /usr/local/bin/
 cat >/etc/default/oppo-pi-agent <<EOF
 # oppo-pi-agent (written by install.sh)

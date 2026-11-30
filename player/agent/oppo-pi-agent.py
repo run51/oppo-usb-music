@@ -12,7 +12,7 @@ shairport-sync's metadata pipe, Spotify's from librespot's events; Tidal Connect
 It also keeps OPPO USB Music's libraries in MPD's music folder (POST /libraries {names}: a link made for each new one).
 Standard library only. Port 8095 (LAN): /status, /cover/<source>, /event (from this machine), /release, /libraries, /dsp.
 """
-import base64, json, os, re, socket, subprocess, threading, time, urllib.request
+import base64, hashlib, json, math, os, re, socket, struct, subprocess, threading, time, urllib.request, wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 CONF = {"PORT": "8095", "CARD": "O71", "OPPO_MUSIC_URL": "", "AIRPLAY_PIPE": "/tmp/shairport-sync-metadata",
@@ -158,6 +158,111 @@ def usb_dac():
     except OSError:
         pass
     return None
+
+
+# ------------------------------------------------------------------ the OPPO's USB chip: firmware, channel test
+DAC_FW = os.path.join(os.path.dirname(os.path.abspath(__file__)), "oppo-dac-fw")
+DAC_UNITS = ("mpd", "shairport-sync", "raspotify", "upmpdcli", "tidal-connect")
+dac_job = {"phase": "idle"}
+dac_lock = threading.Lock()
+
+
+def dac_flash(body):
+    """POST /dac/flash {firmware: "mch"|"oppo", sha256}: a firmware from OPPO USB Music only (the address in this agent's settings),
+    checked against its sha256, then written by oppo-dac-fw while MPD and the renderers are stopped (they start again
+    after). Progress: GET /dac."""
+    want = str(body.get("sha256") or "").lower()
+    base = (CONF.get("OPPO_MUSIC_URL") or "").rstrip("/")
+    fw = str(body.get("firmware") or "")
+    url = "%s/api/dac/fw/%s.bin" % (base, fw) if fw in ("mch", "oppo") else str(body.get("url") or "")
+    if not base or not url.startswith(base + "/api/dac/fw/") or not re.match(r"^[0-9a-f]{64}$", want):
+        return {"error": "refused"}
+    with dac_lock:
+        if dac_job.get("phase") == "running":
+            return dict(dac_job)
+        dac_job.clear()
+        dac_job.update(phase="running", step="download", log=[], started=int(time.time()))
+
+    def add(line):
+        with dac_lock:
+            dac_job["log"].append(line[:300])
+
+    def work():
+        stopped = []
+        try:
+            data = urllib.request.urlopen(url, timeout=60).read()
+            if hashlib.sha256(data).hexdigest() != want:
+                raise RuntimeError("bad_checksum")
+            with open("/tmp/oppo-dac-fw.bin", "wb") as f:
+                f.write(data)
+            add("firmware: %d bytes, sha256 checked" % len(data))
+            for unit in DAC_UNITS:
+                if subprocess.run(["systemctl", "is-active", "--quiet", unit], timeout=10).returncode == 0:
+                    subprocess.run(["systemctl", "stop", unit], timeout=30)
+                    stopped.append(unit)
+            add("stopped while writing: " + (", ".join(stopped) or "nothing"))
+            p = subprocess.Popen(["python3", DAC_FW, "flash", "/tmp/oppo-dac-fw.bin"], stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT, text=True)
+            last = ""
+            for line in p.stdout:
+                line = line.rstrip()
+                if line.startswith("@@step "):
+                    with dac_lock:
+                        dac_job["step"] = line[7:]
+                elif line:
+                    add(line)
+                    last = line
+            p.wait(timeout=300)
+            result = json.loads(last) if last.startswith("{") else {}
+            with dac_lock:
+                dac_job.update(phase="done" if result.get("ok") else "failed", result=result, error=result.get("error"))
+        except Exception as ex:              # noqa: BLE001
+            with dac_lock:
+                dac_job.update(phase="failed", error=str(ex)[:120])
+        finally:
+            for unit in stopped:
+                subprocess.run(["systemctl", "start", unit], timeout=30, check=False)
+            with dac_lock:
+                dac_job.update(finished=int(time.time()), usb_dac=usb_dac())
+            log("USB DAC firmware:", dac_job.get("phase"), dac_job.get("error") or "", json.dumps(dac_job.get("usb_dac")))
+    threading.Thread(target=work, daemon=True).start()
+    with dac_lock:
+        return dict(dac_job)
+
+
+def dac_test(body):
+    """POST /dac/test {channel: 1-8}: a short tone on one channel of the eight (FL FR FC LFE RL RR SL SR), straight to
+    the OPPO's DAC: 1 kHz (60 Hz on the LFE), -20 dBFS, 0.8 s with soft edges. The DAC is freed first (MPD stopped);
+    OPPO USB Music refuses while something plays. dry: the tone is made, not played."""
+    try:
+        ch = int(body.get("channel"))
+    except (TypeError, ValueError):
+        return {"error": "bad_request"}
+    if not 1 <= ch <= 8:
+        return {"error": "bad_request"}
+    rate, secs, amp = 48000, 0.8, 0.1
+    freq = 60.0 if ch == 4 else 1000.0
+    n, fade = int(rate * secs), int(rate * 0.03)
+    frames = bytearray()
+    zero = [0] * 8
+    for i in range(n):
+        g = min(1.0, i / fade, (n - 1 - i) / fade)
+        v = int(amp * g * math.sin(2 * math.pi * freq * i / rate) * 2147483647)
+        row = zero[:]
+        row[ch - 1] = v
+        frames += struct.pack("<8i", *row)
+    path = "/tmp/oppo-channel-test.wav"
+    with wave.open(path, "wb") as w:
+        w.setnchannels(8)
+        w.setsampwidth(4)
+        w.setframerate(rate)
+        w.writeframes(bytes(frames))
+    if body.get("dry"):
+        return {"ok": True, "dry": True, "channel": ch}
+    free_for("test")
+    p = subprocess.run(["aplay", "-q", "-D", "plughw:CARD=%s,DEV=0" % CONF["CARD"], path], timeout=15,
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    return {"ok": p.returncode == 0, "channel": ch, "error": None if p.returncode == 0 else (p.stdout or "aplay")[-200:]}
 
 
 def hello():
@@ -516,6 +621,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, data, ctype)
         if path == "/dsp":
             return self.send(200, {"running": dsp_running()})
+        if path == "/dac":
+            with dac_lock:
+                job = dict(dac_job)
+            return self.send(200, {"usb_dac": usb_dac(), "job": job})
         return self.send(404, {"error": "not_found"})
 
     def do_POST(self):
@@ -539,6 +648,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, {"ok": True, "freed": held, "owner": owner()})
         if self.path == "/dsp":
             return self.send(200, dsp_apply(body if isinstance(body, dict) else {}))
+        if self.path == "/dac/flash":
+            return self.send(200, dac_flash(body if isinstance(body, dict) else {}))
+        if self.path == "/dac/test":
+            return self.send(200, dac_test(body if isinstance(body, dict) else {}))
         return self.send(404, {"error": "not_found"})
 
 

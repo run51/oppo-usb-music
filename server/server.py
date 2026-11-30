@@ -9827,6 +9827,205 @@ class PatchInstall:
         return cls.view()
 
 
+# ------------------------------------------------------------------------------------------ the OPPO's USB DAC firmware
+
+class DacFirmware:
+    """The USB DAC firmwares the USB player can write: this project's (the latest release's .bin) and OPPO's 1.18 (in
+    that release's zip, Revert-to-OPPO-0118), kept in DATA_DIR/dac-fw and served to the player's agent
+    (GET /api/dac/fw/mch.bin, /api/dac/fw/oppo.bin)."""
+    DIR = os.path.join(DATA_DIR, "dac-fw")
+    lock = threading.Lock()
+
+    @classmethod
+    def meta(cls):
+        return read_json_file(os.path.join(cls.DIR, "meta.json"), None)
+
+    @classmethod
+    def refresh(cls):
+        with cls.lock:
+            old = cls.meta()
+            try:
+                req = urllib.request.Request("https://api.github.com/repos/%s/releases/latest" % DAC_REPO,
+                                             headers={"Accept": "application/vnd.github+json", "User-Agent": "OPPO-USB-Music/" + VERSION})
+                with urllib.request.urlopen(req, timeout=20) as r:
+                    rel = json.load(r)
+                assets = rel.get("assets") or []
+                binary = next(a for a in assets if str(a.get("name", "")).endswith(".bin"))
+                archive = next(a for a in assets if str(a.get("name", "")).endswith(".zip"))
+                stamp = "%s %s %s %s" % (binary.get("updated_at"), binary.get("size"), archive.get("updated_at"), archive.get("size"))
+                if old and old.get("stamp") == stamp and all(os.path.isfile(os.path.join(cls.DIR, n)) for n in ("mch.bin", "oppo.bin")):
+                    old["checked"] = int(time.time())
+                    write_json_file(os.path.join(cls.DIR, "meta.json"), old)
+                    return old
+
+                def get(url):
+                    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "OPPO-USB-Music/" + VERSION}), timeout=120) as r:
+                        return r.read()
+                mch = get(binary["browser_download_url"])
+                with zipfile.ZipFile(io.BytesIO(get(archive["browser_download_url"]))) as z:
+                    name = next(n for n in z.namelist() if n.endswith("Revert-to-OPPO-0118/fw_udp205_dac_build0118.bin"))
+                    oppo = z.read(name)
+                m = re.search(r"_(\d)(\d\d)\.bin$", binary["name"])
+                os.makedirs(cls.DIR, exist_ok=True)
+                for fname, data in (("mch.bin", mch), ("oppo.bin", oppo)):
+                    with open(os.path.join(cls.DIR, fname + ".tmp"), "wb") as f:
+                        f.write(data)
+                    os.replace(os.path.join(cls.DIR, fname + ".tmp"), os.path.join(cls.DIR, fname))
+                meta = {"mch": {"version": "%s.%s" % m.groups() if m else rel.get("tag_name", "").lstrip("v"),
+                                "sha256": hashlib.sha256(mch).hexdigest(), "size": len(mch), "name": binary["name"]},
+                        "oppo": {"version": "1.18", "sha256": hashlib.sha256(oppo).hexdigest(), "size": len(oppo),
+                                 "name": "fw_udp205_dac_build0118.bin"},
+                        "release": rel.get("tag_name"), "stamp": stamp, "checked": int(time.time())}
+                write_json_file(os.path.join(cls.DIR, "meta.json"), meta)
+                log("USB DAC firmwares: %s %s, OPPO 1.18" % (rel.get("tag_name"), meta["mch"]["version"]))
+                return meta
+            except Exception as ex:          # noqa: BLE001
+                log("USB DAC firmwares: not refreshed:", repr(ex))
+                return old
+
+    @classmethod
+    def ensure(cls):
+        m = cls.meta()
+        if not m or time.time() - (m.get("checked") or 0) > 24 * 3600:
+            return cls.refresh()
+        return m
+
+
+def agent_request(path, body=None, timeout=10):
+    """The USB player's agent, directly: (HTTP status, JSON); (0, None) when it does not answer. Unlike
+    PiPlayer.agent_call, a 404 (an older agent) is told apart and does not mark the agent down."""
+    if not PI:
+        return 0, None
+    try:
+        req = urllib.request.Request(PI.agent + path, data=json.dumps(body).encode() if body is not None else None,
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, json.loads(r.read().decode("utf-8", "replace"))
+    except urllib.error.HTTPError as ex:
+        return ex.code, None
+    except (OSError, ValueError):
+        return 0, None
+
+
+class DacFlash:
+    """Settings / assistant: writes the OPPO's USB DAC firmware through the USB player (its agent and oppo-dac-fw):
+    the OPPO on and on its USB input, then the agent's job followed. Should the chip not come back on the bus, the OPPO
+    is put in standby and switched on again over the network (what brought it back by hand)."""
+    lock = threading.Lock()
+    state = {"phase": "idle"}
+
+    @classmethod
+    def view(cls):
+        with cls.lock:
+            return dict(cls.state)
+
+    @classmethod
+    def set(cls, **kw):
+        with cls.lock:
+            cls.state.update(kw)
+
+    @classmethod
+    def add(cls, line):
+        with cls.lock:
+            cls.state.setdefault("log", []).append(str(line)[:300])
+
+    @classmethod
+    def start(cls, target):
+        if not PI:
+            raise RuntimeError("no_player")
+        if target not in ("mch", "oppo"):
+            raise RuntimeError("bad_request")
+        if playing_now():
+            raise RuntimeError("playing")
+        with cls.lock:
+            if cls.state.get("phase") == "running":
+                return dict(cls.state)
+            cls.state = {"phase": "running", "target": target, "step": "chain", "log": [], "started": int(time.time())}
+
+        def chip():
+            code, r = agent_request("/dac", timeout=8)
+            return (r or {}).get("usb_dac") if code == 200 else None
+
+        def work():
+            try:
+                meta = DacFirmware.ensure()
+                if not meta or target not in meta:
+                    raise RuntimeError("no_firmware")
+                fw = meta[target]
+                cls.add("firmware: %s %s (%s)" % ("USB DAC 7.1" if target == "mch" else "OPPO", fw["version"], fw["name"]))
+                cls.add("the OPPO on, on its USB input")
+                PI.oppo_on_usb()
+                code, r = agent_request("/dac/flash", {"firmware": target, "sha256": fw["sha256"]}, timeout=20)
+                if code == 404:
+                    raise RuntimeError("agent_too_old")
+                if code != 200 or not r or r.get("error"):
+                    raise RuntimeError((r or {}).get("error") or "agent_unreachable")
+                seen, deadline = 0, time.time() + 420
+                job = r
+                while time.time() < deadline:
+                    time.sleep(1.5)
+                    code, got = agent_request("/dac", timeout=8)
+                    if code != 200 or not got:
+                        continue
+                    job = got.get("job") or {}
+                    lines = job.get("log") or []
+                    for line in lines[seen:]:
+                        cls.add(line)
+                    seen = len(lines)
+                    cls.set(step=job.get("step"))
+                    if job.get("phase") in ("done", "failed"):
+                        break
+                now = job.get("usb_dac") or chip()
+                if job.get("step") in ("write", "restart", "verify") and not (now or {}).get("present"):
+                    cls.add("the USB chip did not come back: the OPPO goes to standby, then on again")
+                    cls.set(step="recover")
+                    OPPO.remote_key("POF")
+                    time.sleep(20)
+                    OPPO.remote_key("PON")
+                    PI.oppo_on_usb()
+                    for _ in range(40):
+                        now = chip()
+                        if (now or {}).get("present"):
+                            break
+                        time.sleep(1.5)
+                    cls.add("after the restart: %s" % json.dumps(now))
+                ok = bool(now and now.get("present") and (now.get("multichannel") if target == "mch" else str(now.get("version", "")).startswith("1.")))
+                cls.set(phase="done" if ok else "failed", usb_dac=now, error=None if ok else (job.get("error") or "not_written"),
+                        finished=int(time.time()), step=None)
+                log("USB DAC firmware %s: %s (%s)" % (target, "written" if ok else "NOT written", json.dumps(now)))
+            except RuntimeError as ex:
+                cls.set(phase="failed", error=str(ex), finished=int(time.time()))
+                cls.add("error: %s" % ex)
+            except Exception as ex:          # noqa: BLE001
+                cls.set(phase="failed", error="not_written", finished=int(time.time()))
+                cls.add("error: %r" % ex)
+        threading.Thread(target=work, daemon=True).start()
+        return cls.view()
+
+
+def dac_channel_test(channel):
+    """The channel test: the chain as for playing (OPPO on its USB input, the amplifier on and on its multichannel
+    input), then the agent plays a short tone on that channel."""
+    if not PI:
+        raise RuntimeError("no_player")
+    if playing_now():
+        raise RuntimeError("playing")
+    PI.ensure_chain()
+    if DENON and DENON.state.get("connected"):
+        try:
+            DENON.set_output("multich")
+        except ValueError:
+            pass
+    code, r = agent_request("/dac/test", {"channel": channel}, timeout=20)
+    if code == 404:
+        raise RuntimeError("agent_too_old")
+    if code != 200 or not r:
+        raise RuntimeError("agent_unreachable")
+    if r.get("error"):
+        raise RuntimeError(r["error"] if r["error"] in ("busy", "bad_request") else "test_failed")
+    return r
+
+
 # ------------------------------------------------------------------------------------------ first-setup assistant
 
 def setup_prefixes(client_host=""):
@@ -10551,6 +10750,13 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == "/api/oppo-patch/install":
                 return self.send_json(PatchInstall.view())
             return self.send_json({"error": "not_found"}, 404)
+        if url.path in ("/api/dac/fw/mch.bin", "/api/dac/fw/oppo.bin"):    # read by the USB player's agent
+            DacFirmware.ensure()
+            return self.send_file(os.path.join(DacFirmware.DIR, url.path.rsplit("/", 1)[1]), "application/octet-stream", "no-store")
+        if url.path == "/api/dac/flash":
+            return self.send_json(DacFlash.view())
+        if url.path == "/api/dac/firmware":
+            return self.send_json(DacFirmware.ensure() or {})
         if url.path == "/api/setup/state":
             return self.send_json(setup_state())
         if url.path == "/api/setup/scan":
@@ -10687,6 +10893,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"ok": True, "reply": OPPO.key(str(body.get("key", "")))})
             if url.path == "/api/setup/scan":
                 return self.send_json(FirstSetup.scan(str(body.get("host") or "")))
+            if url.path in ("/api/dac/flash", "/api/dac/test"):
+                try:
+                    if url.path == "/api/dac/test":
+                        return self.send_json(dac_channel_test(int(body.get("channel") or 0)))
+                    return self.send_json(DacFlash.start(str(body.get("target") or "")))
+                except (RuntimeError, ValueError) as ex:
+                    return self.send_json({"error": str(ex)}, 409)
             if url.path == "/api/oppo-patch/install":     # the player patch over SSH (jailbroken OPPO with SSH)
                 ip = str(body.get("ip") or OPPO_HOST or "").strip()
                 if not HOST_RE.match(ip):
