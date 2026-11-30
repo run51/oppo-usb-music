@@ -232,25 +232,27 @@ def dac_flash(body):
 
 def dac_test(body):
     """POST /dac/test {channel: 1-8}: a short tone on one channel of the eight (FL FR FC LFE RL RR SL SR), straight to
-    the OPPO's DAC: 1 kHz (60 Hz on the LFE), -20 dBFS, 0.8 s with soft edges. The DAC is freed first (MPD stopped);
-    OPPO USB Music refuses while something plays. dry: the tone is made, not played."""
+    the OPPO's DAC: two beeps of 0.5 s, 1 kHz (60 Hz on the LFE), -20 dBFS, soft edges, after 4 s of silence (at the
+    start of a USB stream the OPPO keeps its outputs muted for about 3.5 s, HDMI handshake included: heard on the
+    UDP-205, three beeps after 2 s of silence gave only the last one). The DAC is freed first (MPD stopped); OPPO USB Music refuses while something plays. dry: the tone is made, not played."""
     try:
         ch = int(body.get("channel"))
     except (TypeError, ValueError):
         return {"error": "bad_request"}
     if not 1 <= ch <= 8:
         return {"error": "bad_request"}
-    rate, secs, amp = 48000, 0.8, 0.1
+    rate, amp, lead, beep, gap = 48000, 0.1, 4.0, 0.5, 0.3
     freq = 60.0 if ch == 4 else 1000.0
-    n, fade = int(rate * secs), int(rate * 0.03)
-    frames = bytearray()
+    n, fade = int(rate * beep), int(rate * 0.03)
+    tone = bytearray()
     zero = [0] * 8
     for i in range(n):
         g = min(1.0, i / fade, (n - 1 - i) / fade)
-        v = int(amp * g * math.sin(2 * math.pi * freq * i / rate) * 2147483647)
         row = zero[:]
-        row[ch - 1] = v
-        frames += struct.pack("<8i", *row)
+        row[ch - 1] = int(amp * g * math.sin(2 * math.pi * freq * i / rate) * 2147483647)
+        tone += struct.pack("<8i", *row)
+    silence = lambda secs: bytearray(int(rate * secs) * 32)      # 8 channels of 32 bits
+    frames = silence(lead) + tone + silence(gap) + tone
     path = "/tmp/oppo-channel-test.wav"
     with wave.open(path, "wb") as w:
         w.setnchannels(8)
