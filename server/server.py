@@ -67,6 +67,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 VERSION = "1.0.0-beta"
@@ -9440,6 +9441,7 @@ class Updates:
             last = cls.state.get("checked") or 0
             if time.time() - last > 24 * 3600:
                 cls.check()
+            OppoPatch.ensure()                         # the player patch of the latest firmware release
             time.sleep(3600)
 
     @classmethod
@@ -9529,6 +9531,134 @@ class Updates:
         threading.Thread(target=work, daemon=True).start()
         return cls.view()
 
+
+
+# ------------------------------------------------------------------------------------------ the OPPO's player patch
+
+DAC_REPO = ENV("DAC_REPO", "run51/oppo-udp205-usb-dac-7.1").strip()
+
+
+class OppoPatch:
+    """The OPPO's player patch (channels 3-8 on the USB DAC input, vidinfo), taken from the latest release of the USB
+    DAC firmware (its zip's "2-Player-patch (USB stick)/AutoScript"), or from OPPO_PATCH_DIR (an AutoScript folder, to
+    try a version before its release). Served to the patch's own update at the player's start (GET
+    /api/oppo-patch/manifest, /api/oppo-patch/bundle.tar.gz) and as a ready USB stick (/api/oppo-patch/stick.zip) that
+    holds this server's address, so that the patch installed with it updates itself from here."""
+    DIR = os.path.join(DATA_DIR, "oppo-patch")
+    lock = threading.Lock()
+    EXEC = ("install.sh", "mchfix.sh", "dac71.sh", "update.sh", "bdpprog", "vidinfo")
+
+    @classmethod
+    def meta(cls):
+        return read_json_file(os.path.join(cls.DIR, "meta.json"), None)
+
+    @classmethod
+    def files(cls):
+        """{path under AutoScript/: bytes} of the patch served now."""
+        local = ENV("OPPO_PATCH_DIR", "").strip()
+        root = local if local and os.path.isfile(os.path.join(local, "install.sh")) else os.path.join(cls.DIR, "AutoScript")
+        out = {}
+        for base, _, names in os.walk(root):
+            for n in names:
+                p = os.path.join(base, n)
+                with open(p, "rb") as f:
+                    out[os.path.relpath(p, root).replace(os.sep, "/")] = f.read()
+        return out
+
+    @classmethod
+    def build(cls, files, source):
+        """bundle.tar.gz (AutoScript/…) and meta.json from the patch's files."""
+        m = re.search(rb"^VERSION=([0-9][0-9.]*)\s*$", files.get("install.sh", b""), re.M)
+        if not m:
+            raise RuntimeError("not_a_player_patch")
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+            for name in sorted(files):
+                data = files[name]
+                ti = tarfile.TarInfo("AutoScript/" + name)
+                ti.size, ti.mtime = len(data), int(time.time())
+                ti.mode = 0o755 if os.path.basename(name) in cls.EXEC else 0o644
+                tar.addfile(ti, io.BytesIO(data))
+        bundle = buf.getvalue()
+        os.makedirs(cls.DIR, exist_ok=True)
+        with open(os.path.join(cls.DIR, "bundle.tar.gz.tmp"), "wb") as f:
+            f.write(bundle)
+        os.replace(os.path.join(cls.DIR, "bundle.tar.gz.tmp"), os.path.join(cls.DIR, "bundle.tar.gz"))
+        meta = {"version": m.group(1).decode(), "md5": hashlib.md5(bundle).hexdigest(), "source": source,
+                "checked": int(time.time())}
+        write_json_file(os.path.join(cls.DIR, "meta.json"), meta)
+        return meta
+
+    @classmethod
+    def refresh(cls):
+        """From OPPO_PATCH_DIR, else from the latest firmware release (its zip, once a day at most)."""
+        with cls.lock:
+            local = ENV("OPPO_PATCH_DIR", "").strip()
+            try:
+                if local and os.path.isfile(os.path.join(local, "install.sh")):
+                    return cls.build(cls.files(), "local:" + local)
+                req = urllib.request.Request("https://api.github.com/repos/%s/releases/latest" % DAC_REPO,
+                                             headers={"Accept": "application/vnd.github+json", "User-Agent": "OPPO-USB-Music/" + VERSION})
+                with urllib.request.urlopen(req, timeout=20) as r:
+                    rel = json.load(r)
+                url = next(a["browser_download_url"] for a in rel.get("assets") or [] if str(a.get("name", "")).endswith(".zip"))
+                old = cls.meta() or {}
+                if old.get("source") == url and os.path.isfile(os.path.join(cls.DIR, "bundle.tar.gz")):
+                    old["checked"] = int(time.time())
+                    write_json_file(os.path.join(cls.DIR, "meta.json"), old)
+                    return old
+                req = urllib.request.Request(url, headers={"User-Agent": "OPPO-USB-Music/" + VERSION})
+                with urllib.request.urlopen(req, timeout=120) as r:
+                    data = r.read()
+                files = {}
+                with zipfile.ZipFile(io.BytesIO(data)) as z:
+                    for n in z.namelist():
+                        k = n.split("/AutoScript/", 1)
+                        if len(k) == 2 and k[1] and not n.endswith("/") and ".." not in k[1].split("/"):
+                            files[k[1]] = z.read(n)
+                staging = os.path.join(cls.DIR, "AutoScript.new")
+                shutil.rmtree(staging, ignore_errors=True)
+                for name, content in files.items():
+                    p = os.path.join(staging, *name.split("/"))
+                    os.makedirs(os.path.dirname(p), exist_ok=True)
+                    with open(p, "wb") as f:
+                        f.write(content)
+                meta = cls.build(files, url)
+                shutil.rmtree(os.path.join(cls.DIR, "AutoScript"), ignore_errors=True)
+                os.replace(staging, os.path.join(cls.DIR, "AutoScript"))
+                log("player patch %s from %s" % (meta["version"], url))
+                return meta
+            except Exception as ex:          # noqa: BLE001 - kept as it was
+                log("player patch: not refreshed:", repr(ex))
+                return cls.meta()
+
+    @classmethod
+    def ensure(cls):
+        m = cls.meta()
+        if not m or time.time() - (m.get("checked") or 0) > 24 * 3600 or ENV("OPPO_PATCH_DIR", "").strip():
+            return cls.refresh()
+        return m
+
+    @classmethod
+    def stick_zip(cls, server_url):
+        """The USB stick's files (AutoScript/… at its root), with server.conf: this server, for the patch's updates."""
+        cls.ensure()
+        files = cls.files()
+        if not files:
+            raise RuntimeError("no_player_patch")
+        files["oppo-dac71/server.conf"] = ("# OPPO USB Music: the player patch asks it for its updates at every start\n"
+                                           "SERVER=%s\n" % server_url).encode()
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+            for name in sorted(files):
+                z.writestr("AutoScript/" + name, files[name])
+            z.writestr("README.txt", "OPPO UDP-205 USB DAC 7.1 player patch, prepared by OPPO USB Music.\r\n\r\n"
+                       "1. Copy the folder AutoScript to the root of a FAT32 USB stick.\r\n"
+                       "2. Player off, plug the stick into the rear USB port.\r\n"
+                       "3. Unplug the player from the mains, plug it back in, switch it on, wait a minute.\r\n"
+                       "4. oppo-dac71-result.txt on the stick says INSTALLED. Remove the stick.\r\n\r\n"
+                       "The patch then updates itself from %s at every start.\r\n" % server_url)
+        return buf.getvalue()
 
 
 # ------------------------------------------------------------------------------------------ first-setup assistant
@@ -9724,6 +9854,16 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
         except (BrokenPipeError, ConnectionResetError):
             pass  # the page was closed or reloaded meanwhile
+
+    def send_bytes(self, data, ctype, filename=None):
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Cache-Control", "no-store")
+        if filename:
+            self.send_header("Content-Disposition", 'attachment; filename="%s"' % filename)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
 
     def send_file(self, path, ctype, cache, sandbox=False):
         """sandbox: a picture from elsewhere (a station's logo), which may be an SVG drawing: nothing in it runs."""
@@ -10212,6 +10352,24 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(settings_view())
         if url.path == "/api/player/setup":
             return self.send_json(PlayerSetup.view())
+        if url.path.startswith("/api/oppo-patch/"):
+            meta = OppoPatch.ensure()
+            if url.path == "/api/oppo-patch/manifest":         # read by the patch's update.sh on the OPPO
+                if not meta:
+                    return self.send_json({"error": "no_player_patch"}, 404)
+                return self.send_bytes(("version=%s\nmd5=%s\n" % (meta["version"], meta["md5"])).encode(), "text/plain; charset=utf-8")
+            if url.path == "/api/oppo-patch/bundle.tar.gz":
+                return self.send_file(os.path.join(OppoPatch.DIR, "bundle.tar.gz"), "application/gzip", "no-store")
+            if url.path == "/api/oppo-patch/stick.zip":        # the USB stick, with this server's address
+                host = self.headers.get("Host") or ""
+                base = ("http://" + host) if re.match(r"^[A-Za-z0-9.\-]+(:\d+)?$", host) and not host.startswith(("localhost", "127.")) else DLNA_BASE
+                try:
+                    return self.send_bytes(OppoPatch.stick_zip(base), "application/zip", "oppo-dac71-usb-stick.zip")
+                except RuntimeError as ex:
+                    return self.send_json({"error": str(ex)}, 404)
+            if url.path == "/api/oppo-patch/info":
+                return self.send_json(meta or {})
+            return self.send_json({"error": "not_found"}, 404)
         if url.path == "/api/setup/state":
             return self.send_json(setup_state())
         if url.path == "/api/setup/scan":
