@@ -122,9 +122,19 @@ jobs:
             echo "Source: [manisiutkin/MPD](https://github.com/manisiutkin/MPD) at \`$REV\` with \`player/mpd-oppo.patch\`,"
             echo "built by \`player/build-mpd-sacd.sh\` (MPD is GPL-2.0-or-later)."
           } > notes.md
-          gh release delete mpd-packages --yes --cleanup-tag || true
-          gh release create mpd-packages --target "$GITHUB_SHA" --title "MPD packages (SACD build)" \
-            --latest=false --notes-file notes.md $debs SHA256SUMS
+          # The release stays: its files are replaced in place (the packages, SHA256SUMS last), so that install.sh
+          # always finds one, even if this step fails half-way; it is created only the first time.
+          if gh release view mpd-packages >/dev/null 2>&1; then
+            gh release upload mpd-packages $debs --clobber
+            gh release upload mpd-packages SHA256SUMS --clobber
+            for a in $(gh release view mpd-packages --json assets -q '.assets[].name'); do
+              case " $debs SHA256SUMS " in *" $a "*) ;; *) gh release delete-asset mpd-packages "$a" --yes ;; esac
+            done
+            gh release edit mpd-packages --notes-file notes.md
+          else
+            gh release create mpd-packages --target "$GITHUB_SHA" --title "MPD packages (SACD build)" \
+              --latest=false --notes-file notes.md $debs SHA256SUMS
+          fi
 
   status:
     needs: [build, installer, publish]
