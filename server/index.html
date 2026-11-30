@@ -1695,9 +1695,9 @@ body:has(#mini:not([hidden])) .save-bar { bottom: calc(146px + env(safe-area-ins
   function load() {
     loadFavorites();
     return api('library').then(function (lib) {
-      var first = !LIB, zidooWas = zidooOn(), radioWas = radioOn();
+      var first = !LIB, radioWas = radioOn();
       LIB = lib; ALBUMS = {}; ARTISTS = {}; COMPOSERS = {}; PERSON = {}; TRACKS = null;
-      if (zidooOn() !== zidooWas || radioOn() !== radioWas) renderShell();   // the Zidoo and Radio tabs come with the library's answer
+      if (radioOn() !== radioWas) renderShell();   // the Radio tab comes with the library's answer
       if (lib.configured === false && !/^#\/?settings/.test(location.hash)) location.hash = '#/settings';
       lib.albums.forEach(function (a) { ALBUMS[a.id] = a; });
       lib.artists.forEach(function (a) { ARTISTS[a.id] = a; PERSON[nameKey(a.name)] = a.id; });
@@ -1836,9 +1836,8 @@ body:has(#mini:not([hidden])) .save-bar { bottom: calc(146px + env(safe-area-ins
     TOP = { home: 'nav_home', library: 'nav_library' };
     if (tidalOn()) TOP.tidal = 'nav_tidal';
     if (radioOn()) TOP.radio = 'nav_radio';
-    if (zidooOn()) TOP.zidoo = 'nav_zidoo';
     TOP.search = 'nav_search'; TOP.remote = 'nav_remote';
-    var icons = { home: 'home', library: 'library', tidal: 'audio', radio: 'radio', zidoo: 'zidoo', search: 'search', remote: 'remote' };
+    var icons = { home: 'home', library: 'library', tidal: 'audio', radio: 'radio', search: 'search', remote: 'remote' };
     var links = Object.keys(TOP).map(function (k) { return [k, t(TOP[k]), icons[k]]; });
     $('tabbar').classList.toggle('five', links.length === 5);
     $('tabbar').classList.toggle('six', links.length > 5);
@@ -1893,18 +1892,18 @@ body:has(#mini:not([hidden])) .save-bar { bottom: calc(146px + env(safe-area-ins
     var nav = top ? (h[0] || 'home') : (h[0] === 'settings' ? 'settings' : favs ? 'tidal' : lastTop);
     if (top) lastTop = h[0] || 'home';
     $('back').hidden = top; $('back-slot').hidden = !top;
-    document.body.classList.toggle('np-mode', h[0] === 'now' || (h[0] === 'zidoo' && h[1] === 'now'));
+    document.body.classList.toggle('np-mode', h[0] === 'now');
     NAV = { nav: nav, fav: favs };
     applyNav();
     setTitle('OPPO USB Music');
-    NP = null; QV = null; SV = null; ZH = null; ZN = null;
+    NP = null; QV = null; SV = null;
     closeSheet();
     if (h[0] === 'settings') { ambient(); viewSettings(main); }
     else if (h[0] === 'edit') { setBackdrop(ALBUMS[h[1]] || null); viewEdit(main, h[1]); }
     else if (h[0] === 'artist-edit') { ambient(); viewArtistEdit(main, h[1]); }
     else if (h[0] === 'album') viewAlbum(main, h[1]);
     else if (h[0] === 'artist') viewPerson(main, h[1]);
-    else if (h[0] === 'now') { NOW_KIND = lastStatus && lastStatus.player === 'zidoo' ? 'zidoo' : 'oppo'; if (NOW_KIND === 'zidoo') zViewNow(main); else viewNow(main); }
+    else if (h[0] === 'now') viewNow(main);
     else if (h[0] === 'queue') viewQueue(main);
     else if (h[0] === 'source') viewSource(main);
     else if (h[0] === 'remote') {
@@ -1917,7 +1916,6 @@ body:has(#mini:not([hidden])) .save-bar { bottom: calc(146px + env(safe-area-ins
     else if (h[0] === 'library') viewLibrary(main);
     else if (h[0] === 'tidal') viewTidal(main, h);
     else if (h[0] === 'radio') viewRadio(main, h);
-    else if (h[0] === 'zidoo') viewZidoo(main, h);
     else if (h[0] === 'dsp') { ambient(); viewDsp(main); }
     else if (h[0] === 'covers') { ambient(); viewCoverReview(main); }
     else viewHome(main);
@@ -3888,7 +3886,7 @@ body:has(#mini:not([hidden])) .save-bar { bottom: calc(146px + env(safe-area-ins
     var box = el('div', { 'class': 'settings' }, [el('div', { 'class': 'empty', text: t('loading') })]);
     main.appendChild(box);
     api('settings').then(function (info) {
-      var st = info.settings, hasPi = !!st.pi_host;
+      var st = info.settings, hasPi = true;           // the USB player is the only player (st.pi_host: set up)
       box.textContent = '';
       if (!info.configured) box.appendChild(el('div', { 'class': 'welcome', text: t('welcome') }));
       function chosenLibs() { return info.folders.filter(function (name, i) { var c = $('s-lib-' + i); return c && c.checked; }); }
@@ -3929,7 +3927,7 @@ body:has(#mini:not([hidden])) .save-bar { bottom: calc(146px + env(safe-area-ins
       }
       box.appendChild(actions([btn(t('s_test'), piTest)]));
       box.append(piResult, piChecks);
-      if (hasPi) {
+      if (st.pi_host) {
         box.appendChild(el('h2', { text: t('dsp') }));
         box.appendChild(el('div', { 'class': 'help', style: 'margin: -4px 0 12px', text: t('dsp_sub') }));
         box.appendChild(actions([btn(t('dsp_open'), function () { location.hash = '#/dsp'; })]));
@@ -3971,8 +3969,6 @@ body:has(#mini:not([hidden])) .save-bar { bottom: calc(146px + env(safe-area-ins
       box.appendChild(field('s-denon-address', t('s_denon_address'), t('s_denon_address_help'), st.denon_address, { inputmode: 'url', placeholder: '192.168.1.60:5000' }));
       // the rest of the section only once an address is typed: nothing about an amplifier for those who have none
       var denonMore = el('div', { id: 's-denon-more' });
-      var hdmiField = selectField('s-denon-hdmi', t('s_denon_hdmi'), st.denon_hdmi_input || 'HDP');
-      if (!hasPi) denonMore.appendChild(hdmiField);             // with the Pi the sound leaves the OPPO's analog outputs: in "Advanced"
       denonMore.appendChild(selectField('s-denon-analog', t('s_denon_analog'), st.denon_analog_input || 'V.AUX'));
       var multich = selectField('s-denon-multich', t('s_denon_multich'), st.denon_multich_input || 'V.AUX');
       if (hasPi) multich.appendChild(el('div', { 'class': 'help', text: t('s_denon_multich_help') }));
@@ -4063,24 +4059,10 @@ body:has(#mini:not([hidden])) .save-bar { bottom: calc(146px + env(safe-area-ins
       // 6. Tidal
       tidalSettings(box, info);
 
-      // 7. Advanced: this server's address; the OPPO playing by itself (the fallback, with the Pi)
+      // 7. Advanced: this server's address
       var adv = el('details', { 'class': 'adv' }, [el('summary', { text: t('s_adv') })]);
-      if (!hasPi || !info.configured) adv.open = true;
-      adv.appendChild(field('s-app-address', t(hasPi ? 's_app_address_pi' : 's_app_address'), t('s_app_address_help'), st.app_address, { inputmode: 'url' }));
-      var shareResult = el('div', { 'class': 'result' });
-      var fb = el('div', { 'class': 'fallback' }, [el('div', { 'class': 'fb-h', text: t(hasPi ? 's_fallback' : 's_share') }),
-        hasPi ? el('div', { 'class': 'help', style: 'margin: 0 0 10px', text: t('s_fallback_help') }) : null,
-        field('s-nfs-server', t('s_nfs_server'), t('s_nfs_server_help'), st.nfs_server, { inputmode: 'url' }),
-        field('s-nfs-export', t('s_nfs_export'), t('s_nfs_export_help', info.musicRoot), st.nfs_export, { placeholder: '/mnt/user/Musique' }),
-        actions([btn(t('s_test_share'), function () {
-          result(shareResult, true, t('s_testing'));
-          api('test/share', { oppo_host: val('s-oppo-host'), nfs_server: val('s-nfs-server'), nfs_export: val('s-nfs-export') }).then(function (r) {
-            if (r.code === 'ok') result(shareResult, true, t('sh_ok', r.count, (r.entries || []).join(', ')));
-            else result(shareResult, false, I18N.en['sh_' + r.code] ? t('sh_' + r.code, r.detail ? ' (' + r.detail + ')' : '') : t('err_generic', r.code));
-          }).catch(function (e) { result(shareResult, false, settingsError(e.code || e.message)); });
-        })]), el('div', { 'class': 'help', text: t('s_test_share_help') }), shareResult,
-        checkbox('s-dlna', t('s_dlna'), t('s_dlna_help'), st.dlna_discs), hasPi ? hdmiField : null]);
-      adv.appendChild(fb);
+      if (!info.configured) adv.open = true;
+      adv.appendChild(field('s-app-address', t('s_app_address_pi'), t('s_app_address_help'), st.app_address, { inputmode: 'url' }));
       box.appendChild(adv);
 
       var saveResult = el('div', { 'class': 'result' });
@@ -4088,13 +4070,13 @@ body:has(#mini:not([hidden])) .save-bar { bottom: calc(146px + env(safe-area-ins
         save.disabled = true;
         result(saveResult, true, t('s_saving'));
         api('settings', Object.assign({
-          oppo_host: val('s-oppo-host'), oppo_ip_control: val('s-ip-control'), nfs_server: val('s-nfs-server'),
-          nfs_export: val('s-nfs-export'), libraries: chosenLibs(), dlna_discs: $('s-dlna').checked, audio_files: $('s-audio').checked, dr_analysis: $('s-dr').checked,
+          oppo_host: val('s-oppo-host'), oppo_ip_control: val('s-ip-control'),
+          libraries: chosenLibs(), audio_files: $('s-audio').checked, dr_analysis: $('s-dr').checked,
           rescan_minutes: val('s-rescan') || '0', app_address: val('s-app-address'),
-          denon_address: val('s-denon-address'), denon_hdmi_input: $('s-denon-hdmi').value, denon_analog_input: $('s-denon-analog').value, denon_multich_input: $('s-denon-multich').value, pi_host: val('s-pi-host'),
+          denon_address: val('s-denon-address'), denon_hdmi_input: st.denon_hdmi_input || 'HDP', denon_analog_input: $('s-denon-analog').value, denon_multich_input: $('s-denon-multich').value, pi_host: val('s-pi-host'),
           denon_max_volume: val('s-denon-max') || '-10',
           volume_control: (document.querySelector('#s-volume-control button[aria-pressed="true"]') || { getAttribute: function () { return ''; } }).getAttribute('data-v') || '',
-          oppo_max_volume: val('s-oppo-max') || '70', zidoo_host: st.zidoo_host || '', ssh_restart: false, ssh_password: st.ssh_password || 'oppo',
+          oppo_max_volume: val('s-oppo-max') || '70',
           radio_country: $('s-radio-country').value
         }, tidalSettingsValues())).then(function () {
           // The service restarts with the new settings: wait for it, then reload everything.
@@ -4114,7 +4096,7 @@ body:has(#mini:not([hidden])) .save-bar { bottom: calc(146px + env(safe-area-ins
       box.appendChild(stateBox);
       box.appendChild(el('div', { 'class': 'foot', text: t('s_version', info.version) }));
       api('stats').then(function (data) { renderStats(stateBox, data); }).catch(function () { /* the state is optional */ });
-      if (hasPi) piTest();
+      if (st.pi_host) piTest();
     }).catch(function (e) { box.textContent = ''; box.appendChild(el('div', { 'class': 'empty', text: errText(e) })); });
   }
   function renderStats(node, st) {
@@ -5165,7 +5147,7 @@ body:has(#mini:not([hidden])) .save-bar { bottom: calc(146px + env(safe-area-ins
     sec.appendChild(field('s-td-gb', t('s_td_cache_gb'), t('s_td_cache_gb_help'), st.tidal_cache_gb == null ? 10 : st.tidal_cache_gb, { type: 'number', min: '2', max: '200', step: '1', inputmode: 'numeric' }));
     var cacheState = el('div', { 'class': 'result', id: 's-td-cache-state' });
     sec.appendChild(el('div', { 'class': 'field' }, [el('label', { text: t('s_td_cache') }), el('div', { 'class': 'ro', id: 's-td-cache', text: st.tidal_cache_dir || '—' }),
-      el('div', { 'class': 'help', text: st.pi_host ? t('s_td_cache_pi') : t('s_td_cache_nfs', (st.nfs_export || '').replace(/\/+$/, '') + '/' + (st.tidal_cache_nfs || '')) }), cacheState]));
+      el('div', { 'class': 'help', text: t('s_td_cache_pi') }), cacheState]));
     sec.appendChild(el('h2', { text: t('s_td_account') }));
     var acct = el('div', { id: 's-td-account' }), loginBox = el('div', { 'class': 'login-box', hidden: true });
     sec.appendChild(acct);
@@ -6479,667 +6461,6 @@ body:has(#mini:not([hidden])) .save-bar { bottom: calc(146px + env(safe-area-ins
 
   // ---------------------------------------------------------------- player status (mini-player, player bar)
   var pollTimer, lastStatus = null;
-  // Strings of the Zidoo tab
-  Object.assign(I18N.en, {
-    nav_zidoo: 'Zidoo', zd_listen: 'Zidoo listening', zd_ready: 'Ready', zd_partial: 'Not ready', zd_off_badge: 'Off', zd_running: 'Starting',
-    zd_out_usb: 'USB output', zd_in_usb: 'USB DAC input', zd_ready_note: 'Zidoo → USB → OPPO → Denon', zd_tv_note: 'The TV stays off and nothing is played.',
-    zd_all_on: 'Switch everything on', zd_all_on_sub: 'Zidoo, the OPPO on its USB input, then the Denon',
-    zd_all_off: 'Switch everything off', zd_all_off_sub: 'Zidoo, OPPO and Denon in standby',
-    zd_back_oppo: 'Give the OPPO back its discs', zd_back_oppo_sub: 'The OPPO on its player, the Denon on HDMI, the Zidoo in standby',
-    zd_device: 'Output and power', zd_output: 'Audio output', zd_power: 'Power',
-    zd_out_HDMI: 'HDMI', zd_out_HDMI2: 'HDMI audio', zd_out_SPDIF: 'Opt. / coax', zd_out_AV: 'Analog', zd_out_USB: 'USB',
-    zd_out_note: 'Outside USB the sound no longer goes through the OPPO.', zd_is_off: 'The Zidoo is in standby: "Switch everything on" wakes it up.',
-    zd_reboot: 'Restart the Zidoo', zd_reboot_ask: 'Restart the Zidoo?', zd_rebooting: 'The Zidoo restarts',
-    zd_timer: 'Sleep timer', zd_timer_off: 'Off',
-    zd_scene_on: 'Switching on', zd_scene_off: 'Switching off', zd_scene_oppo: 'Back to the OPPO',
-    zd_s_zidoo: 'Zidoo woken up', zd_s_oppo: 'OPPO on its USB input', zd_s_usb: 'The Zidoo\'s output on USB', zd_s_denon: 'Denon on its analog input',
-    zd_s_check: 'The OPPO\'s DAC sees the Zidoo', zd_s_pause: 'Zidoo paused', zd_s_zidoo_off: 'Zidoo in standby', zd_s_oppo_off: 'OPPO in standby',
-    zd_s_denon_off: 'Denon in standby', zd_s_oppo_player: 'OPPO on its player', zd_s_denon_hdmi: 'Denon on HDMI',
-    zd_playing: 'Playing', zd_now: 'Zidoo · now playing', zd_nothing: 'Nothing is playing on the Zidoo.', zd_not_set: 'No Zidoo in the settings.',
-    zd_search_ph: 'Album, artist, track…', zd_recent: 'Recently added', zd_all: 'All', zd_more: 'Show more',
-    zd_sort_new: 'Recently added', zd_sort_az: 'A–Z', zd_sort_year: 'Year', zd_starting: 'Starting on the Zidoo…',
-    zd_sacd_hybrid: 'Hybrid SACD', zd_zone_title: 'Which area of the SACD?', zd_zone_help: 'This hybrid disc has a stereo area and a {0} area.',
-    zd_zone_stereo: 'Stereo', zd_zone_stereo_sub: 'Zidoo → USB → the OPPO\'s DAC', zd_zone_mch: 'Multichannel', zd_zone_mch_sub: 'Played by the OPPO itself · HDMI → Denon',
-    zd_zone_mch_none: 'Not in OPPO USB Music\'s library: no multichannel', zd_zone_remember: 'Always this choice for this album',
-    zd_zone_mch_note: 'The USB link carries 2 channels: in {0} the Zidoo stops, the OPPO plays the disc image itself and the Denon goes to HDMI. Everything goes back to USB at the next Zidoo play.',
-    zd_play_stereo: 'Play in stereo', zd_play_mch: 'Play in {0} on the OPPO',
-    zd_zone_chip_stereo: 'Stereo area', zd_zone_chip_mch: 'Multichannel area', zd_zone_chip_ask: 'Area: ask',
-    zd_file: 'File', zd_dac: 'DAC', zd_vol: 'vol. {0}/{1}', zd_native: 'native', zd_converted: 'converted', zd_dac_muted: 'muted', zd_nothing_out: 'nothing comes out', zd_src_zidoo: 'Zidoo', zd_src_out: 'Zidoo (actual output)', zd_src_log: 'OPPO log', zd_r_sends: 'The Zidoo sends', zd_r_zvol: 'Zidoo volume', zd_r_dsrc: 'DAC source', zd_r_recv: 'Given to the DAC', zd_r_sound: 'Sound at the DAC', zd_r_ovol: 'OPPO volume', zd_v_usbchip: 'USB chip (XMOS) → ES9038', zd_v_player: 'the OPPO\'s own player', zd_v_noatt: 'nothing taken off', zd_v_att: 'turned down', zd_v_active: 'on', zd_v_muted_for: 'cut for {0} s', zd_v_ago: '{0}, {1} ago', zd_dac_unknown: 'not read yet (at the next track)', zd_rate_note: 'The OPPO does not log the rate it gets over USB: it is the one the Zidoo sends.', zd_r_usb: 'Received over USB', zd_src_usb: 'the OPPO\'s USB chip', zd_mqa_unfold: 'unfolded by the OPPO', zd_mqa_intact: 'MQA untouched', zd_mqa_auth: 'recognised and unfolded by the OPPO (code {0})', zd_s_all: 'All', zd_loop: 'Play mode', zd_loop_order: 'In order', zd_loop_all: 'Repeat all', zd_loop_one: 'Repeat the track', zd_loop_shuffle: 'Shuffle', zd_b_not_usb: 'OPPO not on USB', zd_b_not_usb_out: 'Zidoo not on USB',
-    s_zidoo: 'Zidoo (optional)', s_zidoo_help: 'A Zidoo player whose USB audio output is plugged into the OPPO\'s USB DAC input: the Zidoo tab browses its music and plays it through the OPPO.',
-    s_zidoo_host: 'Address of the Zidoo', s_zidoo_host_help: 'Its IP address (port 9529 by default). Empty: no Zidoo tab.',
-    s_pi: 'USB player (optional)', s_pi_help: 'A small Linux computer (Raspberry Pi 4 or 5, mini PC…) running MPD (SACD build), plugged into the OPPO\'s USB DAC input (multichannel USB firmware): it then plays everything, SACD disc images included, the OPPO being its DAC.',
-    s_pi_host: 'Address of MPD', s_pi_host_help: 'The USB player’s name or IP address (port 6600 by default). Empty: the OPPO plays by itself.', s_denon_multich: 'Multichannel input (the OPPO’s 7.1 outputs)',
-    err_zidoo_unreachable: 'The Zidoo does not answer.', err_zidoo_wol_failed: 'The Zidoo did not wake up. Wake-on-LAN only leaves a container on the host\'s network (Unraid: Network Type Host); switch it on by hand meanwhile.', err_zidoo_no_mac: 'The Zidoo has never been seen on: switch it on once by hand, it can be woken up afterwards.',
-    err_zidoo_output_unavailable: 'The Zidoo does not offer its USB output: is the OPPO on its USB input?', err_zidoo_no_dac: 'The Zidoo does not see the OPPO\'s DAC.',
-    err_zidoo_refused: 'The Zidoo refused the command.', err_zidoo_bad_answer: 'The Zidoo answered something unexpected.',
-    err_not_in_library: 'This disc image is not in OPPO USB Music\'s library.', err_bad_zone: 'Unknown area.', err_zidoo_not_configured: 'No Zidoo in the settings.'
-  });
-  Object.assign(I18N.fr, {
-    nav_zidoo: 'Zidoo', zd_listen: 'Écoute Zidoo', zd_ready: 'Prêt', zd_partial: 'Pas prêt', zd_off_badge: 'Éteint', zd_running: 'En cours',
-    zd_out_usb: 'sortie USB', zd_in_usb: 'entrée USB DAC', zd_ready_note: 'Zidoo → USB → OPPO → Denon', zd_tv_note: 'La TV reste éteinte et rien n\'est lancé.',
-    zd_all_on: 'Tout allumer', zd_all_on_sub: 'Le Zidoo, l\'OPPO sur son entrée USB, puis le Denon',
-    zd_all_off: 'Tout éteindre', zd_all_off_sub: 'Zidoo, OPPO et Denon en veille',
-    zd_back_oppo: 'Rendre l\'OPPO à ses disques', zd_back_oppo_sub: 'L\'OPPO sur son lecteur, le Denon sur HDMI, le Zidoo en veille',
-    zd_device: 'Sortie et alimentation', zd_output: 'Sortie audio', zd_power: 'Alimentation',
-    zd_out_HDMI: 'HDMI', zd_out_HDMI2: 'HDMI audio', zd_out_SPDIF: 'Opt. / coax', zd_out_AV: 'Analogique', zd_out_USB: 'USB',
-    zd_out_note: 'Hors USB, le son ne passe plus par l\'OPPO.', zd_is_off: 'Le Zidoo est en veille : « Tout allumer » le réveille.',
-    zd_reboot: 'Redémarrer le Zidoo', zd_reboot_ask: 'Redémarrer le Zidoo ?', zd_rebooting: 'Le Zidoo redémarre',
-    zd_timer: 'Arrêt programmé', zd_timer_off: 'Non',
-    zd_scene_on: 'Mise en route', zd_scene_off: 'Extinction', zd_scene_oppo: 'Retour à l\'OPPO',
-    zd_s_zidoo: 'Zidoo réveillé', zd_s_oppo: 'OPPO sur son entrée USB', zd_s_usb: 'Sortie du Zidoo sur USB', zd_s_denon: 'Denon sur son entrée analogique',
-    zd_s_check: 'Le DAC de l\'OPPO voit le Zidoo', zd_s_pause: 'Zidoo en pause', zd_s_zidoo_off: 'Zidoo en veille', zd_s_oppo_off: 'OPPO en veille',
-    zd_s_denon_off: 'Denon en veille', zd_s_oppo_player: 'OPPO sur son lecteur', zd_s_denon_hdmi: 'Denon sur HDMI',
-    zd_playing: 'En lecture', zd_now: 'Zidoo · lecture en cours', zd_nothing: 'Rien en lecture sur le Zidoo.', zd_not_set: 'Aucun Zidoo dans les réglages.',
-    zd_search_ph: 'Album, artiste, titre…', zd_recent: 'Ajoutés récemment', zd_all: 'Tout', zd_more: 'Afficher plus',
-    zd_sort_new: 'Ajout récent', zd_sort_az: 'A–Z', zd_sort_year: 'Année', zd_starting: 'Lancement sur le Zidoo…',
-    zd_sacd_hybrid: 'SACD hybride', zd_zone_title: 'Quelle zone du SACD ?', zd_zone_help: 'Ce disque hybride a une zone stéréo et une zone {0}.',
-    zd_zone_stereo: 'Stéréo', zd_zone_stereo_sub: 'Zidoo → USB → DAC de l\'OPPO', zd_zone_mch: 'Multicanal', zd_zone_mch_sub: 'Lu par l\'OPPO lui-même · HDMI → Denon',
-    zd_zone_mch_none: 'Absent de la bibliothèque d\'OPPO USB Music : pas de multicanal', zd_zone_remember: 'Toujours ce choix pour cet album',
-    zd_zone_mch_note: 'La sortie USB ne porte que 2 canaux : en {0}, le Zidoo s\'arrête, l\'OPPO lit l\'ISO lui-même et le Denon passe sur HDMI. Tout revient sur USB à la prochaine lecture Zidoo.',
-    zd_play_stereo: 'Lire en stéréo', zd_play_mch: 'Lire en {0} sur l\'OPPO',
-    zd_zone_chip_stereo: 'Zone stéréo', zd_zone_chip_mch: 'Zone multicanal', zd_zone_chip_ask: 'Zone : demander',
-    zd_file: 'Fichier', zd_dac: 'DAC', zd_vol: 'vol. {0}/{1}', zd_native: 'natif', zd_converted: 'converti', zd_dac_muted: 'muet', zd_nothing_out: 'rien ne sort', zd_src_zidoo: 'Zidoo', zd_src_out: 'Zidoo (sortie réelle)', zd_src_log: 'journal OPPO', zd_r_sends: 'Le Zidoo envoie', zd_r_zvol: 'Volume du Zidoo', zd_r_dsrc: 'Source du DAC', zd_r_recv: 'Reçu par le DAC', zd_r_sound: 'Son au DAC', zd_r_ovol: 'Volume de l\'OPPO', zd_v_usbchip: 'puce USB (XMOS) → ES9038', zd_v_player: 'lecteur de l\'OPPO', zd_v_noatt: 'sans atténuation', zd_v_att: 'atténué', zd_v_active: 'actif', zd_v_muted_for: 'coupé depuis {0} s', zd_v_ago: '{0}, il y a {1}', zd_dac_unknown: 'pas encore lu (au prochain titre)', zd_rate_note: 'L\'OPPO ne note pas la fréquence qu\'il reçoit en USB : c\'est celle qu\'envoie le Zidoo.', zd_r_usb: 'Reçu en USB', zd_src_usb: 'puce USB de l\'OPPO', zd_mqa_unfold: 'déplié par l\'OPPO', zd_mqa_intact: 'MQA intact', zd_mqa_auth: 'reconnu et déplié par l\'OPPO (code {0})', zd_s_all: 'Tout', zd_loop: 'Mode de lecture', zd_loop_order: 'Dans l\'ordre', zd_loop_all: 'Répéter tout', zd_loop_one: 'Répéter le titre', zd_loop_shuffle: 'Aléatoire', zd_b_not_usb: 'OPPO pas sur USB', zd_b_not_usb_out: 'Zidoo pas sur USB',
-    s_zidoo: 'Zidoo (facultatif)', s_zidoo_help: 'Un lecteur Zidoo dont la sortie audio USB est branchée sur l\'entrée USB DAC de l\'OPPO : l\'onglet Zidoo parcourt sa musique et la joue à travers l\'OPPO.',
-    s_zidoo_host: 'Adresse du Zidoo', s_zidoo_host_help: 'Son adresse IP (port 9529 par défaut). Vide : pas d\'onglet Zidoo.',
-    s_pi: 'Lecteur USB (facultatif)', s_pi_help: 'Un petit ordinateur Linux (Raspberry Pi 4 ou 5, mini-PC…) qui fait tourner MPD (version SACD), branché sur l\'entrée USB DAC de l\'OPPO (firmware USB multicanal) : il joue alors tout, images SACD comprises, l\'OPPO lui servant de DAC.',
-    s_pi_host: 'Adresse de MPD', s_pi_host_help: 'Nom ou adresse IP du lecteur USB (port 6600 par défaut). Vide : l’OPPO joue lui-même.', s_denon_multich: 'Entrée multicanal (sorties 7.1 de l’OPPO)',
-    err_zidoo_unreachable: 'Le Zidoo ne répond pas.', err_zidoo_wol_failed: 'Le Zidoo ne s\'est pas réveillé. Le réveil par le réseau ne sort d\'un conteneur que sur le réseau de l\'hôte (Unraid : Network Type Host) ; allumez-le à la main en attendant.', err_zidoo_no_mac: 'Le Zidoo n\'a jamais été vu allumé : allumez-le une fois à la main, il pourra ensuite être réveillé.',
-    err_zidoo_output_unavailable: 'Le Zidoo ne propose pas sa sortie USB : l\'OPPO est-il sur son entrée USB ?', err_zidoo_no_dac: 'Le Zidoo ne voit pas le DAC de l\'OPPO.',
-    err_zidoo_refused: 'Le Zidoo a refusé la commande.', err_zidoo_bad_answer: 'Le Zidoo a répondu quelque chose d\'inattendu.',
-    err_not_in_library: 'Cette image disque n\'est pas dans la bibliothèque d\'OPPO USB Music.', err_bad_zone: 'Zone inconnue.', err_zidoo_not_configured: 'Aucun Zidoo dans les réglages.'
-  });
-  // ---------------------------------------------------------------- Zidoo tab
-  // A Zidoo player plugged into the OPPO's USB DAC input (server: class Zidoo): its music library, played through
-  // Zidoo → USB → the OPPO's DAC → analog → the Denon. The status carries its state (s.zidoo) and the scene running.
-  I.zidoo = 'M3 7h18a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2zm0 2v6h18V9H3zm2 2h7v2H5zm12.5-.75a1.75 1.75 0 1 1 0 3.5 1.75 1.75 0 0 1 0-3.5z';
-  CHAIN_SVG.zidoo = [['rect', { x: 2.5, y: 8, width: 19, height: 9, rx: 2 }], ['circle', { cx: 16.5, cy: 12.5, r: 1.4 }], ['path', { d: 'M6 12.5h5' }]];
-  var ZD = { dev: null, devAt: 0, albums: {}, sort: 'new', artists: null }, ZN = null, ZH = null, NOW_KIND = null;
-  try { ZD.sort = localStorage.getItem('zidoo-sort') || 'new'; } catch (e) { /* no storage */ }
-  function zidooOn() { return !!(LIB && LIB.zidoo); }
-  function zst(s) { s = s === undefined ? lastStatus : s; return s && s.zidoo || null; }
-  function zplaying(z) { return !!(z && z.on && (z.state === 'PLAY' || z.state === 'PAUSE') && z.title); }
-  function zapi(path, body) { return api('zidoo/' + path, body); }
-  function zimg(kind, id, big) { return id ? 'api/zidoo/image/' + kind + '/' + id + (big ? '?s=600' : '') : null; }
-  function zcover(label, src, opts) { return tcover(null, label, Object.assign({ src: src, noAtmos: true }, opts || {})); }
-  function zerr(e) { return errText(e); }
-  function zdevice(force) {
-    if (!force && ZD.dev && Date.now() - ZD.devAt < 20000) return Promise.resolve(ZD.dev);
-    return zapi('device').then(function (d) { ZD.dev = d; ZD.devAt = Date.now(); return d; });
-  }
-  function zOutName(tag) { return I18N.en['zd_out_' + tag] ? t('zd_out_' + tag) : tag; }
-  // The chain Zidoo → OPPO → Denon as the status and the Zidoo's outputs say it: each part ok / warn / off
-  function zchain(s) {
-    var z = zst(s), dn = s && s.denon, src = srcOf(s), dev = ZD.dev;
-    var zid = !z || z.on === null || z.on === undefined ? { st: 'off', v: '…' }
-      : !z.on ? { st: 'off', v: t('st_standby') }
-      : dev && dev.current && dev.current !== 'USB' ? { st: 'warn', v: zOutName(dev.current) }
-      : { st: 'ok', v: t('zd_out_usb') };
-    var oppo = !s || !s.reachable ? { st: 'off', v: t('st_standby') }
-      : src && src.id === 5 ? { st: 'ok', v: t('zd_in_usb') } : { st: 'warn', v: src ? srcName(src) : t('st_on') };
-    var den = !dn ? null : !dn.connected ? { st: 'off', v: t('st_offline') } : dn.power !== 'ON' ? { st: 'off', v: t('st_standby') }
-      : dn.output === 'analog' ? { st: 'ok', v: (dn.source || '') + (dn.volume != null ? ' · ' + (dn.mute ? t('dn_mute') : fmtDb(dn.volume)) : '') }
-      : { st: 'warn', v: dn.source || '?' };
-    return { zidoo: zid, oppo: oppo, denon: den, ready: zid.st === 'ok' && oppo.st === 'ok' && (!den || den.st === 'ok'),
-      off: zid.st === 'off' && oppo.st === 'off' && (!den || den.st === 'off') };
-  }
-  function zstep(icon, label, x) {
-    return el('span', { 'class': 'chain-step zs-' + x.st }, [el('span', { 'class': 'ic' }, [strokeSvg(CHAIN_SVG[icon])]),
-      el('span', { 'class': 'lb', text: label }), el('span', { 'class': 's', text: x.v || '—' })]);
-  }
-  var Z_STEP_ICON = { todo: '', run: '', ok: 'M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z', skip: 'M5 11h14v2H5z', fail: I.close };
-  // The "Zidoo listening" card: the chain, then the scene running (its steps) or its buttons
-  function zListenCard() {
-    var s = lastStatus, z = zst(s), c = zchain(s), sc = z && z.scene;
-    var badge = sc && !sc.done ? ['wait', t('zd_running')] : c.ready ? ['ok', t('zd_ready')] : c.off ? ['off', t('zd_off_badge')] : ['warn', t('zd_partial')];
-    var steps = [zstep('zidoo', 'Zidoo', c.zidoo), strokeSvg(CHAIN_SVG.arrow, 'chain-arrow'), zstep('oppo', 'OPPO', c.oppo)];
-    if (c.denon) steps.push(strokeSvg(CHAIN_SVG.arrow, 'chain-arrow'), zstep('amp', 'Denon', c.denon));
-    var kids = [el('div', { 'class': 'chain-head' }, [el('span', { text: t('zd_listen') }), el('span', { 'class': 'chain-badge ' + badge[0], text: badge[1] })]),
-      el('div', { 'class': 'chain-steps' }, steps)];
-    if (sc && (!sc.done || sc.error)) {
-      kids.push(el('div', { 'class': 'zl-scene' }, [el('div', { 'class': 'zl-scene-h' }, [
-        el('span', { text: t('zd_scene_' + sc.kind) }), el('span', { 'class': 'mono', text: Math.round(sc.seconds) + ' s' })]),
-        el('ol', { 'class': 'zl-steps' }, sc.steps.map(function (st) {
-          return el('li', { 'class': 'z-' + st.state }, [el('span', { 'class': 'zi' }, Z_STEP_ICON[st.state] ? [svgIcon('', Z_STEP_ICON[st.state])] : []),
-            el('span', { 'class': 'zt' }, [el('span', { text: t('zd_s_' + st.id) }),
-              st.detail && st.state !== 'fail' && typeof st.detail === 'string' ? el('small', { text: st.detail }) : null,
-              st.state === 'fail' ? el('small', { 'class': 'bad', text: errText({ code: st.detail, message: st.detail }) }) : null]),
-            st.seconds != null && st.state !== 'skip' ? el('span', { 'class': 'mono', text: st.seconds.toLocaleString(LANG === 'fr' ? 'fr-FR' : 'en-GB', { maximumFractionDigits: 0 }) + ' s' }) : null]);
-        }))]));
-    }
-    var running = sc && !sc.done;
-    kids.push(el('div', { 'class': 'zl-foot' }, [
-      running ? el('span', { 'class': 'help', text: t('zd_tv_note') })
-        : c.ready ? el('span', { 'class': 'help', text: ZD.dev && ZD.dev.device ? ZD.dev.device : t('zd_ready_note') })
-        : el('button', { 'class': 'btn primary', type: 'button', onclick: function () { zScene('on'); } }, [svgIcon('power'), t('zd_all_on')]),
-      el('button', { 'class': 'btn', type: 'button', onclick: function () { zDeviceSheet(this); } }, [svgIcon('source'), t('zd_device')])]));
-    return el('section', { 'class': 'card zl' }, kids);
-  }
-  function zScene(kind) {
-    zapi('scene', { kind: kind }).then(function () { ZD.devAt = 0; poll(); }).catch(function (e) { toast(zerr(e), true); });
-  }
-  // The track playing, as the home's "resume" card
-  function zResume(z) {
-    var open = function () { location.hash = '#/now'; };
-    var src = zimg('album', z.albumId);
-    var fab = el('button', { 'class': 'fab', type: 'button', 'aria-label': t('play_pause'), 'data-ztoggle': '1', onclick: function (e) { e.stopPropagation(); zKey('toggle'); } }, [svgIcon(z.state === 'PLAY' ? 'pause' : 'play')]);
-    return el('section', { 'class': 'resume', onclick: open, role: 'link', tabindex: '0' }, [
-      src ? el('div', { 'class': 'resume-bg', style: 'background-image:url("' + src + '")' }) : null,
-      zcover(z.album || z.title, src, { eager: true }),
-      el('div', { 'class': 'resume-text' }, [el('div', { 'class': 'eyebrow', text: [t('zd_playing'), z.signal].filter(Boolean).join(' · ') }),
-        el('div', { 'class': 'resume-title display', text: z.title }),
-        el('div', { 'class': 'resume-sub', text: [z.artist, z.album].filter(Boolean).join(' — ') }),
-        el('div', { 'class': 'resume-prog mono' }, [el('span', { 'class': 'bar' }, [el('i', { 'data-zbar': '1', style: 'width:' + (z.duration ? Math.min(100, z.elapsed / z.duration * 100) : 0) + '%' })]),
-          el('span', { 'data-ztime': '1', text: fmtTime(z.elapsed) + ' / ' + fmtTime(z.duration) })])]),
-      fab]);
-  }
-  function zKey(key) {
-    zapi('key', { key: key }).then(function () { setTimeout(poll, 700); }).catch(function (e) { toast(zerr(e), true); });
-  }
-  function zAlbumCard(a) {
-    return el('a', { 'class': 'acard', href: '#/zidoo/album/' + a.id }, [zcover(a.title, zimg('album', a.id), { badge: a.iso ? 'SACD' : null }),
-      el('span', { 'class': 't', text: a.title }), el('span', { 's': null, 'class': 's', text: [a.artist, a.year].filter(Boolean).join(' · ') })]);
-  }
-  function zAlbums(sort, start, count) {
-    var key = sort + ':' + start + ':' + count;
-    if (ZD.albums[key]) return Promise.resolve(ZD.albums[key]);
-    return zapi('albums?sort=' + sort + '&start=' + start + '&count=' + count).then(function (r) { ZD.albums[key] = r; return r; });
-  }
-  function viewZidoo(main, h) {
-    if (!zidooOn()) { main.appendChild(el('div', { 'class': 'empty', text: t('zd_not_set') })); return; }
-    if (h[1] === 'album' && h[2]) return zViewAlbum(main, h[2]);
-    if (h[1] === 'artist' && h[2]) return zViewArtist(main, h[2]);
-    if (h[1] === 'albums') return zViewAlbums(main);
-    if (h[1] === 'artists') return zViewArtists(main);
-    if (h[1] === 'search') return zViewSearch(main, decodeURIComponent(h.slice(2).join('/') || ''));
-    if (h[1] === 'now') { location.replace('#/now'); return; }
-    if (h[1] === 'queue') return zViewQueue(main);
-    zViewHome(main);
-  }
-  function zHomeLive(s, force) {
-    if (!ZH || !document.body.contains(ZH.dev)) { ZH = null; return; }
-    var z = zst(s), c = zchain(s), sc = z && z.scene;
-    var key = JSON.stringify([c, sc && [sc.kind, sc.done, sc.error, sc.steps.map(function (x) { return x.state; })], ZD.dev && ZD.dev.current]);
-    if (force || key !== ZH.key) {
-      ZH.key = key;
-      ZH.dev.replaceChildren(zListenCard());
-      if (sc && sc.done && ZD.devAt && Date.now() - ZD.devAt > 3000) zdevice(true).then(function () { zHomeLive(lastStatus, true); }).catch(function () { /* later */ });
-    }
-    var rk = zplaying(z) ? [z.musicId, z.state, z.signal].join('|') : '';
-    if (rk !== ZH.rkey) { ZH.rkey = rk; ZH.resume.replaceChildren(zplaying(z) ? zResume(z) : el('span')); }
-  }
-  // ---- an album of the Zidoo; a hybrid SACD asks which area (stereo through the Zidoo, multichannel on the OPPO)
-  function zZone(a) { try { return localStorage.getItem('zidoo-zone-' + a.id); } catch (e) { return null; } }
-  function zSetZone(a, z) { try { if (z) localStorage.setItem('zidoo-zone-' + a.id, z); else localStorage.removeItem('zidoo-zone-' + a.id); } catch (e) { /* no storage */ } }
-  function zMch(a) { var m = Math.max.apply(null, a.areas || [2]); return ({ 4: '4.0', 5: '5.0', 6: '5.1', 8: '7.1' })[m] || m + 'ch'; }
-  function zStart(a, i, zone, node, search) {
-    var tr = a.tracks[i];
-    if (node) node.classList.add('starting');
-    toast(t('zd_starting'));
-    zapi('play', { album: a.id, track: tr.id, index: search ? 0 : i, n: tr.n, zone: zone || null }).then(function (r) {
-      if (r.oppoAlbum) { location.hash = '#/now'; return; }
-      setTimeout(poll, 900);
-    }).catch(function (e) { toast(zerr(e), true); }).then(function () { if (node) node.classList.remove('starting'); });
-  }
-  function zPlay(a, i, node) {
-    if (!a.hybrid) return zStart(a, i, null, node);
-    var z = zZone(a);
-    if (z && (z === 'stereo' || a.oppoAlbum)) return zStart(a, i, z, node);
-    zZoneSheet(a, i, node);
-  }
-  function zZoneSheet(a, i, anchor) {
-    closeSheet();
-    var pick = zZone(a) || 'stereo', remember = el('input', { type: 'checkbox', id: 'z-remember', checked: zZone(a) ? true : null });
-    var note = el('p', { 'class': 'z-note', hidden: true, text: t('zd_zone_mch_note', zMch(a)) });
-    var go = el('button', { 'class': 'play-btn z-go', type: 'button' });
-    function opt(id, title, sub, disabled) {
-      return el('button', { 'class': 'z-opt', type: 'button', role: 'radio', 'data-zone': id, disabled: disabled ? true : null,
-        onclick: function () { pick = id; draw(); } }, [el('span', { 'class': 'z-radio' }),
-        el('span', { 'class': 'z-opt-tx' }, [el('span', { 'class': 't1' }, [title, el('small', { 'class': 'mono', text: ' · ' + (id === 'mch' ? zMch(a) : '2.0') })]),
-          el('span', { 'class': 't2 mono', text: sub })])]);
-    }
-    var opts = el('div', { role: 'radiogroup', 'aria-label': t('zd_zone_title'), 'class': 'z-opts' }, [
-      opt('stereo', t('zd_zone_stereo'), t('zd_zone_stereo_sub')),
-      opt('mch', t('zd_zone_mch'), a.oppoAlbum ? t('zd_zone_mch_sub') : t('zd_zone_mch_none'), !a.oppoAlbum)]);
-    function draw() {
-      Array.prototype.forEach.call(opts.children, function (b) { b.setAttribute('aria-checked', String(b.getAttribute('data-zone') === pick)); });
-      note.hidden = pick !== 'mch';
-      go.replaceChildren(svgIcon('play'), pick === 'mch' ? t('zd_play_mch', zMch(a)) : t('zd_play_stereo'));
-    }
-    go.onclick = function () { zSetZone(a, remember.checked ? pick : null); closeSheet(); zStart(a, i, pick, anchor); };
-    var close = el('button', { 'class': 'x', type: 'button', 'aria-label': t('ch_close'), onclick: function () { closeSheet(true); } }, [strokeSvg(CHAIN_SVG.close)]);
-    var box = el('div', { 'class': 'sheet z-sheet', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('zd_zone_title') }, [
-      el('div', { 'class': 'grab', 'aria-hidden': 'true' }),
-      el('div', { 'class': 'sheet-head' }, [el('h2', { 'class': 'display', text: t('zd_zone_title') }), close]),
-      el('div', { 'class': 'z-sheet-body' }, [el('p', { 'class': 'help', text: t('zd_zone_help', zMch(a)) }), opts, note,
-        el('label', { 'class': 'z-check', 'for': 'z-remember' }, [remember, t('zd_zone_remember')]), go])]);
-    zOpenSheet(box, anchor, close);
-    draw();
-  }
-  function zOpenSheet(box, anchor, close) {
-    var scrim = el('div', { 'class': 'scrim', onclick: function () { closeSheet(true); } });
-    function onkey(e) { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeSheet(true); } }
-    document.addEventListener('keydown', onkey, true);
-    document.body.append(scrim, box);
-    SHEET = { host: anchor, box: box, scrim: scrim, onkey: onkey, back: anchor, y: window.scrollY };
-    if (close) close.focus({ preventScroll: true });
-  }
-  function zViewAlbum(main, id) {
-    var box = el('div', {}, [el('div', { 'class': 'empty', text: t('loading') })]);
-    main.appendChild(box);
-    zapi('album/' + id).then(function (a) {
-      box.textContent = '';
-      setTitle(a.title);
-      var src = zimg('album', a.id, true);
-      tidalBackdrop(zimg('album', a.id));
-      var z = zst(), zone = a.hybrid ? zZone(a) : null;
-      var specs = (a.signal || '').split(' · ').map(function (x, k) { return tspec(x, k ? '' : 'acc'); });
-      if (a.hybrid) specs.push(tspec(zMch(a)));
-      specs.push(tspec('Zidoo'));
-      var playBtn = el('button', { 'class': 'play-btn', type: 'button', onclick: function () { zPlay(a, 0, playBtn); } }, [svgIcon('play'), t('play_disc')]);
-      var zoneBtn = a.hybrid ? el('button', { 'class': 'btn z-zone', type: 'button', onclick: function () { zZoneSheet(a, 0, zoneBtn); } },
-        [t(zone === 'mch' ? 'zd_zone_chip_mch' : zone === 'stereo' ? 'zd_zone_chip_stereo' : 'zd_zone_chip_ask')]) : null;
-      var hero = el('div', { 'class': 'a-hero' }, [zcover(a.title, src, { eager: true }),
-        el('div', { 'class': 'eyebrow', text: [t('album_word'), a.year, a.hybrid ? t('zd_sacd_hybrid') : a.iso ? 'SACD' : a.genre].filter(Boolean).join(' · ') }),
-        el('h1', { 'class': 'a-title display', text: a.title }),
-        a.artistId ? el('a', { 'class': 'a-artist', href: '#/zidoo/artist/' + a.artistId, text: a.artist }) : el('div', { 'class': 'a-artist', text: a.artist }),
-        el('div', { 'class': 'a-meta', text: [tnTracks(a.tracks.length), durationText(a.duration)].join(' · ') }),
-        el('div', { 'class': 'specs' }, specs),
-        el('div', { 'class': 'actions' }, [playBtn, zoneBtn])]);
-      var tracks = el('section', { 'class': 'card tracks' }), discs = a.tracks.reduce(function (n, x) { return Math.max(n, x.disc || 1); }, 1), d = 0;
-      a.tracks.forEach(function (tr, i) {
-        if ((tr.disc || 1) !== d) { d = tr.disc || 1; if (discs > 1) tracks.appendChild(el('div', { 'class': 'disc-h', text: t('disc_n', d) })); }
-        var row = el('button', { 'class': 'trow' + (z && z.musicId === tr.id ? ' cur' : ''), type: 'button', 'data-zid': tr.id, onclick: function () { zPlay(a, i, row); } }, [
-          el('span', { 'class': 'tn' }, [el('span', { 'class': 'num', text: String(tr.n || i + 1) }), el('span', { 'class': 'eq' }, [el('i'), el('i'), el('i')])]),
-          el('span', { 'class': 'tt' }, [el('span', { 'class': 'tt1', text: tr.title }), tr.artist && tr.artist !== a.artist ? el('span', { 'class': 'tt2', text: tr.artist }) : null]),
-          el('span', { 'class': 'td', text: fmtTime(tr.duration) })]);
-        tracks.appendChild(row);
-      });
-      box.appendChild(el('div', { 'class': 'album-grid' }, [el('div', { 'class': 'a-side' }, [hero]), el('div', { 'class': 'col' }, [tracks])]));
-    }).catch(function (e) { box.replaceChildren(el('div', { 'class': 'empty', text: zerr(e) })); });
-  }
-  // ---- now playing on the Zidoo
-  // The chain while the Zidoo plays: the file → what the Zidoo sends on USB → what the OPPO's DAC is given → the Denon.
-  // The OPPO's side comes from its kernel log (server: OppoDac): DSD or PCM as the DAC is given it, muted or not, its
-  // volume; the sample rate from the Zidoo (the OPPO's USB receiver does not say it)
-  function zMHz(hz) { return (hz / 1e6).toLocaleString(LANG === 'fr' ? 'fr-FR' : 'en-GB', { maximumFractionDigits: 4 }) + ' MHz'; }
-  function zChainFacts(s, z) {
-    var c = zchain(s), out = z.out || {}, dac = z.dac || null, dn = s && s.denon;
-    var fileDsd = /DSD/.test(z.signal || ''), outDsd = /DSD/i.test(out.codec || ''), rate = +out.rate || 0;
-    var level = outDsd ? (rate ? 'DSD' + Math.round(rate / 44100) : (out.codec || 'DSD')) : 'PCM' + (rate ? ' ' + tkHz(rate) + ' kHz' : '');
-    var freq = rate ? (outDsd ? zMHz(rate) : tkHz(rate) + ' kHz') : '';
-    var converted = fileDsd && !outDsd;
-    var vol = z.volume || {}, att = vol.max && vol.value != null && vol.value < vol.max;
-    var f = { rows: [] };
-    f.file = { v: (z.signal || '').split(' · ')[0].replace(/^SACD /, '') || '—', s: [z.ext === 'iso' ? 'SACD ISO' : (z.ext || '').toUpperCase(), (z.signal || '').split(' · ')[1]].filter(Boolean).join(' · ') };
-    f.zidoo = c.zidoo.st !== 'ok' ? { v: c.zidoo.v, vc: 'warn' }
-      : { v: 'USB · ' + (outDsd ? 'DSD' : 'PCM'), s: [converted ? t('zd_converted') : outDsd ? t('zd_native') : '', outDsd ? freq : '', att ? t('zd_v_att') : ''].filter(Boolean).join(' · '), vc: converted ? 'warn' : '' };
-    // the DAC: muted while the Zidoo plays (for 6 s or more), or not given what the Zidoo sends (6 s into a track)
-    var muted = dac && dac.muted && z.state === 'PLAY' && dac.muteAge != null && dac.muteAge > 6;
-    var mismatch = dac && dac.mode && (z.elapsed || 0) > 6 && (dac.mode === 'DSD') !== outDsd;
-    var dacDsd = dac && dac.mode ? dac.mode === 'DSD' : outDsd;
-    // what the OPPO's own USB receiver says it is given (vidinfo's usb block): rate and DSD mode
-    var usbDsd = dac && dac.usbFormat && dac.usbFormat !== 'PCM';
-    var usb = dac && dac.usbFormat ? (usbDsd ? dac.usbDsd + (dac.usbFormat === 'DoP' ? ' DoP' : '') : 'PCM ' + tkHz(dac.usbRate) + ' kHz') : null;
-    // MQA: recognised by the OPPO's receiver, which unfolds it itself (the Zidoo sends it untouched): its rate is the
-    // decoded one, not a conversion
-    var mqa = !!(dac && dac.usbMqa && dac.usbFormat === 'PCM');
-    var usbMismatch = !!usb && !mqa && (z.elapsed || 0) > 6 && (outDsd !== usbDsd || (outDsd ? dac.usbDsd !== level : !!rate && dac.usbRate !== rate));
-    if (c.oppo.st !== 'ok') f.oppo = { v: c.oppo.v, vc: 'warn' };
-    else if (muted) f.oppo = { v: t('zd_dac_muted'), s: 'ES9038 · ' + t('zd_nothing_out'), vc: 'bad' };
-    else if (mqa) f.oppo = { v: 'MQA · ' + tkHz(dac.usbRate) + ' kHz', s: t('zd_mqa_unfold') };
-    else if (usb) f.oppo = { v: usb + (dac.usbFormat === 'DSD' && fileDsd && !usbMismatch ? ' ' + t('zd_native') : ''), s: 'ES9038 · USB',
-      vc: usbMismatch || mismatch || (fileDsd && !usbDsd) ? 'warn' : '' };
-    else f.oppo = { v: dacDsd ? level.replace(/^PCM.*/, 'DSD') + (dacDsd && fileDsd && !mismatch ? ' ' + t('zd_native') : '') : (outDsd ? 'PCM' : level),
-      s: 'ES9038 · USB', vc: mismatch || (fileDsd && !dacDsd) ? 'warn' : '' };
-    f.usbKnown = !!usb;
-    f.denon = !c.denon ? null : c.denon.st === 'ok' ? { v: dn.modeLabel || t('ch_in_analog'), s: c.denon.v } : { v: c.denon.v, vc: c.denon.st === 'off' ? '' : 'warn', off: c.denon.st === 'off' };
-    f.badge = c.oppo.st !== 'ok' ? ['bad', t('zd_b_not_usb')] : c.zidoo.st !== 'ok' ? ['warn', t('zd_b_not_usb_out')]
-      : muted ? ['bad', t('ch_b_muted')] : f.denon && f.denon.off ? ['off', t('ch_b_dn_off', 'Denon')]
-      : converted || mismatch || usbMismatch || (fileDsd && dac && (dac.mode === 'PCM' || dac.usbFormat === 'PCM')) ? ['warn', t('ch_b_converted')]
-      : mqa ? ['ok', 'MQA'] : ['ok', t('ch_b_native')];
-    if (mqa && f.zidoo && !f.zidoo.vc) f.zidoo.s = t('zd_mqa_intact');
-    // the details: each line with where it comes from
-    var src = { z: t('zd_src_zidoo'), out: t('zd_src_out'), log: t('zd_src_log'), dn: 'Denon' };
-    f.rows.push([t('zd_file'), [z.signal, z.ext === 'iso' ? 'SACD ISO' : (z.ext || '').toUpperCase()].filter(Boolean).join(' · '), src.z]);
-    f.rows.push([t('zd_r_sends'), [level, outDsd ? freq : '', converted ? t('zd_converted') : outDsd ? t('zd_native') : ''].filter(Boolean).join(' · '), src.out, converted ? 'warn' : '']);
-    if (vol.max) f.rows.push([t('zd_r_zvol'), vol.value + ' / ' + vol.max + ' · ' + t(att ? 'zd_v_att' : 'zd_v_noatt'), src.z, att ? 'warn' : '']);
-    f.rows.push([t('zd_r_dsrc'), !dac || !dac.source ? '—' : dac.source === 'USB' ? t('zd_v_usbchip') : t('zd_v_player'), src.log, dac && dac.source === 'player' ? 'warn' : '']);
-    f.rows.push([t('zd_r_usb'), mqa ? 'PCM ' + (rate ? tkHz(rate) : '?') + ' kHz MQA → ' + tkHz(dac.usbRate) + ' kHz'
-      : usb ? usb + (dac.usbFormat === 'DSD' ? ' · ' + tkHz(dac.usbRate) + ' kHz × 32' : '') : t('zd_dac_unknown'), t('zd_src_usb'), usbMismatch ? 'warn' : '']);
-    if (mqa) f.rows.push(['MQA', t('zd_mqa_auth', dac.usbMqa), t('zd_src_usb')]);
-    f.rows.push([t('zd_r_recv'), dac && dac.mode ? t('zd_v_ago', dac.mode, dac.modeAge != null ? fmtTime(dac.modeAge) : '?') : t('zd_dac_unknown'), src.log, mismatch ? 'warn' : '']);
-    f.rows.push([t('zd_r_sound'), !dac || dac.muted == null ? '—' : dac.muted ? t('zd_v_muted_for', Math.round(dac.muteAge || 0)) : t('zd_v_active'), src.log, muted ? 'bad' : '']);
-    f.rows.push([t('zd_r_ovol'), dac && dac.volume != null ? dac.volume + (dac.volume === 100 ? ' · ' + t('zd_v_noatt') : '') : '—', src.log]);
-    if (dn) f.rows.push(['Denon', [dn.modeLabel, dn.source, dn.volume != null ? (dn.mute ? t('dn_mute') : fmtDb(dn.volume)) : ''].filter(Boolean).join(' · ') || '—', src.dn, f.denon && f.denon.vc]);
-    return f;
-  }
-  function zRenderChain(box, s, z) {
-    var f = zChainFacts(s, z), key = JSON.stringify([f.file, f.zidoo, f.oppo, f.denon, f.badge]);
-    box.zFacts = f;
-    if (box.getAttribute('data-key') === key) return;
-    box.setAttribute('data-key', key);
-    function step(icon, label, x) {
-      return el('span', { 'class': 'chain-step' + (x.off ? ' off' : '') }, [el('span', { 'class': 'ic' }, [strokeSvg(CHAIN_SVG[icon])]),
-        el('span', { 'class': 'lb', text: label }), el('span', { 'class': 'v' + (x.vc ? ' ' + x.vc : ''), text: x.v || '—' }), x.s ? el('span', { 'class': 's', text: x.s }) : null]);
-    }
-    var steps = [step('src', t('zd_file'), f.file), strokeSvg(CHAIN_SVG.arrow, 'chain-arrow'), step('zidoo', 'Zidoo', f.zidoo),
-      strokeSvg(CHAIN_SVG.arrow, 'chain-arrow'), step('oppo', 'OPPO', f.oppo)];
-    if (f.denon) steps.push(strokeSvg(CHAIN_SVG.arrow, 'chain-arrow'), step('amp', 'Denon', f.denon));
-    box.replaceChildren(el('span', { 'class': 'chain-head' }, [el('span', { text: t('ch_title') }), el('span', { 'class': 'chain-badge ' + f.badge[0], text: f.badge[1] })]),
-      el('span', { 'class': 'chain-steps' }, steps));
-  }
-  // Tapping the chain: its details, each line with its source
-  function zChainSheet(anchor) {
-    var f = anchor && anchor.zFacts;
-    if (!f) return;
-    closeSheet();
-    var close = el('button', { 'class': 'x', type: 'button', 'aria-label': t('ch_close'), onclick: function () { closeSheet(true); } }, [strokeSvg(CHAIN_SVG.close)]);
-    var dl = el('dl', { 'class': 'chain-dl z-dl' });
-    f.rows.forEach(function (r) {
-      dl.append(el('dt', { text: r[0] }), el('dd', {}, [el('span', { 'class': r[3] || '', text: r[1] }), r[2] ? el('small', { text: r[2] }) : null]));
-    });
-    var box = el('div', { 'class': 'sheet chain-sheet', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('ch_title') }, [
-      el('div', { 'class': 'grab', 'aria-hidden': 'true' }),
-      el('div', { 'class': 'sheet-head' }, [el('div', { style: 'display:flex;align-items:center;gap:10px;min-width:0' }, [el('h2', { 'class': 'display', text: t('ch_title') }),
-        el('span', { 'class': 'chain-badge ' + f.badge[0], text: f.badge[1] })]), close]), dl,
-      f.usbKnown ? null : el('p', { 'class': 'z-sheet-note', text: t('zd_rate_note') })]);
-    zOpenSheet(box, anchor, close);
-  }
-  // ---- the mini player: the Zidoo's, while the OPPO plays nothing of its own
-  function zMini(m, s) {
-    var z = zst(s);
-    if (!zidooOn() || !zplaying(z) || (s && s.player && s.player !== 'zidoo')) return false;
-    m.hidden = false;
-    var key = 'z|' + [z.musicId, z.signal, !!(s.denon && s.denon.connected && s.denon.power === 'ON')].join('|');
-    if (m.getAttribute('data-key') !== key) {
-      m.setAttribute('data-key', key);
-      m.textContent = '';
-      var open = function (e) { e.stopPropagation(); location.hash = '#/now'; };
-      var btn = function (icon, label, fn, cls) { return el('button', { 'class': 'm-btn' + (cls ? ' ' + cls : ''), type: 'button', 'aria-label': label, title: label, onclick: function (e) { e.stopPropagation(); fn(); } }, [svgIcon(icon)]); };
-      var toggleBtn = function (cls) { var b = btn('play', t('play_pause'), function () { zKey('toggle'); }, cls); b.setAttribute('data-ztoggle', '1'); return b; };
-      var sub = [z.signal ? z.signal.split(' · ')[0] : null, 'Zidoo → USB → OPPO'].filter(Boolean).join(' · ');
-      var right = el('div', { 'class': 'm-wide m-right' }, [z.signal ? el('span', { 'class': 'chip acc', text: z.signal }) : null]);
-      if (s.denon && s.denon.connected && s.denon.power === 'ON') {
-        var r = el('input', { id: 'm-vol', type: 'range', min: '-70', max: String(s.denon.maxVolume), step: '0.5', 'aria-label': t('dn_volume'), style: 'max-width:130px' });
-        r.value = String(s.denon.volume != null ? s.denon.volume : -40); fillRange(r);
-        r.addEventListener('input', function () { volDragging = true; fillRange(r); });
-        r.addEventListener('change', function () { denon({ volume: +r.value }).then(function () { setTimeout(function () { volDragging = false; }, 1200); }); });
-        r.addEventListener('click', function (e) { e.stopPropagation(); });
-        right.append(svgIcon('volUp'), r);
-      }
-      m.append(
-        el('div', { onclick: open }, [zcover(z.album || z.title, zimg('album', z.albumId))]),
-        el('div', { 'class': 'm-text', onclick: open }, [el('div', { 'class': 'm-title', text: z.title }), el('div', { 'class': 'm-sub', text: sub })]),
-        el('div', { 'class': 'm-wide m-center' }, [
-          el('div', { 'class': 'm-transport' }, [btn('prev', t('prev'), function () { zKey('prev'); }), toggleBtn('big'), btn('next', t('next'), function () { zKey('next'); })]),
-          el('div', { 'class': 'm-seek mono' }, [el('span', { id: 'zm-pos' }), el('span', { 'class': 'bar' }, [el('i', { id: 'zm-bar' })]), el('span', { id: 'zm-dur' })])]),
-        right,
-        el('span', { 'class': 'm-narrow' }, [toggleBtn('')]),
-        el('span', { 'class': 'm-narrow' }, [btn('next', t('next'), function () { zKey('next'); })]),
-        el('div', { 'class': 'm-prog' }, [el('i', { id: 'zm-prog-i' })]));
-      m.onclick = function () { if (window.matchMedia('(max-width: 979px)').matches) location.hash = '#/now'; };
-    }
-    return true;
-  }
-  // Each status: what shows the Zidoo follows it (home card, now playing, mini player's progress, current track)
-  function zLive(s) {
-    if (!zidooOn()) return;
-    var z = zst(s);
-    if (ZH) zHomeLive(s);
-    if (ZN) zNowLive(s);
-    if (!zplaying(z)) return;
-    var p = z.duration ? Math.min(100, z.elapsed / z.duration * 100) : 0;
-    ['zm-prog-i', 'zm-bar'].forEach(function (id) { var n = $(id); if (n) n.style.width = p + '%'; });
-    var pos = $('zm-pos'), dur = $('zm-dur'); if (pos) pos.textContent = fmtTime(z.elapsed); if (dur) dur.textContent = fmtTime(z.duration);
-    Array.prototype.forEach.call(document.querySelectorAll('[data-zbar]'), function (n) { n.style.width = p + '%'; });
-    Array.prototype.forEach.call(document.querySelectorAll('[data-ztime]'), function (n) { n.textContent = fmtTime(z.elapsed) + ' / ' + fmtTime(z.duration); });
-    Array.prototype.forEach.call(document.querySelectorAll('[data-ztoggle]'), function (b) { b.replaceChildren(svgIcon(z.state === 'PLAY' ? 'pause' : 'play')); });
-    Array.prototype.forEach.call(document.querySelectorAll('.trow[data-zid]'), function (r) { r.classList.toggle('cur', String(r.getAttribute('data-zid')) === String(z.musicId)); });
-  }
-  // The tab's navigation: albums, artists (with their numbers), search
-  function zTotals() {
-    if (ZD.totals) return Promise.resolve(ZD.totals);
-    return Promise.all([zAlbums('new', 0, 24), zapi('artists?count=1')]).then(function (r) { ZD.totals = { albums: r[0].total, artists: r[1].total }; return ZD.totals; });
-  }
-  function zNav(active) {
-    var box = el('div', { 'class': 'pills z-nav', role: 'tablist', 'aria-label': 'Zidoo' });
-    function draw(tot) {
-      box.replaceChildren.apply(box, [['albums', t('albums'), tot && tot.albums], ['artists', t('artists'), tot && tot.artists], ['search', t('search'), null]].map(function (x) {
-        return el('a', { 'class': 'pill', role: 'tab', href: '#/zidoo/' + x[0], 'aria-selected': String(active === x[0]) }, [x[1], x[2] != null ? el('small', { text: nf(x[2]) }) : null]);
-      }));
-    }
-    draw(ZD.totals);
-    if (!ZD.totals) zTotals().then(draw).catch(function () { /* without the numbers */ });
-    return box;
-  }
-  function zArtistPic(p) {
-    var box = el('div', { 'class': 'pp' }, [el('span', { 'class': 'ini', text: initials(p.name) })]);
-    var img = el('img', { src: zimg('artist', p.id), alt: '', loading: 'lazy', decoding: 'async' });
-    img.addEventListener('error', function () { img.remove(); });
-    box.appendChild(img);
-    return box;
-  }
-  function zArtistCard(p) { return el('a', { 'class': 'pcard', href: '#/zidoo/artist/' + p.id }, [zArtistPic(p), el('span', { 'class': 't', text: p.name })]); }
-  function zViewHome(main) {
-    setTitle('Zidoo');
-    var z = zst();
-    tidalBackdrop(z && z.albumId ? zimg('album', z.albumId) : null);
-    ZH = { dev: el('div'), resume: el('div'), key: null };
-    var shelf = el('div', { 'class': 'shelf' });
-    main.append(el('section', {}, [el('div', { 'class': 'hello-row' }, [el('h1', { 'class': 'page-h display', text: 'Zidoo' }),
-      headerBtn('power', t('zd_device'), function () { zDeviceSheet(this); })])]),
-      zNav(''), ZH.dev, ZH.resume);
-    section(main, t('zd_recent'), shelf, { action: [t('zd_all'), function () { ZD.sort = 'new'; location.hash = '#/zidoo/albums'; }] });
-    zHomeLive(lastStatus);
-    zdevice(true).then(function () { zHomeLive(lastStatus, true); }).catch(function () { /* drawn without */ });
-    zAlbums('new', 0, 24).then(function (r) { shelf.replaceChildren.apply(shelf, r.items.map(zAlbumCard)); })
-      .catch(function (e) { shelf.replaceChildren(el('div', { 'class': 'empty', text: zerr(e) })); });
-  }
-  function zViewAlbums(main) {
-    setTitle(t('albums')); ambient();
-    var grid = el('div', { 'class': 'grid' }), more = el('button', { 'class': 'btn z-more', type: 'button', text: t('zd_more'), hidden: true });
-    var pills = el('div', { 'class': 'chips-row' }, ['new', 'az', 'year'].map(function (k) {
-      return el('button', { 'class': 'chip' + (ZD.sort === k ? ' acc' : ''), type: 'button', 'aria-pressed': String(ZD.sort === k), text: t('zd_sort_' + k),
-        onclick: function () { ZD.sort = k; try { localStorage.setItem('zidoo-sort', k); } catch (e) { /* no storage */ } refresh(); } });
-    }));
-    main.append(el('h1', { 'class': 'page-h display', text: 'Zidoo' }), zNav('albums'), pills, el('div', { 'class': 'z-count' }), grid, more);
-    var at = 0, n = 60;
-    function page() {
-      more.disabled = true;
-      zAlbums(ZD.sort, at, n).then(function (r) {
-        r.items.forEach(function (a) { grid.appendChild(zAlbumCard(a)); });
-        at += r.items.length; more.hidden = at >= r.total; more.disabled = false;
-      }).catch(function (e) { more.disabled = false; toast(zerr(e), true); });
-    }
-    more.onclick = page;
-    page();
-  }
-  function zViewArtists(main) {
-    setTitle(t('artists')); ambient();
-    var grid = el('div', { 'class': 'grid people' }, [el('div', { 'class': 'empty', text: t('loading') })]);
-    main.append(el('h1', { 'class': 'page-h display', text: 'Zidoo' }), zNav('artists'), el('div', { 'class': 'z-count' }), grid);
-    (ZD.artists ? Promise.resolve(ZD.artists) : zapi('artists?count=500').then(function (r) { ZD.artists = r; return r; })).then(function (r) {
-      grid.replaceChildren.apply(grid, r.items.map(zArtistCard));
-    }).catch(function (e) { grid.replaceChildren(el('div', { 'class': 'empty', text: zerr(e) })); });
-  }
-  function zViewArtist(main, id) {
-    ambient();
-    var grid = el('div', { 'class': 'grid' }), name = el('h1', { 'class': 'page-h display', text: '…' });
-    var known = ZD.artists && ZD.artists.items.filter(function (p) { return String(p.id) === String(id); })[0];
-    var head = el('div', { 'class': 'z-ahead' }, [zArtistPic({ id: id, name: known ? known.name : '?' }), el('div', {}, [name, el('div', { 'class': 'mono help z-acount' })])]);
-    main.append(head, grid);
-    zapi('artist/' + id).then(function (r) {
-      var n = (known && known.name) || (r.items[0] && r.items[0].artist) || '';
-      name.textContent = n; setTitle(n);
-      head.querySelector('.ini').textContent = initials(n);
-      head.querySelector('.z-acount').textContent = plural(r.items.length, 'one_album', 'n_albums');
-      r.items.forEach(function (a) { grid.appendChild(zAlbumCard(a)); });
-      if (!r.items.length) grid.appendChild(el('div', { 'class': 'empty', text: t('no_result') }));
-    }).catch(function (e) { grid.appendChild(el('div', { 'class': 'empty', text: zerr(e) })); });
-  }
-  function zTrackRow(tr, onplay) {
-    var row = el('button', { 'class': 'lrow', type: 'button', 'data-zid': tr.id, onclick: function () { onplay(row); } }, [
-      zcover(tr.album || tr.title, zimg('album', tr.albumId)),
-      el('span', { 'class': 'tx' }, [el('span', { 'class': 't1', text: tr.title }), el('span', { 'class': 't2', text: [tr.artist, tr.album].filter(Boolean).join(' · ') })]),
-      el('span', { 'class': 'end' }, [tr.signal ? tspec(tr.signal.split(' · ')[0]) : null, el('span', { 'class': 'mono', text: fmtTime(tr.duration) })])]);
-    return row;
-  }
-  function zViewSearch(main, q) {
-    setTitle(t('search')); ambient();
-    var input = el('input', { type: 'search', value: q, placeholder: t('zd_search_ph'), 'aria-label': t('search'), enterkeyhint: 'search' });
-    var form = el('form', { 'class': 'z-search', onsubmit: function (e) { e.preventDefault(); var v = input.value.trim(); if (v) location.hash = '#/zidoo/search/' + encodeURIComponent(v); } }, [svgIcon('search'), input]);
-    var kinds = el('div', { 'class': 'chips-row' }), box = el('div');
-    main.append(el('h1', { 'class': 'page-h display', text: 'Zidoo' }), zNav('search'), form, kinds, box);
-    if (!q) { input.focus(); return; }
-    box.appendChild(el('div', { 'class': 'empty', text: t('loading') }));
-    zapi('search?q=' + encodeURIComponent(q)).then(function (r) {
-      var counts = { all: r.albums.length + r.artists.length + r.tracks.length, albums: r.albums.length, artists: r.artists.length, tracks: r.tracks.length };
-      function draw() {
-        var k = ZD.skind || 'all';
-        kinds.replaceChildren.apply(kinds, [['all', t('zd_s_all')], ['albums', t('albums')], ['artists', t('artists')], ['tracks', t('tracks')]].map(function (x) {
-          return el('button', { 'class': 'chip' + (k === x[0] ? ' acc' : ''), type: 'button', 'aria-pressed': String(k === x[0]), disabled: counts[x[0]] ? null : true,
-            onclick: function () { ZD.skind = x[0]; draw(); } }, [x[1], el('small', { 'class': 'mono', text: ' ' + counts[x[0]] })]);
-        }));
-        box.textContent = '';
-        if (!counts.all) { box.appendChild(el('div', { 'class': 'empty', text: t('no_result') })); return; }
-        if (r.albums.length && (k === 'all' || k === 'albums')) section(box, t('albums'), el('div', { 'class': k === 'all' ? 'shelf' : 'grid' }, r.albums.map(zAlbumCard)));
-        if (r.artists.length && (k === 'all' || k === 'artists')) section(box, t('artists'), el('div', { 'class': k === 'all' ? 'shelf people' : 'grid people' }, r.artists.map(zArtistCard)));
-        if (r.tracks.length && (k === 'all' || k === 'tracks')) section(box, t('tracks'), el('div', {}, r.tracks.map(function (tr) {
-          return zTrackRow(tr, function (row) { zStart({ id: tr.albumId, tracks: [tr] }, 0, null, row, true); });
-        })));
-      }
-      draw();
-    }).catch(function (e) { box.replaceChildren(el('div', { 'class': 'empty', text: zerr(e) })); });
-  }
-  // ---- now playing on the Zidoo
-  var Z_LOOP = { order: ['repeat', 'zd_loop_order'], all: ['repeat', 'zd_loop_all'], one: ['repeat_one', 'zd_loop_one'], shuffle: ['shuffle', 'zd_loop_shuffle'] };
-  function zLoopNext(mode) { var m = ['order', 'all', 'one', 'shuffle']; return m[(m.indexOf(mode) + 1) % m.length]; }
-  function zViewNow(main) {
-    setTitle(t('zd_now'));
-    var tool = function (icon, label, fn, path) { return el('button', { 'class': 'tool', type: 'button', 'aria-label': label, title: label, onclick: fn }, [svgIcon(icon, path)]); };
-    ZN = { cover: el('div', { 'class': 'np-cover' }), title: el('h1', { 'class': 'np-title display' }), sub: el('div', { 'class': 'np-sub' }),
-      specs: el('div', { 'class': 'np-specs' }), out: el('section', { 'class': 'out', hidden: true }),
-      chain: el('button', { 'class': 'chain', type: 'button', 'aria-label': t('ch_open'), onclick: function () { zChainSheet(ZN.chain); } }),
-      range: el('input', { type: 'range', min: '0', max: '1', step: '1', value: '0', 'aria-label': t('seek') }),
-      elapsed: el('span', { text: '0:00' }), total: el('span', { text: '' }),
-      toggle: el('button', { 'class': 't-btn t-main', type: 'button', 'aria-label': t('play_pause'), onclick: function () { zKey('toggle'); } }, [svgIcon('play')]),
-      loop: el('button', { 'class': 'tool z-loop', type: 'button', onclick: function () {
-        var z = zst(), next = zLoopNext(z && z.loop);
-        zapi('loop', { mode: next }).then(function () { toast(t(Z_LOOP[next][1])); setTimeout(poll, 600); }).catch(function (e) { toast(zerr(e), true); });
-      } }),
-      empty: el('div', { 'class': 'empty', text: t('zd_nothing') }), key: null, seeking: false };
-    ZN.range.addEventListener('input', function () { ZN.seeking = true; ZN.elapsed.textContent = fmtTime(+ZN.range.value); fillRange(ZN.range); });
-    ZN.range.addEventListener('change', function () {
-      zapi('seek', { position: +ZN.range.value }).catch(function (e) { toast(zerr(e), true); }).then(function () { ZN && (ZN.seeking = false); setTimeout(poll, 700); });
-    });
-    ZN.body = el('div', { 'class': 'np-wrap' }, [el('div', { style: 'display:flex;justify-content:center' }, [ZN.cover]), el('div', { 'class': 'np' }, [
-      ZN.title, ZN.sub, ZN.specs, ZN.chain,
-      el('div', { 'class': 'np-seek' }, [ZN.range, el('div', { 'class': 'np-times mono' }, [ZN.elapsed, ZN.total])]),
-      el('div', { 'class': 'np-transport' }, [
-        el('button', { 'class': 't-btn t-side', type: 'button', 'aria-label': t('stop'), title: t('stop'), onclick: function () { zKey('stop'); } }, [svgIcon('stop', 'M5 5h14v14H5z')]),
-        el('button', { 'class': 't-btn', type: 'button', 'aria-label': t('prev'), onclick: function () { zKey('prev'); } }, [svgIcon('prev')]), ZN.toggle,
-        el('button', { 'class': 't-btn', type: 'button', 'aria-label': t('next'), onclick: function () { zKey('next'); } }, [svgIcon('next')]),
-        el('a', { 'class': 't-btn t-side', href: '#/zidoo/queue', 'aria-label': t('q_title'), title: t('q_title') }, [svgIcon('queue')])]),
-      el('div', { 'class': 'np-tools' }, [ZN.loop]), ZN.out])]);
-    main.append(ZN.empty, ZN.body);
-    zNowLive(lastStatus);
-    zdevice().catch(function () { /* the chain without the output */ });
-    poll();
-  }
-  function zNowLive(s) {
-    if (!ZN || !document.body.contains(ZN.body)) { ZN = null; return; }
-    var z = zst(s), on = zplaying(z);
-    ZN.empty.hidden = on; ZN.body.hidden = !on;
-    if (!on) return;
-    var key = [z.musicId, z.albumId, z.artistId].join('|');
-    if (ZN.key !== key) {
-      ZN.key = key;
-      ZN.cover.replaceChildren(zcover(z.album || z.title, zimg('album', z.albumId, true), { eager: true }));
-      ZN.title.textContent = z.title;
-      ZN.sub.replaceChildren.apply(ZN.sub, [z.artistId ? el('a', { href: '#/zidoo/artist/' + z.artistId, text: z.artist }) : document.createTextNode(z.artist || ''),
-        z.album ? document.createTextNode(' — ') : null, z.album ? el('a', { href: '#/zidoo/album/' + z.albumId, text: z.album }) : null].filter(Boolean));
-      tidalBackdrop(zimg('album', z.albumId));
-      ZN.specs.replaceChildren.apply(ZN.specs, (z.signal || '').split(' · ').filter(Boolean).map(function (x, k) { return tspec(x, k ? '' : 'acc'); })
-        .concat([tspec(z.ext === 'iso' ? 'SACD ISO' : (z.ext || '').toUpperCase()), tspec('Zidoo')]).filter(function (n) { return n.textContent; }));
-    }
-    zRenderChain(ZN.chain, s, z);
-    renderOutput(s, ZN.out);
-    if (!ZN.seeking) {
-      ZN.range.max = String(Math.max(1, Math.round(z.duration || 0))); ZN.range.value = String(Math.round(z.elapsed || 0)); fillRange(ZN.range);
-      ZN.elapsed.textContent = fmtTime(z.elapsed); ZN.total.textContent = z.duration ? '−' + fmtTime(Math.max(0, z.duration - z.elapsed)) : '';
-    }
-    ZN.toggle.replaceChildren(svgIcon(z.state === 'PLAY' ? 'pause' : 'play'));
-    var lm = Z_LOOP[z.loop] || Z_LOOP.order;
-    ZN.loop.replaceChildren(svgIcon(lm[0], ICONS[lm[0]]), el('span', { text: t(lm[1]) }));
-    ZN.loop.setAttribute('aria-pressed', String(!!z.loop && z.loop !== 'order'));
-    ZN.loop.setAttribute('aria-label', t('zd_loop') + ' : ' + t(lm[1]));
-  }
-  // ---- its play queue: a tap jumps to a track
-  function zViewQueue(main) {
-    setTitle(t('q_title')); ambient();
-    var list = el('div', { 'class': 'z-queue' }, [el('div', { 'class': 'empty', text: t('loading') })]);
-    main.append(el('h1', { 'class': 'page-h display', text: t('q_title') }), el('div', { 'class': 'mono help z-count' }), list);
-    zapi('queue?count=300').then(function (r) {
-      main.querySelector('.z-count').textContent = 'Zidoo · ' + tnTracks(r.total);
-      if (!r.items.length) { list.replaceChildren(el('div', { 'class': 'empty', text: t('zd_nothing') })); return; }
-      var z = zst();
-      list.replaceChildren.apply(list, r.items.map(function (tr, i) {
-        var row = zTrackRow(tr, function () {
-          zapi('queue', { index: r.start + i, track: tr.id }).then(function () { setTimeout(poll, 800); }).catch(function (e) { toast(zerr(e), true); });
-        });
-        if (z && z.musicId === tr.id) row.classList.add('cur');
-        return row;
-      }));
-      var cur = list.querySelector('.cur'); if (cur) cur.scrollIntoView({ block: 'center' });
-    }).catch(function (e) { list.replaceChildren(el('div', { 'class': 'empty', text: zerr(e) })); });
-  }
-  // ---- output and power
-  function zDeviceSheet(anchor) {
-    closeSheet();
-    var close = el('button', { 'class': 'x', type: 'button', 'aria-label': t('ch_close'), onclick: function () { closeSheet(true); } }, [strokeSvg(CHAIN_SVG.close)]);
-    var body = el('div', { 'class': 'z-sheet-body' }, [el('div', { 'class': 'empty', text: t('loading') })]);
-    var title = el('h2', { 'class': 'display', text: 'Zidoo' });
-    var box = el('div', { 'class': 'sheet z-sheet', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('zd_device') }, [
-      el('div', { 'class': 'grab', 'aria-hidden': 'true' }), el('div', { 'class': 'sheet-head' }, [title, close]), body]);
-    zOpenSheet(box, anchor, close);
-    function item(icon, label, sub, fn, cls) {
-      return el('button', { 'class': 'sheet-it z-it' + (cls ? ' ' + cls : ''), type: 'button', onclick: fn }, [svgIcon(icon),
-        el('span', { 'class': 'tx' }, [el('span', { 'class': 't1', text: label }), sub ? el('span', { 'class': 't2', text: sub }) : null])]);
-    }
-    function draw(d) {
-      title.textContent = d.model || 'Zidoo';
-      var kids = [];
-      if (d.on) {
-        kids.push(el('h3', { 'class': 'z-h', text: t('zd_output') }));
-        kids.push(el('div', { 'class': 'z-outs', role: 'radiogroup', 'aria-label': t('zd_output') }, (d.outputs || []).map(function (o) {
-          return el('button', { 'class': 'z-out', type: 'button', role: 'radio', 'aria-checked': String(d.current === o.tag), disabled: o.enabled ? null : true,
-            onclick: function () {
-              zapi('output', { tag: o.tag }).then(function (r) { ZD.dev = Object.assign({}, ZD.dev, r); ZD.devAt = Date.now(); draw(ZD.dev); poll(); })
-                .catch(function (e) { toast(zerr(e), true); });
-            } }, [el('span', { text: zOutName(o.tag) })]);
-        })));
-        if (d.current === 'USB' && d.device) kids.push(el('div', { 'class': 'z-dac' }, [el('span', { 'class': 't1', text: d.device }),
-          el('span', { 'class': 't2 mono', text: (d.facts || []).filter(function (f) { return !/nom|name|vid/i.test(f[0]); }).map(function (f) { return f[1]; }).join(' · ') })]));
-        else kids.push(el('p', { 'class': 'z-note', text: t('zd_out_note') }));
-      }
-      kids.push(el('h3', { 'class': 'z-h', text: t('zd_power') }));
-      var c = zchain(lastStatus);
-      if (!c.ready) kids.push(item('power', t('zd_all_on'), t('zd_all_on_sub'), function () { closeSheet(); zScene('on'); }));
-      kids.push(item('power', t('zd_all_off'), t('zd_all_off_sub'), function () { closeSheet(); zScene('off'); }, 'z-danger'));
-      kids.push(item('album', t('zd_back_oppo'), t('zd_back_oppo_sub'), function () { closeSheet(); zScene('oppo'); }));
-      if (d.on) {
-        kids.push(item('restart', t('zd_reboot'), null, function () {
-          closeSheet(); actionBar(t('zd_reboot_ask'), t('zd_reboot'), function () { zapi('power', { action: 'reboot' }).then(function () { toast(t('zd_rebooting')); }).catch(function (e) { toast(zerr(e), true); }); });
-        }));
-        kids.push(el('div', { 'class': 'z-timer' }, [el('span', { 'class': 't1', text: t('zd_timer') }), el('div', { 'class': 'chips-row' }, [0, 30, 60, 90, 120].map(function (m) {
-          return el('button', { 'class': 'chip' + (d.timer === m ? ' acc' : ''), type: 'button', 'aria-pressed': String(d.timer === m), text: m ? (m < 120 ? m + ' min' : '2 h') : t('zd_timer_off'),
-            onclick: function () { zapi('power', { action: 'timer', minutes: m }).then(function () { d.timer = m; draw(d); }).catch(function (e) { toast(zerr(e), true); }); } });
-        }))]));
-      } else kids.push(el('p', { 'class': 'z-note', text: t('zd_is_off') }));
-      body.replaceChildren.apply(body, kids);
-    }
-    zdevice(true).then(draw).catch(function () { draw({ on: false }); });
-  }
   // The mini player's progress: from the last status, moved on smoothly while playing (as the playing screen's bar)
   var MLIVE = null;
   function drawMini(pos, total) {
@@ -7171,7 +6492,6 @@ body:has(#mini:not([hidden])) .save-bar { bottom: calc(146px + env(safe-area-ins
   function renderMini(s) {
     var m = $('mini');
     var active = s && !srcInput(s) && (s.state === 'PLAY' || s.state === 'PAUSE' || (s.now && s.state && !/^ER/.test(s.state)));
-    if (!active && zMini(m, s)) { var zside = $('side-device'); if (zside) swapDevice(zside, true); return; }
     m.hidden = !active;
     var side = $('side-device'); if (side) swapDevice(side, true);
     if (!active) return;
@@ -7224,15 +6544,12 @@ body:has(#mini:not([hidden])) .save-bar { bottom: calc(146px + env(safe-area-ins
   function renderNow(s) {
     var before = lastStatus;
     lastStatus = s;
-    // Android app: lock-screen / notification controls follow the player (the Zidoo's, in the OPPO's fields, when it plays)
-    if (s && window.OppoMusic && OppoMusic.status) { try { OppoMusic.status(JSON.stringify(s.media ? Object.assign({}, s, s.media) : s)); } catch (e) { /* bridge gone */ } }
-    // the playing screen shows who plays: switched when that changes
-    if (s && /^#\/?now$/.test(location.hash) && NOW_KIND && (s.player === 'zidoo' ? 'zidoo' : 'oppo') !== NOW_KIND) { lastStatus = s; refresh(); }
+    // Android app: lock-screen / notification controls follow the player
+    if (s && window.OppoMusic && OppoMusic.status) { try { OppoMusic.status(JSON.stringify(s)); } catch (e) { /* bridge gone */ } }
     renderMini(s);
     renderSoundAlert(s);
     markCurrent();
     renderNowView(s);
-    zLive(s);
     queueWatch(s);
     sourceDraw();
     // Home: the device card and the resume/now card follow the player
@@ -7247,9 +6564,8 @@ body:has(#mini:not([hidden])) .save-bar { bottom: calc(146px + env(safe-area-ins
     clearTimeout(pollTimer);
     if (document.hidden) return;
     api('status').then(renderNow).catch(function () { renderNow(null); }).then(function () {
-      var playing = lastStatus && (lastStatus.state === 'PLAY' || lastStatus.state === 'PAUSE' || zplaying(lastStatus.zidoo));
-      var scene = lastStatus && lastStatus.zidoo && lastStatus.zidoo.scene && !lastStatus.zidoo.scene.done;
-      pollTimer = setTimeout(poll, scene ? 1200 : playing ? 2000 : 6000);
+      var playing = lastStatus && (lastStatus.state === 'PLAY' || lastStatus.state === 'PAUSE');
+      pollTimer = setTimeout(poll, playing ? 2000 : 6000);
     });
   }
   document.addEventListener('visibilitychange', function () { if (!document.hidden) poll(); });
