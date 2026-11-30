@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- The player bar at the bottom (wide screens) has a Stop button
+- Fix: an album with a disc image and loose tracks did not open ("Failed to fetch")
+- Fix: the setup assistant's welcome read "A Raspberry Pi 4 or 5" instead of "What you need"
+- The texts name jb_overlay, not the jailbreak, where SSH, Telnet and the root password come from it
+
 ## 1.0.2-beta — 2026-12-01
 
 - Android app 1.0.2-beta: notifications for a new version of OPPO USB Music (the app and the USB player), a new Android app, and the OPPO's patch failing to update itself; the phone asks its server every 3 hours, touching one opens Settings › Updates

@@ -27,12 +27,21 @@ path down to the OPPO's DAC, and drives the OPPO, the amplifier and the volume.
   or off in one tap; Pure Audio; the OPPO's remote.
 - **Phones**: the Android app adds lock-screen controls and the phone's **volume keys**. Optional AirPlay, Spotify
   Connect and UPnP renderers on the USB player play through the same chain.
-- **Installs itself.** Prepare the Raspberry Pi's SD card with Raspberry Pi Imager, plug the Pi in, then in the app:
-  *Install a USB player*. The app finds the Pi on your network, checks it, finds your music share and installs
-  everything in about five minutes (MPD with SACD support comes ready-built). The Android app finds the server by
-  itself too: no terminal, no address to type.
-- **Keeps itself up to date.** The app checks for new versions once a day and says so on the home page; one button
-  updates the app and the USB player.
+- **Installs itself.** On first opening, an assistant goes through the whole setup:
+  - it finds the OPPO and the amplifier on your network and checks the OPPO's IP control;
+  - it installs the OPPO's player patch, over the network when jb_overlay and its SSH server are there, or as a ready
+    USB stick;
+  - it installs the Raspberry Pi: finds it, checks it, finds your music share (NFS or SMB) and installs everything in
+    about three minutes (MPD with SACD support comes ready-built);
+  - it writes the OPPO's USB DAC 7.1 firmware through the Pi in one tap (and can go back to OPPO's own);
+  - it ends with a test of the 8 channels, speaker by speaker.
+
+  No terminal, almost nothing to type. The Android app finds the server by itself too.
+- **Keeps itself up to date.** The app, the USB player and the OPPO's patch update with one button (the patch even by
+  itself, at the OPPO's start). The Android app tells you with a notification when a new version is out.
+- **Nothing of the music lost at the start.** The OPPO keeps its outputs muted for about 3.5 s when a USB stream
+  starts: the USB player plays a few seconds of silence first, so the music starts at its very beginning. A pause keeps
+  the stream open: playing again is immediate.
 - English and French.
 
 ## How it fits together
@@ -49,36 +58,37 @@ path down to the OPPO's DAC, and drives the OPPO, the amplifier and the volume.
 
 ## What you need
 
-- **An OPPO UDP-205** (the UDP-203 has no USB DAC) running the multichannel USB firmware
-  [OPPO UDP-205 USB DAC 7.1](https://github.com/run51/oppo-udp205-usb-dac-7.1), and its player patch for channels
-  3–8 (jailbroken player). The patch also brings `vidinfo`, which the signal path reads.
+- **An OPPO UDP-205** (the UDP-203 has no USB DAC), **jailbroken**. The app then installs the multichannel USB
+  firmware [OPPO UDP-205 USB DAC 7.1](https://github.com/run51/oppo-udp205-usb-dac-7.1) and its player patch for
+  channels 3–8 (which also brings `vidinfo`, read by the signal path). With **jb_overlay** and its SSH server, the
+  patch installs over the network; without, from a USB stick the app prepares.
 - **A USB player**: a Raspberry Pi 4 or 5 (2 GB is plenty; give it a heatsink) or any small 64-bit computer, with
   Raspberry Pi OS Lite 64-bit or Debian 13 or later,
   on Ethernet, plugged into the OPPO's USB DAC input.
 - **A server for the app**: any Docker host that sees your music (a NAS, Unraid: a template is included).
-- **Your music shared read-only** (NFS or SMB) so the USB player reads the same folder.
+- **Your music shared** (NFS or SMB) so the USB player reads the same folder, read only. SMB is the better choice when
+  the disk is NTFS or an Unraid user share: NFS loses files on those now and then.
 - Optional: a Denon amplifier (RS-232 bridge or IP control), a Tidal account.
 
 ## Installation
 
-1. **The OPPO**: install the USB DAC firmware and the player patch from the
-   [firmware's release](https://github.com/run51/oppo-udp205-usb-dac-7.1/releases/latest) (all-in-one zip).
-2. **The server**: on Unraid, in its terminal,
+1. **The server**: on Unraid, in its terminal,
    `wget -qO- https://raw.githubusercontent.com/run51/oppo-usb-music/main/server/install.sh | sh` installs the app
    and adds its Docker template (Docker → Add Container → "oppo-usb-music"); elsewhere,
    run `python:3.13-alpine` with this repository's `server/` folder on `/app` and its `player/` folder on
-   `/app/player`, your music on `/music` and a data folder on `/data` (`python /app/server.py`, port 8098). Then open
-   the page: the settings are there.
-3. **The USB player**: with [Raspberry Pi Imager](https://www.raspberrypi.com/software/), write Raspberry Pi OS Lite
-   (64-bit) to the SD card, choosing a user name and a password and enabling SSH; plug the Pi into your network and
-   into the OPPO's USB DAC input and switch it on. Then, in the app: **Settings > USB player > Install a USB player**.
-   The app finds the Pi on the network, checks it, finds your music share and installs everything (about five
-   minutes, MPD with SACD support comes ready-built). To do it by hand instead: `player/install.sh`, see
+   `/app/player`, your music on `/music` and a data folder on `/data` (`python /app/server.py`, port 8098).
+2. **Open the page: the setup assistant does the rest.** The OPPO (found on the network, IP control checked, player
+   patch installed), your music, the volume, the USB player, the OPPO's USB DAC firmware and the test of the 8
+   channels. The one thing done outside the app: write Raspberry Pi OS Lite (64-bit) to the Pi's SD card with
+   [Raspberry Pi Imager](https://www.raspberrypi.com/software/), choosing a user name and a password and enabling SSH;
+   the assistant says when. To install the USB player by hand instead: `player/install.sh`, see
    [`player/README.md`](player/README.md).
-4. **The Android app** (optional): the APK comes with each release.
+3. **The Android app** (optional): the APK comes with each release. It finds the server by itself and tells you of new
+   versions.
 
-**Updates**: the app checks GitHub once a day. A new version shows on the home page and in **Settings > Updates**,
-where one button updates the app and the USB player (the Android app: a new APK to download).
+**Updates**: the app checks GitHub once a day. A new version shows on the home page, in **Settings > Updates** and as
+a notification on the Android app; one button updates the app and the USB player (the Android app: a new APK to
+download). The OPPO's patch updates itself at the OPPO's start.
 
 ## Screenshots
 
@@ -95,11 +105,18 @@ On a phone:
 | ![Home](docs/screenshots/phone-home.jpg) | ![Now playing](docs/screenshots/phone-now-playing.jpg) | ![Signal path](docs/screenshots/phone-signal-chain.jpg) | ![SACD album](docs/screenshots/phone-album-sacd.jpg) |
 | ![Library](docs/screenshots/phone-library.jpg) | ![Radio](docs/screenshots/phone-radio.jpg) | ![Remote](docs/screenshots/phone-remote.jpg) | ![Equalizer](docs/screenshots/phone-equalizer.jpg) |
 
+The first setup: the assistant, the OPPO's player patch installed from the app, its USB DAC firmware written through
+the Pi, the test of the 8 channels:
+
+| | | | |
+|---|---|---|---|
+| ![Welcome](docs/screenshots/phone-setup-welcome.jpg) | ![The OPPO and its player patch](docs/screenshots/phone-setup-oppo.jpg) | ![Writing the USB DAC firmware](docs/screenshots/phone-setup-firmware.jpg) | ![Test of the 8 channels](docs/screenshots/phone-setup-channels.jpg) |
+
 Installing the USB player from the app, and updates:
 
 | | | | |
 |---|---|---|---|
-| ![Finding the Pi](docs/screenshots/phone-install-find.jpg) | ![Checks, music share, renderers](docs/screenshots/phone-install-setup.jpg) | ![Installing](docs/screenshots/phone-install-progress.jpg) | ![A new version](docs/screenshots/phone-update.jpg) |
+| ![Finding the Pi](docs/screenshots/phone-install-find.jpg) | ![Checks, music share, renderers](docs/screenshots/phone-install-setup.jpg) | ![Installing](docs/screenshots/phone-install-progress.jpg) | ![Updates](docs/screenshots/phone-update.jpg) |
 
 ## Credits
 
