@@ -9470,7 +9470,8 @@ class Updates:
                 "player": {"version": pv, "host": saved.get("host") or SETTINGS["pi_host"] or None,
                            "installed_by_app": bool(saved.get("host")), "key": bool(saved.get("updates")),
                            "behind": player_behind},
-                "job": dict(cls.job), "setup": {k: PlayerSetup.state.get(k) for k in ("phase", "step", "steps", "done_steps", "error")}}
+                "job": dict(cls.job), "setup": {k: PlayerSetup.state.get(k) for k in ("phase", "step", "steps", "done_steps", "error")},
+                "oppo_patch": dict(OppoPatch.view(), oppo=bool(OPPO_HOST))}
 
     @classmethod
     def apply(cls, what, password=None):
@@ -9631,6 +9632,39 @@ class OppoPatch:
             except Exception as ex:          # noqa: BLE001 - kept as it was
                 log("player patch: not refreshed:", repr(ex))
                 return cls.meta()
+
+    @classmethod
+    def record(cls, query, client_ip, event):
+        """What the patch says of itself (its update.sh, at the player's start): version, channels 3-8, and how an
+        update went. Shown in Settings > Updates and Installation."""
+        q = urllib.parse.parse_qs(query)
+        val = lambda k: re.sub(r"[^\w .:()+\-/,]", "", (q.get(k) or [""])[0])[:200]
+        rep = {"ip": client_ip, "version": val("have") or None, "mchfix": val("mchfix") or None, "event": event,
+               "to": val("to") or None, "result": val("result") or None, "at": int(time.time())}
+        if event == "updated" and rep["to"]:
+            rep["version"] = rep["to"]
+        old = read_json_file(os.path.join(cls.DIR, "report.json"), {}) or {}
+        history = ([dict((k, old.get(k)) for k in ("version", "event", "to", "result", "at"))] if old.get("at") else []) + (old.get("history") or [])
+        rep["history"] = history[:10]
+        if event == "check" and old.get("event") in ("updated", "failed") and time.time() - (old.get("at") or 0) < 600:
+            rep["event"], rep["to"], rep["result"] = old["event"], old.get("to"), old.get("result")   # keep the outcome a while
+        write_json_file(os.path.join(cls.DIR, "report.json"), rep)
+        if event != "check":
+            log("player patch on the OPPO: %s %s → %s: %s" % (event, val("have"), rep["to"], rep["result"]))
+        return rep
+
+    @classmethod
+    def report(cls):
+        return read_json_file(os.path.join(cls.DIR, "report.json"), None)
+
+    @classmethod
+    def view(cls):
+        """For the page: the patch on the OPPO (its last report) and the latest one served here."""
+        meta, rep = cls.meta() or {}, cls.report()
+        latest, have = meta.get("version"), (rep or {}).get("version")
+        return {"latest": latest, "reported": bool(rep), "version": have, "mchfix": (rep or {}).get("mchfix"),
+                "at": (rep or {}).get("at"), "event": (rep or {}).get("event"), "result": (rep or {}).get("result"),
+                "behind": bool(have and latest and version_key(latest) and version_key(have) and version_key(latest) > version_key(have))}
 
     @classmethod
     def ensure(cls):
@@ -9805,6 +9839,10 @@ def setup_state():
            "denon_sources": list(DENON_SOURCES)}
     if OPPO_HOST:
         out["oppo"] = oppo_checks(OPPO_HOST)
+        rep = OppoPatch.report()
+        if not out["oppo"].get("patch") and rep and rep.get("version"):
+            out["oppo"]["patch"] = {"patch": rep["version"], "mchfix": rep.get("mchfix"), "auto": True, "at": rep.get("at")}
+    out["oppo_patch"] = OppoPatch.view()
     player = {"host": SETTINGS["pi_host"] or None, "version": Updates.player_version(), "agent": None}
     if PI:
         try:
@@ -10355,6 +10393,8 @@ class Handler(BaseHTTPRequestHandler):
         if url.path.startswith("/api/oppo-patch/"):
             meta = OppoPatch.ensure()
             if url.path == "/api/oppo-patch/manifest":         # read by the patch's update.sh on the OPPO
+                if "have=" in (url.query or ""):
+                    OppoPatch.record(url.query, self.client_address[0], "check")
                 if not meta:
                     return self.send_json({"error": "no_player_patch"}, 404)
                 return self.send_bytes(("version=%s\nmd5=%s\n" % (meta["version"], meta["md5"])).encode(), "text/plain; charset=utf-8")
@@ -10367,8 +10407,15 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_bytes(OppoPatch.stick_zip(base), "application/zip", "oppo-dac71-usb-stick.zip")
                 except RuntimeError as ex:
                     return self.send_json({"error": str(ex)}, 404)
+            if url.path == "/api/oppo-patch/report":           # update.sh: how an update went
+                q = urllib.parse.parse_qs(url.query or "")
+                event = (q.get("event") or [""])[0]
+                if event not in ("updated", "failed"):
+                    return self.send_json({"error": "bad_request"}, 400)
+                OppoPatch.record(url.query, self.client_address[0], event)
+                return self.send_json({"ok": True})
             if url.path == "/api/oppo-patch/info":
-                return self.send_json(meta or {})
+                return self.send_json(dict(meta or {}, oppo=OppoPatch.view()))
             return self.send_json({"error": "not_found"}, 404)
         if url.path == "/api/setup/state":
             return self.send_json(setup_state())
