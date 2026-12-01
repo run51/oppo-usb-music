@@ -10552,7 +10552,7 @@ class Jailbreak:
                 kw = {"last": out}
                 if out["backup"]:
                     kw["backup"] = dict(out["backup"], folder=os.path.join(cls.DIR, "backup", out["backup"]["ident"]))
-                if out["done"] and out["patched"]:
+                if out["patched"]:                     # (the patch only runs on a jailbroken player)
                     kw["answer"] = True
                 if out["undone"]:
                     kw["answer"] = False
