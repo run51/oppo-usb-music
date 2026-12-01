@@ -26,9 +26,17 @@ audio_output {
     name "null"
 }
 CONF
-/usr/local/bin/mpd /tmp/m/mpd.conf
+# in the foreground, so that its way out is seen: MPD aborted at every stop (2026-12-01, a null path in the disc
+# image decoders' finish()), which "mpd --kill" did not show
+/usr/local/bin/mpd --no-daemon --stderr /tmp/m/mpd.conf >/tmp/m/log 2>&1 &
+MPD_PID=$!
 sleep 2
 echo "running: $(mpc version)"
 mpc update --wait >/dev/null && echo "database update: ok"
-/usr/local/bin/mpd --kill /tmp/m/mpd.conf
+kill -TERM "$MPD_PID"
+code=0; wait "$MPD_PID" || code=$?
+if [ "$code" != 0 ] || grep -q "terminate called" /tmp/m/log; then
+  tail -5 /tmp/m/log; echo "MPD did not stop cleanly (exit $code)"; exit 1
+fi
+echo "clean stop: ok"
 echo TEST-OK
