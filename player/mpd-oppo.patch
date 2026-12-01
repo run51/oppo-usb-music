@@ -91,6 +91,31 @@ diff --git a/src/decoder/plugins/DvdaIsoDecoderPlugin.cxx b/src/decoder/plugins/
  	auto curr_path = AllocatedPath(path_fs);
  	if (dvda_path == curr_path) {
  		return true;
+diff --git a/src/decoder/plugins/DffDecoderPlugin.cxx b/src/decoder/plugins/DffDecoderPlugin.cxx
+--- a/src/decoder/plugins/DffDecoderPlugin.cxx
++++ b/src/decoder/plugins/DffDecoderPlugin.cxx
+@@ -77,6 +77,21 @@
+ 
+ static bool
+ container_update(Path path_fs) {
++	if (path_fs.IsNull()) {
++		/* finish(): close what is open; an AllocatedPath made of a null
++		   Path throws (std::logic_error), and finish() is noexcept: MPD
++		   aborted at every stop */
++		if (sacd_reader) {
++			sacd_reader->close();
++			sacd_reader.reset();
++		}
++		if (sacd_media) {
++			sacd_media->close();
++			sacd_media.reset();
++		}
++		dsdiff_path.SetNull();
++		return false;
++	}
+ 	auto curr_path = AllocatedPath(path_fs);
+ 	if (!FileExists(curr_path)) {
+ 		curr_path = path_fs.GetDirectoryName();
 diff --git a/src/lib/alsa/HwSetup.cxx b/src/lib/alsa/HwSetup.cxx
 index ab3482c..40ba645 100644
 --- a/src/lib/alsa/HwSetup.cxx
