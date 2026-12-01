@@ -1,0 +1,7 @@
+#!/bin/sh
+# After the install: the wizard's answer kept (in the package's var folder), the data folder made.
+. "$(dirname "$0")/common"
+mkdir -p "$DATA/cache"
+[ -n "${wizard_music_dir:-}" ] && printf 'OUM_MUSIC=%s\n' "$wizard_music_dir" >"$CONF"
+music_check
+exit 0

@@ -666,7 +666,10 @@ class Library:
             threading.Timer(40, Enrich.start).start()   # artists, albums and composers looked up online
         except Exception as ex:  # keep the previous index
             log("scan failed:", repr(ex))
-            self.error = str(ex)
+            # not readable (on a Synology: the package's user not given the shared folder yet), or not there: the
+            # page says so, and Watch tries again soon
+            self.error = ("music_unreadable" if isinstance(ex, PermissionError) else
+                          "music_missing" if isinstance(ex, FileNotFoundError) else str(ex))
         finally:
             self.scanning = False
             self.progress = None
@@ -998,7 +1001,9 @@ class Watch:
 
     @classmethod
     def maybe_check(cls):
-        if RESCAN_MINUTES <= 0 or LIB.scanning or time.time() - cls.checked_at < RESCAN_MINUTES * 60:
+        # after a failed scan (the folder not readable yet): again every 15 s while the page asks
+        every = 15 if LIB.error else RESCAN_MINUTES * 60
+        if (RESCAN_MINUTES <= 0 and not LIB.error) or LIB.scanning or time.time() - cls.checked_at < every:
             return
         with cls.lock:
             if cls.checking:
@@ -1009,8 +1014,8 @@ class Watch:
     @classmethod
     def _check(cls):
         try:
-            if library_signature() != cls.signature:
-                log("the music folder changed: rescanning")
+            if LIB.error or library_signature() != cls.signature:
+                log("the music folder changed: rescanning" if not LIB.error else "the last scan failed: scanning again")
                 LIB.scan()
                 cls.after_scan()
                 if PI:

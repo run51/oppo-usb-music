@@ -1,0 +1,42 @@
+#!/bin/sh
+# The app as a daemon of the package's own user: Python's server.py (in the package, or its newer copy that the app
+# updates itself into, in the data folder: server.py picks the newest).
+. "$(dirname "$0")/common"
+
+running() { [ -f "$PID" ] && kill -0 "$(cat "$PID" 2>/dev/null)" 2>/dev/null; }
+
+case "$1" in
+    start)
+        running && exit 0
+        PY=$(python) || { say "Python 3 is missing: install the \"Python 3.11\" package (SynoCommunity)." \
+                              "Python 3 manque : installez le paquet « Python 3.11 » (SynoCommunity)."; exit 1; }
+        mkdir -p "$DATA/cache"
+        [ -f "$LOG" ] && [ "$(wc -c <"$LOG")" -gt 5000000 ] && mv -f "$LOG" "$LOG.1"
+        music_check
+        cd "$PKGDEST/app" || exit 1
+        # ffmpeg (the dynamic range of the albums) from a package that has it, when one is installed
+        PATH="$PATH:/var/packages/ffmpeg7/target/bin:/var/packages/ffmpeg6/target/bin:/var/packages/ffmpeg/target/bin:/var/packages/CodecPack/target/bin" \
+        HOME="$PKGVAR" MUSIC_ROOT="$(setting OUM_MUSIC)" DATA_DIR="$DATA" TIDAL_CACHE="$DATA/cache" PORT="$PORT" \
+            nohup "$PY" -u server.py >>"$LOG" 2>&1 </dev/null &
+        echo $! >"$PID"
+        sleep 2
+        running && exit 0
+        say "OPPO USB Music did not start: see its log ($LOG)." "OPPO USB Music n'a pas démarré : voir son journal ($LOG)."
+        exit 1 ;;
+    stop)
+        if running; then
+            p=$(cat "$PID"); kill "$p" 2>/dev/null
+            i=0; while kill -0 "$p" 2>/dev/null && [ "$i" -lt 10 ]; do sleep 1; i=$((i + 1)); done
+            kill -9 "$p" 2>/dev/null
+        fi
+        rm -f "$PID"
+        exit 0 ;;
+    status)
+        running && exit 0
+        [ -f "$PID" ] && exit 1
+        exit 3 ;;
+    log)
+        echo "$LOG"
+        exit 0 ;;
+esac
+exit 0

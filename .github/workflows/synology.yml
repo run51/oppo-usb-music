@@ -1,0 +1,28 @@
+# The Synology package (synology/): built and its install, start and stop scripts run on the Python of DSM's
+# SynoCommunity package (3.11). The release workflow builds it again from the tag and attaches it.
+name: Synology package
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - synology/**
+      - server/**
+      - player/**
+      - .github/ci/test-synology.sh
+      - .github/workflows/synology.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  spk:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Build and try the package
+        run: sh .github/ci/test-synology.sh

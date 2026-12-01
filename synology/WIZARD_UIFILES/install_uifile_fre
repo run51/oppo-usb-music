@@ -1,0 +1,22 @@
+[
+  {
+    "step_title": "Votre musique",
+    "items": [
+      {
+        "type": "textfield",
+        "desc": "Le dossier partagé de votre musique, tel que DSM le voit (File Station › Propriétés : emplacement). Il n'est que lu : rien n'y est jamais écrit. L'application doit avoir le droit de le lire : Panneau de configuration › Dossier partagé › ce dossier › Modifier › Autorisations › « Utilisateur interne du système » › oppo-usb-music : Lecture seule (après l'installation).",
+        "subitems": [
+          {
+            "key": "wizard_music_dir",
+            "desc": "Dossier",
+            "defaultValue": "/volume1/music",
+            "validator": {
+              "fn": "function(v){return typeof v==='string' && /^\\/volume[^/]+\\/.+/.test(v) && !/(^|\\/)\\.\\.(\\/|$)/.test(v);}",
+              "errorText": "Un dossier d'un volume, par exemple /volume1/music"
+            }
+          }
+        ]
+      }
+    ]
+  }
+]

@@ -1,0 +1,38 @@
+# Shared by the package's scripts (sourced). DSM gives SYNOPKG_PKGDEST (the package: app/) and SYNOPKG_PKGVAR
+# (kept across upgrades: settings, the app's data, its log).
+PKG=oppo-usb-music
+PKGDEST="${SYNOPKG_PKGDEST:-/var/packages/${PKG}/target}"
+PKGVAR="${SYNOPKG_PKGVAR:-/var/packages/${PKG}/var}"
+CONF="${PKGVAR}/settings"
+DATA="${PKGVAR}/data"
+LOG="${PKGVAR}/${PKG}.log"
+PID="${PKGVAR}/${PKG}.pid"
+PORT="${OUM_PORT:-8098}"   # (OUM_PORT: for tests only)
+
+# Python 3 from SynoCommunity's package (a dependency of this one), else a newer one, else the system's
+python() {
+    for p in /var/packages/python311/target/bin/python3 /var/packages/python312/target/bin/python3 \
+             /var/packages/python313/target/bin/python3 "$(command -v python3 2>/dev/null)"; do
+        [ -n "$p" ] && [ -x "$p" ] && { echo "$p"; return 0; }
+    done
+    return 1
+}
+
+setting() { sed -n "s|^$1=||p" "$CONF" 2>/dev/null | head -n 1; }
+
+# A message in the Package Center (after the install, a start…), in the DSM's language when French
+say() {
+    [ -n "${SYNOPKG_TEMP_LOGFILE:-}" ] || return 0
+    case "${SYNOPKG_DSM_LANGUAGE:-}" in fre) printf '%s\n' "$2" >>"$SYNOPKG_TEMP_LOGFILE" ;;
+                                        *) printf '%s\n' "$1" >>"$SYNOPKG_TEMP_LOGFILE" ;; esac
+}
+
+# The music folder readable by the package's own user? (DSM 7 gives it no shared folder by itself)
+music_check() {
+    m=$(setting OUM_MUSIC)
+    if [ -z "$m" ] || ! ls "$m" >/dev/null 2>&1; then
+        say "OPPO USB Music cannot read your music folder ($m). In Control Panel > Shared Folder, edit that shared folder > Permissions > choose \"System internal user\" > oppo-usb-music: Read only. Then open the app." \
+            "OPPO USB Music ne peut pas lire votre dossier de musique ($m). Dans Panneau de configuration > Dossier partagé, modifiez ce dossier partagé > Autorisations > choisissez « Utilisateur interne du système » > oppo-usb-music : Lecture seule. Puis ouvrez l'application."
+    fi
+    return 0
+}

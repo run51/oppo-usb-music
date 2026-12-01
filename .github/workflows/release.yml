@@ -1,7 +1,7 @@
 # The GitHub release of a version. A tag vX.Y.Z makes it; a push to main that changes the changelog, the install text
 # or this workflow refreshes the release of the version in server.py (its notes and files). Notes: the CHANGELOG's
 # section of the version, then .github/release-install.md. Files, made from the tag: the app's archive (server and
-# player), the Unraid template, and the signed Android app from the "android-apk" branch (signed where the key is).
+# player), the Unraid template, the Synology package, and the signed Android app from the "android-apk" branch (signed where the key is).
 # The app's update check reads the latest release.
 name: Release
 
@@ -44,6 +44,12 @@ jobs:
             server player LICENSE README.md CHANGELOG.md
           git show "$TAG:server/unraid/oppo-usb-music.xml" > oppo-usb-music.xml
           files="oppo-usb-music-$V.tar.gz oppo-usb-music.xml"
+          # the Synology package, built from the tag (versions that have one)
+          if git cat-file -e "$TAG:synology/build-spk.sh" 2>/dev/null; then
+            git worktree add -q --detach "$RUNNER_TEMP/tag" "$TAG"
+            sh "$RUNNER_TEMP/tag/synology/build-spk.sh" "$PWD"
+            files="$files oppo-usb-music-$V.spk"
+          fi
           # the Android app of this version, else the latest one there (a release of the server alone: the app keeps
           # its own version in its file's name, which the update check reads)
           git fetch -q origin android-apk || true

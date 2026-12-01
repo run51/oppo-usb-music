@@ -1,0 +1,5 @@
+#!/bin/sh
+# An upgrade keeps the settings and the data (the wizard is not asked again).
+. "$(dirname "$0")/common"
+mkdir -p "$DATA/cache"
+exit 0

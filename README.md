@@ -65,7 +65,8 @@ path down to the OPPO's DAC, and drives the OPPO, the amplifier and the volume.
 - **A USB player**: a Raspberry Pi 4 or 5 (2 GB is plenty; give it a heatsink) or any small 64-bit computer, with
   Raspberry Pi OS Lite 64-bit or Debian 13 or later,
   on Ethernet, plugged into the OPPO's USB DAC input.
-- **A server for the app**: any Docker host that sees your music (a NAS, Unraid: a template is included).
+- **A server for the app**: a Synology (a package is included), or any Docker host that sees your music (a NAS,
+  Unraid: a template is included).
 - **Your music shared** (NFS or SMB) so the USB player reads the same folder, read only. Most NAS already share over
   SMB; on Unraid, a disk outside the array (Unassigned Devices) needs its Share switch on. SMB is the better choice
   when the disk is NTFS or an Unraid user share: NFS loses files on those now and then. A share that asks for a
@@ -76,7 +77,8 @@ path down to the OPPO's DAC, and drives the OPPO, the amplifier and the volume.
 
 1. **The server**: on Unraid, in its terminal,
    `wget -qO- https://raw.githubusercontent.com/run51/oppo-usb-music/main/server/install.sh | sh` installs the app
-   and adds its Docker template (Docker → Add Container → "oppo-usb-music"); elsewhere,
+   and adds its Docker template (Docker → Add Container → "oppo-usb-music"); on a Synology, its package (see
+   [On a Synology](#on-a-synology)); elsewhere,
    run `python:3.13-alpine` with this repository's `server/` folder on `/app` and its `player/` folder on
    `/app/player`, your music on `/music` and a data folder on `/data` (`python /app/server.py`, port 8098).
 2. **Open the page: the setup assistant does the rest.** The OPPO (found on the network, IP control checked, player
@@ -91,6 +93,25 @@ path down to the OPPO's DAC, and drives the OPPO, the amplifier and the volume.
 **Updates**: the app checks GitHub once a day. A new version shows on the home page, in **Settings > Updates** and as
 a notification on the Android app; one button updates the app and the USB player (the Android app: a new APK to
 download). The OPPO's patch updates itself at the OPPO's start.
+
+### On a Synology
+
+A package for DSM 7 (any model: no Container Manager needed), attached to each release (`oppo-usb-music-<version>.spk`).
+
+1. **Python 3.11**: add the [SynoCommunity](https://synocommunity.com) package source (Package Center › Settings ›
+   Package Sources: `https://packages.synocommunity.com`). The Package Center installs its "Python 3.11" with the app.
+2. **Package Center › Manual Install**: the `.spk`. DSM warns that the publisher is not verified (the package is not
+   signed by Synology): confirm. The one question: your music's shared folder, as File Station shows it in Properties
+   (for example `/volume1/music`).
+3. **Let the app read your music**: DSM 7 gives a package no shared folder by itself. Control Panel › Shared Folder ›
+   your music folder › Edit › Permissions › in the list at the top, **System internal user** › `oppo-usb-music`:
+   **Read only**. Until then the library says so; the albums appear by themselves once it can read them.
+4. **Open** the app from the Package Center, or `http://<your NAS>:8098`: the setup assistant starts.
+
+The app's settings and data stay in the package's own folder: kept by updates (from the app, as anywhere else),
+removed with the package. Its ports, 8098 (the page) and 4360 (the OPPO's notifications), are listed for DSM's
+firewall as "OPPO USB Music". When a package with ffmpeg is installed (SynoCommunity's for one), the app also measures
+the albums' dynamic range.
 
 ## Screenshots
 

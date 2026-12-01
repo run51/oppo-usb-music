@@ -1135,7 +1135,9 @@ details.su-dbg .su-copy { margin: 6px 12px 12px; height: 30px; padding: 0 12px; 
       prev: 'Previous track', next: 'Next track', play_pause: 'Play / pause', stop: 'Stop',
       n_albums: '{0} albums', one_album: '1 album', play_sacd: 'Play the SACD', play_album: 'Play the album',
       play_disc: 'Play', tracks: 'Tracks', loading: 'Loading…', indexing: 'Indexing the music folder…',
-      no_result: 'Nothing found.', empty: 'No album found in the music folder.', rescan: 'Rescan the music folder',
+      no_result: 'Nothing found.', empty: 'No album found in the music folder.',
+      music_unreadable: 'The app may not read your music folder. On a Synology: Control Panel › Shared Folder › your music folder › Edit › Permissions › System internal user › oppo-usb-music: Read only. The albums appear by themselves once it can.',
+      music_missing: 'The music folder is not there (in Docker: the folder mounted on /music; on a Synology: the folder given at the install).', rescan: 'Rescan the music folder',
       rescanning: 'Rescanning…', starting: 'Starting on the OPPO…', f_sacd: 'ISO SACD', f_dsd: 'DSF/DFF', f_mix: 'Mixed', sort: 'Sort', sort_artist: 'Artist', sort_title: 'Title', sort_year: 'Year', sort_added: 'Recently added', track_x: 'Track {0}/{1}', track_n: 'Track {0}', disc_n: 'Disc {0}', tag_quad: 'Quad', remote: 'Remote', rc_power: 'Power', rc_eject: 'Open', rc_home: 'Home', rc_setup: 'Setup', rc_top: 'Top menu', rc_popup: 'Pop-up menu', rc_info: 'Info', rc_option: 'Option', rc_return: 'Return', rc_audio: 'Audio', rc_subtitle: 'Subtitle', rc_repeat: 'Repeat', rc_zoom: 'Zoom', rc_dimmer: 'Dimmer', rc_page_up: 'Page +', rc_page_down: 'Page −', rc_keypad: '123', rc_clear: 'Clear', rc_goto: 'Go to', rc_mute: 'Mute', rc_vol_up: 'Vol +', rc_vol_down: 'Vol −', rc_up: 'Up', rc_down: 'Down', rc_left: 'Left', rc_right: 'Right', rc_ok: 'OK', rc_rev: 'Rewind', rc_fwd: 'Fast forward', rc_play: 'Play', rc_pause: 'Pause', area_mch: 'Multichannel', area_stereo: 'Stereo', sacd_area: 'SACD area played', sacd_restarted: 'Restarting the disc in {0}…', sacd_switched: 'Same moment, in {0}.', starting_pi: 'Starting…', sacd_set: 'Next SACDs will play in {0}.', err_setup_failed: 'The OPPO refused the setting.', err_setup_unavailable: 'The OPPO setup could not be read.', now_playing: 'Now playing', nothing: 'Nothing is playing.', repeat: 'Repeat', shuffle: 'Shuffle', endless: 'Endless play (Radio)', endless_on: 'Endless play on: similar tracks keep coming.', endless_off: 'Endless play off.', seek: 'Position', err_seek_failed: 'The OPPO refused to move in the track.',
       err_oppo_unreachable: 'The OPPO is not responding.', err_pi_unreachable: 'The USB player (MPD) is not responding.', err_pi_not_in_library: 'MPD on the USB player does not know this disc image yet (its library is updated when nothing plays).', err_pi_nothing_to_play: 'Nothing to play in this album.', err_mount_failed: 'The OPPO could not mount the music share.',
       err_play_failed: 'The OPPO refused to play this title.', err_not_found_on_oppo: 'The OPPO does not see this file on the share.', err_audio_files_disabled: 'Audio files are not supported yet.', err_track_failed: 'The OPPO did not change track.', err_bad_track: 'This track does not exist.',
@@ -1210,7 +1212,9 @@ details.su-dbg .su-copy { margin: 6px 12px 12px; height: 30px; padding: 0 12px; 
       prev: 'Piste précédente', next: 'Piste suivante', play_pause: 'Lecture / pause', stop: 'Stop',
       n_albums: '{0} albums', one_album: '1 album', play_sacd: 'Lire le SACD', play_album: 'Lire l\'album',
       play_disc: 'Lire', tracks: 'Pistes', loading: 'Chargement…', indexing: 'Indexation du dossier musique…',
-      no_result: 'Aucun résultat.', empty: 'Aucun album trouvé dans le dossier musique.', rescan: 'Réindexer le dossier musique',
+      no_result: 'Aucun résultat.', empty: 'Aucun album trouvé dans le dossier musique.',
+      music_unreadable: 'L’application n’a pas le droit de lire votre dossier de musique. Sur un Synology : Panneau de configuration › Dossier partagé › votre dossier de musique › Modifier › Autorisations › Utilisateur interne du système › oppo-usb-music : Lecture seule. Les albums apparaissent d’eux-mêmes dès qu’elle peut.',
+      music_missing: 'Le dossier de musique est introuvable (sous Docker : le dossier monté sur /music ; sur un Synology : celui donné à l’installation).', rescan: 'Réindexer le dossier musique',
       rescanning: 'Réindexation…', starting: 'Lancement sur l\'OPPO…', f_sacd: 'ISO SACD', f_dsd: 'DSF/DFF', f_mix: 'Mixte', sort: 'Trier', sort_artist: 'Artiste', sort_title: 'Titre', sort_year: 'Année', sort_added: 'Ajout récent', track_x: 'Piste {0}/{1}', track_n: 'Piste {0}', disc_n: 'Disque {0}', tag_quad: 'Quadri', remote: 'Télécommande', rc_power: 'Marche', rc_eject: 'Éjecter', rc_home: 'Accueil', rc_setup: 'Réglages', rc_top: 'Menu disque', rc_popup: 'Pop-up', rc_info: 'Info', rc_option: 'Option', rc_return: 'Retour', rc_audio: 'Audio', rc_subtitle: 'Sous-titres', rc_repeat: 'Répéter', rc_zoom: 'Zoom', rc_dimmer: 'Luminosité', rc_page_up: 'Page +', rc_page_down: 'Page −', rc_keypad: '123', rc_clear: 'Effacer', rc_goto: 'Aller à', rc_mute: 'Muet', rc_vol_up: 'Vol +', rc_vol_down: 'Vol −', rc_up: 'Haut', rc_down: 'Bas', rc_left: 'Gauche', rc_right: 'Droite', rc_ok: 'OK', rc_rev: 'Retour rapide', rc_fwd: 'Avance rapide', rc_play: 'Lecture', rc_pause: 'Pause', area_mch: 'Multicanal', area_stereo: 'Stéréo', sacd_area: 'Zone du SACD lue', sacd_restarted: 'Relance du disque en {0}…', sacd_switched: 'Même moment, en {0}.', starting_pi: 'Lancement…', sacd_set: 'Les prochains SACD seront lus en {0}.', err_setup_failed: 'L\'OPPO a refusé le réglage.', err_setup_unavailable: 'Impossible de lire les réglages de l\'OPPO.', now_playing: 'Lecture en cours', nothing: 'Rien en lecture.', repeat: 'Répéter', shuffle: 'Aléatoire', endless: 'Lecture sans fin (Radio)', endless_on: 'Lecture sans fin activée : des titres similaires s’enchaînent.', endless_off: 'Lecture sans fin désactivée.', seek: 'Position', err_seek_failed: 'L\'OPPO a refusé de se déplacer dans le morceau.',
       err_oppo_unreachable: 'L\'OPPO ne répond pas.', err_pi_unreachable: 'Le lecteur USB (MPD) ne répond pas.', err_pi_not_in_library: 'MPD sur le lecteur USB ne connaît pas encore cette image de disque (sa bibliothèque se met à jour quand rien ne joue).', err_pi_nothing_to_play: 'Rien à jouer dans cet album.', err_mount_failed: 'L\'OPPO n\'a pas pu monter le partage musique.',
       err_play_failed: 'L\'OPPO a refusé de lire ce titre.', err_not_found_on_oppo: 'L\'OPPO ne voit pas ce fichier sur le partage.', err_audio_files_disabled: 'Les fichiers audio ne sont pas encore pris en charge.', err_track_failed: 'L\'OPPO n\'a pas changé de piste.', err_bad_track: 'Cette piste n\'existe pas.',
@@ -1848,6 +1852,10 @@ details.su-dbg .su-copy { margin: 6px 12px 12px; height: 30px; padding: 0 12px; 
       lib.artists.forEach(function (a) { ARTISTS[a.id] = a; PERSON[nameKey(a.name)] = a.id; });
       (lib.composers || []).forEach(function (c) { COMPOSERS[c.id] = c; if (!PERSON[nameKey(c.name)]) PERSON[nameKey(c.name)] = c.id; });
       if (lib.scanning && !lib.albums.length) setTimeout(function () { load().then(function (next) { if (next.albums.length) route(); }); }, 2000);
+      else if (lib.error && !lib.albums.length) {
+        // the music folder not readable (yet): the service tries again, the page shows the albums when it can
+        setTimeout(function () { load().then(function (next) { if (next.albums.length || next.error !== lib.error) route(); }); }, 15000);
+      }
       else if (lib.checking || lib.scanning) {
         // The service is looking for new albums: show them as soon as the scan is done (lists only).
         setTimeout(function () { load().then(function (next) { if (next.scannedAt !== lib.scannedAt && isTopView()) refresh(); }); }, 5000);
@@ -2176,7 +2184,7 @@ details.su-dbg .su-copy { margin: 6px 12px 12px; height: 30px; padding: 0 12px; 
       el('h1', { 'class': 'page-h display', text: t(hour < 6 ? 'hello_night' : hour < 12 ? 'hello_morning' : hour < 18 ? 'hello_day' : 'hello_evening') }),
       gear])]), updSlot, box);
     homeUpdate(updSlot, gear);
-    if (!LIB.albums.length) { box.appendChild(el('div', { 'class': 'empty', text: LIB.scanning ? t('indexing') : t('empty') })); return; }
+    if (!LIB.albums.length) { box.appendChild(el('div', { 'class': 'empty', text: LIB.scanning ? t('indexing') : LIB.error === 'music_unreadable' || LIB.error === 'music_missing' ? t(LIB.error) : t('empty') })); return; }
     function draw() {
       box.textContent = '';
       box.appendChild(el('div', { id: 'home-dev' }, [deviceCard()]));
@@ -2452,7 +2460,7 @@ details.su-dbg .su-copy { margin: 6px 12px 12px; height: 30px; padding: 0 12px; 
         return el('button', { type: 'button', 'aria-label': t(v[1]), title: t(v[1]), 'aria-pressed': String(LIB_VIEW === v[0]), onclick: function () { LIB_VIEW = v[0]; saveLibTab(); refresh(); } }, [svgIcon(v[0])]);
       }))
     ]);
-    if (!list.length) return [chips, toolbar, el('div', { 'class': 'empty', text: LIB.scanning && !LIB.albums.length ? t('jobs_wait') : t('no_result') })];
+    if (!list.length) return [chips, toolbar, el('div', { 'class': 'empty', text: LIB.scanning && !LIB.albums.length ? t('jobs_wait') : !LIB.albums.length && /^music_(unreadable|missing)$/.test(LIB.error || '') ? t(LIB.error) : t('no_result') })];
     if (LIB_VIEW === 'list') return [chips, toolbar, chunkGrid(list, function (a) {
       return rowMenu(el('a', { 'class': 'lrow', href: '#/album/' + a.id }, [coverEl(a.id, a.title, 300), el('div', { 'class': 'tx' }, [el('div', { 'class': 't1', text: a.title }),
         el('div', { 'class': 't2', text: a.artist + (a.year ? ' · ' + a.year : '') })]),
