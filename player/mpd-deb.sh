@@ -23,6 +23,7 @@ MPD_SRC=$WORK/MPD-sacd DESTDIR=$STAGE JOBS=$(nproc) sh "$HERE/build-mpd-sacd.sh"
 install -d "$PKG/DEBIAN" "$PKG/usr/local/bin"
 install -m 755 "$STAGE/usr/local/bin/mpd" "$PKG/usr/local/bin/mpd"
 strip --strip-unneeded "$PKG/usr/local/bin/mpd"
+install -m 755 "$STAGE/usr/local/bin/mpd" "$OUT/$NAME.mpd-unstripped"   # with its symbols: a test's backtrace (not published)
 MPD_VER=$("$PKG/usr/local/bin/mpd" --version | sed -n '1s/^Music Player Daemon \([0-9.]*\).*/\1/p')
 VERSION="${MPD_VER}+oppo.${ID}~${CODENAME}"
 REV=$(sed -n 's/^REV="\([0-9a-f]\{10\}\).*/\1/p' "$HERE/build-mpd-sacd.sh")
