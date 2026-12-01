@@ -3934,7 +3934,8 @@ def clean_settings(body):
     if err:
         return None, "pi_host:" + err
     for key, required in (("oppo_host", True), ("oppo_ip_control", False), ("nfs_server", False), ("app_address", False)):
-        out[key], err = host(body.get(key), required)
+        # a field the page does not send (nfs_server, gone with the USB player) keeps its value: it was saved empty
+        out[key], err = host(body.get(key, SETTINGS.get(key, "")), required)
         if err:
             return None, key + ":" + err
     cc = str(body.get("radio_country", SETTINGS["radio_country"]) or "").strip().upper()
@@ -4004,6 +4005,8 @@ def clean_settings(body):
 
 def save_settings_and_restart(settings):
     os.makedirs(DATA_DIR, exist_ok=True)
+    # what the file holds besides what was checked (keys this page does not show) stays
+    settings = dict(read_json_file(SETTINGS_FILE, None) or {}, **settings)
     tmp = SETTINGS_FILE + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(settings, f, indent=1, ensure_ascii=False)
@@ -11365,6 +11368,18 @@ class PushHandler(BaseHTTPRequestHandler):
     do_POST = do_GET
 
 
+
+class QuietHTTPServer(ThreadingHTTPServer):
+    """A page or a player leaving in the middle of a request (a closed tab, a phone asleep) is no error: those were
+    printed as full tracebacks, which buried the real ones in the log."""
+    daemon_threads = True
+
+    def handle_error(self, request, client_address):
+        if isinstance(sys.exc_info()[1], (ConnectionResetError, BrokenPipeError, ConnectionAbortedError, TimeoutError)):
+            return
+        super().handle_error(request, client_address)
+
+
 def main():
     if not CONFIGURED:
         log("not set up yet: open the page's settings (the OPPO's and the USB player's addresses are needed)")
@@ -11389,12 +11404,12 @@ def main():
         threading.Thread(target=tidal_prepare, daemon=True).start()
     if PUSH_PORT:
         try:
-            push = ThreadingHTTPServer(("0.0.0.0", PUSH_PORT), PushHandler)
+            push = QuietHTTPServer(("0.0.0.0", PUSH_PORT), PushHandler)
             push.daemon_threads = True
             threading.Thread(target=push.serve_forever, daemon=True).start()
         except OSError as ex:
             log("cannot listen for the OPPO's notifications on port", PUSH_PORT, repr(ex))
-    server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
+    server = QuietHTTPServer(("0.0.0.0", PORT), Handler)
     server.daemon_threads = True
     log("listening on port", PORT)
     # As PID 1 in a container, SIGTERM is ignored unless handled: docker stop would wait 10 s.
