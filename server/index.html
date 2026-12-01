@@ -5141,7 +5141,17 @@ details.su-dbg .su-copy { margin: 6px 12px 12px; height: 30px; padding: 0 12px; 
           })();
         }).catch(function (e) { save.disabled = false; result(saveResult, false, settingsError(e.code || e.message)); });
       } });
-      box.appendChild(el('div', { 'class': 'save-bar' }, [save, saveResult]));
+      // "Save" shows once a setting is changed: always there, it covered the buttons under it (the player's
+      // options' "Apply" was missed for it, 2026-12-01)
+      var saveBar = el('div', { 'class': 'save-bar', hidden: true }, [save, saveResult]);
+      box.appendChild(saveBar);
+      var markDirty = function (e) {
+        var x = e.target;
+        if (!x || !x.closest || x.closest('.pl-opts, #updates, .su-state')) return;
+        if (e.type === 'click' && !x.closest('#s-volume-control button')) return;
+        saveBar.hidden = false;
+      };
+      ['input', 'change', 'click'].forEach(function (ev) { box.addEventListener(ev, markDirty, true); });
 
       var stateBox = el('div', {});
       box.appendChild(el('h2', { text: t('s_state') }));
