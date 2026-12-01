@@ -45,6 +45,7 @@ import hashlib
 import html
 import importlib
 import io
+import ipaddress
 import json
 import os
 import math
@@ -1842,6 +1843,31 @@ def local_ip(peer):
             return s.getsockname()[0]
     except OSError:
         return "0.0.0.0"
+
+
+def bridged(address):
+    """A container's address on Docker's bridge (172.16.0.0/12, inside a container): the USB player cannot reach it."""
+    try:
+        return os.path.exists("/.dockerenv") and ipaddress.ip_address(address) in ipaddress.ip_network("172.16.0.0/12")
+    except ValueError:
+        return False
+
+
+def page_address(host_header):
+    """This server's address as the page reached it (its Host), when the address found by itself is a container's
+    own (Docker's bridge): saved with the settings, it is the one the USB player and the OPPO reach (2026-12-01: the
+    settings saved without it, the server told the player 172.17.0.3). None when not needed or not usable."""
+    if not bridged(APP_ADDRESS):
+        return None
+    host = str(host_header or "").strip()
+    host = host[1:host.index("]")] if host.startswith("[") and "]" in host else host.rsplit(":", 1)[0] if host.count(":") == 1 else host
+    if not host or host.startswith(("127.", "localhost")):
+        return None
+    try:
+        ip = socket.gethostbyname(host)
+    except OSError:
+        return None
+    return host if not bridged(ip) and not ip.startswith("127.") else None
 
 
 if not APP_ADDRESS and SETTINGS["pi_host"]:
@@ -11129,6 +11155,11 @@ class Handler(BaseHTTPRequestHandler):
                 settings, error = clean_settings(body)
                 if error:
                     return self.send_json({"error": error}, 400)
+                if not settings.get("app_address"):
+                    seen = page_address(self.headers.get("Host"))
+                    if seen:                      # a container's own address is no use to the player: the page's is
+                        settings["app_address"] = seen
+                        log("settings: this server's address taken from the page:", seen)
                 save_settings_and_restart(settings)
                 return self.send_json({"ok": True, "restarting": True})
             if url.path.startswith("/api/album/") and url.path.endswith(("/edit", "/cover", "/identify", "/info")):
