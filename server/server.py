@@ -10323,6 +10323,17 @@ def jb_region_of(firmware):
     return None
 
 
+def oppo_power_on(ip):
+    """#PON to a player found by the assistant (not yet the one in the settings): {ok}."""
+    try:
+        with socket.create_connection((ip, 23), timeout=4) as s:
+            s.sendall(b"#PON\r")
+            s.settimeout(4)
+            return {"ok": "OK" in s.recv(128).decode("latin-1", "replace")}
+    except OSError as ex:
+        return {"ok": False, "error": str(ex)[:80]}
+
+
 def oppo_firmware(ip):
     """The player's firmware (#QVR, answered when it is on), or None."""
     try:
@@ -11502,6 +11513,11 @@ class Handler(BaseHTTPRequestHandler):
                 host = self.headers.get("Host") or ""
                 base = ("http://" + host) if re.match(r"^[A-Za-z0-9.\-]+(:\d+)?$", host) and not host.startswith(("localhost", "127.")) else DLNA_BASE
                 return self.send_json(PatchInstall.start(ip, str(body.get("password") or "") or None, base))
+            if url.path == "/api/jb/power":
+                ip = str(body.get("ip") or "").strip()
+                if not HOST_RE.match(ip):
+                    return self.send_json({"error": "bad_address"}, 400)
+                return self.send_json(oppo_power_on(ip))
             if url.path in ("/api/jb/stick", "/api/jb/read", "/api/jb/answer"):
                 try:
                     if url.path == "/api/jb/answer":
