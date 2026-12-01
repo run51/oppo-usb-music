@@ -10448,6 +10448,9 @@ class Jailbreak:
         """(files to download onto the stick [{path, asset, sha256, size}], scripts {path: bytes}) of a stick."""
         OppoPatch.ensure()
         patch = OppoPatch.files()
+        if kind == "jailbreak" and patch and "all.sh" not in patch:     # (a zip from before all.sh: read it again now)
+            OppoPatch.refresh()
+            patch = OppoPatch.files()
         if kind in ("jailbreak", "patch") and not patch:
             raise RuntimeError("no_player_patch")
         conf = ("# OPPO USB Music: the player patch asks it for its updates at every start\nSERVER=%s\n" % server_url).encode()
