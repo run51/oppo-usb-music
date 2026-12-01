@@ -18,6 +18,7 @@
 #   --smb-user NAME    SMB user (asked for its password; without it the share is mounted as a guest)
 #   --name NAME        the name AirPlay, Spotify and UPnP show (default: OPPO UDP-205)
 #   --airplay --spotify --upnp   the renderers to install
+#   --no-airplay --no-spotify --no-upnp   a renderer off (with --reuse: switched off and left installed)
 #   --no-dsp           no CamillaDSP
 #   --mpd-deb FILE     install this MPD package (made by mpd-deb.sh) instead of downloading it
 #   --reuse            the options of the last install (an update); the options given replace them
@@ -62,6 +63,9 @@ while [ $# -gt 0 ]; do
     --airplay) AIRPLAY=1 ;;
     --spotify) SPOTIFY=1 ;;
     --upnp) UPNP=1 ;;
+    --no-airplay) AIRPLAY=0 ;;
+    --no-spotify) SPOTIFY=0 ;;
+    --no-upnp) UPNP=0 ;;
     --no-dsp) DSP=0 ;;
     --mpd-deb) MPD_DEB=${2:-}; shift ;;
     --yes) YES=1 ;;
@@ -343,6 +347,13 @@ if [ "$UPNP" = 1 ]; then
   sed -i "s|^#\?\s*friendlyname\s*=.*|friendlyname = $SED_NAME|; s/^#\?\s*mpdhost\s*=.*/mpdhost = localhost/; s/^#\?\s*mpdport\s*=.*/mpdport = 6600/; s/^#\?\s*checkcontentformat\s*=.*/checkcontentformat = 0/" /etc/upmpdcli.conf
   systemctl enable upmpdcli >/dev/null 2>&1
 fi
+# a renderer turned off since (Settings › USB player): its service stopped, its package left in place
+for pair in "AIRPLAY shairport-sync" "SPOTIFY raspotify" "UPNP upmpdcli"; do
+  set -- $pair
+  if [ "${!1}" != 1 ] && systemctl list-unit-files "$2.service" >/dev/null 2>&1 && systemctl is-enabled --quiet "$2" 2>/dev/null; then
+    systemctl disable --now "$2" >/dev/null 2>&1 && info "$2: off"
+  fi
+done
 
 # ---------------------------------------------------------------------------------------------- start
 say start "Starting"

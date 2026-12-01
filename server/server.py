@@ -2685,7 +2685,9 @@ class AlbumInfo:
             t = re.sub(r"^\s*" + re.escape(artist) + r"\s*[-\u2013:]\s*", "", t, flags=re.I)
         t = re.sub(r"^\s*(19|20)\d\d\s*[-\u2013.]\s+", "", t)
         t = re.sub(r"^\s*\d{1,2}\s*[-.)]?\s+(?=[^\W\d])", "", t)                         # "1 Emergency On Planet Earth"
-        t = re.sub(r"\s*[\u00b7|]\s*(disc|cd|disque)\s*\d+\s*$", "", t, flags=re.I)
+        # a disc's own folder: "· CD 04 - Hymn Of The Big Wheel", "· Disc 2" (2026-12-01: such long searches got 503s)
+        t = re.sub(r"\s*[\u00b7|]\s*(disc|cd|disque)\s*\d+\b.*$", "", t, flags=re.I)
+        t = re.sub(r"\s+\d\s*(cd|discs?)s?\b", "", t, flags=re.I)                    # "Two For The Show 2CD"
         t = re.sub(r"\s+(19|20)\d\d\s*[-\u2013]\s*(19|20)\d\d\s*$", "", t)            # "... 1981-1996"
         t = re.sub(r"[\s.,]+((19|20)\d\d)?\s*(sacd|hybrid|remaster(ed)?|mch|multichannel)?\s*$", "", t, flags=re.I) if re.search(r"[\s.,]((19|20)\d\d|sacd)\s*$", t, re.I) else t
         t = re.sub(r"\s+\d\s*$", "", t)                                                # "... Broadway 2"
@@ -2693,8 +2695,9 @@ class AlbumInfo:
         clean = re.sub(r"\s+", " ", t).strip()
         short = re.sub(r"\s*[\(\[\{].*?[\)\]\}]", "", clean).strip()
         short = re.split(r"\s+[-\u2013:]\s+", short)[0].strip()
+        slash = clean.replace("_", "/") if re.search(r"\w_\w", clean) else ""        # "Singles 90_98": "/" in a folder name
         out = []
-        for x in (title, clean, short):
+        for x in (title, clean, short, slash):
             if x and x.casefold() not in [y.casefold() for y in out]:
                 out.append(x)
         return out
@@ -2713,11 +2716,20 @@ class AlbumInfo:
         if meta.get("title") and meta.get("artist"):
             tries.append(dict(album, title=meta["title"], artist=meta["artist"]))
         tries.append(album)
+        busy = None
         for which in tries:
             for query_title in cls.search_titles(which["title"], which["artist"]):
-                found = cls._find(which, query_title)
+                try:
+                    found = cls._find(which, query_title)
+                except urllib.error.HTTPError as ex:      # 503 on a long search: the shorter ones may go through
+                    if ex.code != 503:
+                        raise
+                    busy = ex
+                    continue
                 if found:
                     return found
+        if busy:
+            raise busy                            # not "not found": MusicBrainz did not answer some of them
         return None
 
     @classmethod
@@ -9424,7 +9436,9 @@ rmdir "$d"
                 sftp.chmod("/tmp/oppo-usb-music-smb.pass", 0o600)
                 secret = 'SMB_PASS="$(cat /tmp/oppo-usb-music-smb.pass)"; rm -f /tmp/oppo-usb-music-smb.pass; export SMB_PASS; '
             sftp.close()
-            args = ["--reuse"] if update else [
+            changes = opts.get("changes") or {}
+            args = ["--reuse"] + (["--name", str(changes["name"])] if changes.get("name") else []) + \
+                ["--%s%s" % ("" if changes[x] else "no-", x) for x in ("airplay", "spotify", "upnp") if x in changes] if update else [
                 "--server", opts["server"], "--music", opts["music"], "--name", opts.get("name") or "OPPO UDP-205"]
             if not update:
                 if opts.get("smb_user"):
@@ -9444,6 +9458,10 @@ rmdir "$d"
             ip = cls.state.get("result_ip") or host
             saved.update({"host": ip, "name": opts.get("name") or saved.get("name") or "OPPO UDP-205",
                           "version": (opts.get("version") or VERSION), "at": int(time.time())})
+            if update and changes:
+                saved["options"] = dict(saved.get("options") or {}, **changes)
+                if changes.get("name"):
+                    saved["name"] = changes["name"]
             if not update:
                 saved.update({"user": cls.state.get("user"), "updates": False,
                               "options": {k: opts.get(k) for k in ("music", "name", "airplay", "spotify", "upnp", "dsp")}})
@@ -9492,7 +9510,9 @@ rmdir "$d"
 
     # -- updates of an installed player
     @classmethod
-    def update_player(cls, bundle=None, version=None, password=None, wait=False):
+    def update_player(cls, bundle=None, version=None, password=None, wait=False, changes=None):
+        """changes: {airplay, spotify, upnp: bool, name: str} (Settings › USB player): the same install again with
+        them (a renderer switched off is stopped, its package left)."""
         saved = read_json_file(PLAYER_FILE, {}) or {}
         if not saved.get("host"):
             raise RuntimeError("no_player")
@@ -9504,13 +9524,13 @@ rmdir "$d"
             client = Ssh.connect(saved["host"], saved["user"], password)
         else:
             raise RuntimeError("password_needed")
-        o = saved.get("options") or {}
+        o = dict(saved.get("options") or {}, **(changes or {}))
         steps = ["check", "packages", "share", "mpd", "agent"] + (["dsp"] if o.get("dsp", True) is not False else []) + \
                 [x for x in ("airplay", "spotify", "upnp") if o.get(x)] + ["start", "done"]
         cls.log_lines.clear()
         cls.set(phase="updating", error=None, steps=steps, step=None, done_steps=[], started=time.time(), step_times={},
                 host=saved["host"])
-        opts = {"bundle": bundle, "version": version}
+        opts = {"bundle": bundle, "version": version, "changes": changes or {}}
         if wait:
             cls._install(client, password, saved["host"], opts, True)
             if cls.state.get("phase") != "done":
@@ -9628,7 +9648,9 @@ class Updates:
                 "apk_version": cls.state.get("apk_version"), "git": cls.managed_by_git(),
                 "player": {"version": pv, "host": saved.get("host") or SETTINGS["pi_host"] or None,
                            "installed_by_app": bool(saved.get("host")), "key": bool(saved.get("updates")),
-                           "behind": player_behind},
+                           "behind": player_behind,
+                           "options": {k: (saved.get("options") or {}).get(k) for k in ("airplay", "spotify", "upnp")} | {
+                               "name": saved.get("name") or (saved.get("options") or {}).get("name") or "OPPO UDP-205"}},
                 "job": dict(cls.job), "setup": {k: PlayerSetup.state.get(k) for k in ("phase", "step", "steps", "done_steps", "error")},
                 "oppo_patch": dict(OppoPatch.view(), oppo=bool(OPPO_HOST))}
 
@@ -10993,11 +11015,20 @@ class Handler(BaseHTTPRequestHandler):
             except OSError:
                 pass
             return self.send_json(PlayerSetup.view())
-        if action == "update":
+        if action in ("update", "options"):
             if playing_now():
                 return self.send_json({"error": "playing"}, 409)
+            changes = None
+            if action == "options":               # Settings › USB player: its renderers and its name, without reinstalling
+                changes = {x: bool(body.get(x)) for x in ("airplay", "spotify", "upnp") if x in body}
+                if "name" in body:
+                    name = re.sub(r"[\x00-\x1f\"`$\\]", "", str(body.get("name") or "")).strip()[:40]
+                    if name:
+                        changes["name"] = name
+                if not changes:
+                    return self.send_json({"error": "bad_request"}, 400)
             try:
-                PlayerSetup.update_player(password=str(body.get("password") or "") or None)
+                PlayerSetup.update_player(password=str(body.get("password") or "") or None, changes=changes)
             except RuntimeError as ex:
                 return self.send_json({"error": str(ex)}, 409)
             return self.send_json(PlayerSetup.view())
