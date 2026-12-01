@@ -36,7 +36,7 @@ jobs:
             git rev-parse -q --verify "refs/tags/$TAG" >/dev/null || { echo "no tag $TAG yet: nothing to refresh"; exit 0; }
           fi
           V=${TAG#v}
-          git show "$TAG:server/server.py" | grep -qx "VERSION = \"$V\"" || { echo "server/server.py at $TAG is not version $V"; exit 1; }
+          git show "$TAG:server/server.py" | grep -x "VERSION = \"$V\"" >/dev/null || { echo "server/server.py at $TAG is not version $V"; exit 1; }
           awk -v v="$V" '/^## / {p = ($2 == v); next} p' CHANGELOG.md | sed '/./,$!d' > notes.md
           [ -s notes.md ] || { echo "no section for $V in CHANGELOG.md"; exit 1; }
           sed "s/{V}/$V/g" .github/release-install.md >> notes.md
