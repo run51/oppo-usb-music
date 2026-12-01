@@ -29,8 +29,10 @@ path down to the OPPO's DAC, and drives the OPPO, the amplifier and the volume.
   Connect and UPnP renderers on the USB player play through the same chain.
 - **Installs itself.** On first opening, an assistant goes through the whole setup:
   - it finds the OPPO and the amplifier on your network and checks the OPPO's IP control;
-  - it installs the OPPO's player patch, over the network when jb_overlay and its SSH server are there, or as a ready
-    USB stick;
+  - it installs the OPPO's player patch, over the network when the player has SSH, or with a USB stick;
+  - for a player not jailbroken yet (multichannel needs it), it guides it through the community's jailbreak with one
+    USB stick the Pi prepares: the player's memory backed up first, then the jailbreak and the player patch (the
+    community's files, unchanged, checked; unofficial firmware, at your own risk);
   - it installs the Raspberry Pi: finds it, checks it, finds your music share (NFS or SMB) and installs everything in
     about three minutes (MPD with SACD support comes ready-built);
   - it writes the OPPO's USB DAC 7.1 firmware through the Pi in one tap (and can go back to OPPO's own);
@@ -82,8 +84,8 @@ path down to the OPPO's DAC, and drives the OPPO, the amplifier and the volume.
    run `python:3.13-alpine` with this repository's `server/` folder on `/app` and its `player/` folder on
    `/app/player`, your music on `/music` and a data folder on `/data` (`python /app/server.py`, port 8098).
 2. **Open the page: the setup assistant does the rest.** The OPPO (found on the network, IP control checked, player
-   patch installed), your music, the volume, the USB player, the OPPO's USB DAC firmware and the test of the 8
-   channels. The one thing done outside the app: write Raspberry Pi OS Lite (64-bit) to the Pi's SD card with
+   patch installed), your music, the volume, the USB player, the jailbreak when the player is not jailbroken yet, the
+   OPPO's USB DAC firmware and the test of the 8 channels. The one thing done outside the app: write Raspberry Pi OS Lite (64-bit) to the Pi's SD card with
    [Raspberry Pi Imager](https://www.raspberrypi.com/software/), choosing a user name and a password and enabling SSH;
    the assistant says when. To install the USB player by hand instead: `player/install.sh`, see
    [`player/README.md`](player/README.md).

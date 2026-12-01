@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.0.6-beta — 2026-12-01
+
+- For a player not jailbroken yet: the assistant's new step 5 prepares one USB stick on the USB player that backs up the player's memory, jailbreaks it (the community's free automatic jailbreak, for the player's region read on the OPPO) and installs the player patch; the stick comes back to the Pi, which reads what happened and keeps the player's backup on the server. Without a Pi yet: the same stick as a zip. The community's files come unchanged from run51/oppo-udp20x-files, each one checked
+- A jailbroken player without SSH gets the player patch's stick the same way, from the Pi
+- Step 1 says the player's firmware and whether it is jailbroken; the step ticks itself when it is
+- Settings: back to OPPO's own player firmware (undoing the jailbreak), with a stick the Pi prepares
+- Home: a warning when the player patch was installed but does not run (another mod took its place at the OPPO's start-up), with the way to install it again
+- The USB player's agent is updated with it (it writes and reads the sticks): update the USB player first
+- The Android app is unchanged (1.0.2-beta)
+<!-- fr
+- Pour un lecteur pas encore jailbreaké : la nouvelle étape 5 de l'assistant prépare sur le lecteur USB une seule clé qui sauvegarde la mémoire du lecteur, le jailbreake (le jailbreak gratuit et automatique de la communauté, pour la région lue sur l'OPPO) et installe le patch du lecteur ; la clé revient sur le Pi, qui lit ce qui s'est passé et garde la sauvegarde du lecteur sur le serveur. Sans Pi : la même clé en zip. Les fichiers de la communauté viennent tels quels de run51/oppo-udp20x-files, chacun vérifié
+- Un lecteur jailbreaké sans SSH reçoit la clé du patch de la même façon, par le Pi
+- L'étape 1 indique le firmware du lecteur et s'il est jailbreaké ; l'étape se coche d'elle-même s'il l'est
+- Réglages : retour au firmware d'OPPO du lecteur (annuler le jailbreak), avec une clé que le Pi prépare
+- Accueil : un avertissement quand le patch du lecteur était installé mais ne tourne pas (un autre module a pris sa place au démarrage de l'OPPO), avec le moyen de le réinstaller
+- L'agent du lecteur USB est mis à jour avec elle (il écrit et lit les clés) : mettre à jour le lecteur USB d'abord
+- L'application Android ne change pas (1.0.2-beta)
+-->
+
 ## 1.0.5-beta — 2026-12-01
 
 - Synology package (DSM 7, no Container Manager needed): `oppo-usb-music-1.0.5-beta.spk` with each release, installed from the Package Center (Manual Install); it needs Python 3.11 from SynoCommunity. See the README's "On a Synology"
