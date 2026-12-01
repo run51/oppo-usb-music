@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.0.4-beta — 2026-12-01
+
+- Settings › USB player › Player's options: AirPlay, Spotify Connect, UPnP and the player's name, changed without reinstalling
+- MPD no longer aborts at every stop (a fault of the SACD build's DSDIFF and disc image decoders): its state is saved again
+- MusicBrainz finds the albums kept as one folder per disc ("… · CD 04 - …", "2CD", "90_98" for "90/98")
+- What's new shows in French when the app is in French
+- Settings: "Save" shows only once a setting is changed (it covered the buttons under it)
+- Fix: saved settings could make the server give the USB player a Docker-internal address (Tidal and the radio stopped)
+- Home: the new-version banner no longer touches the greeting
+- The Android app is unchanged (1.0.2-beta)
+<!-- fr
+- Réglages › Lecteur USB › Options du lecteur : AirPlay, Spotify Connect, UPnP et le nom du lecteur, modifiables sans réinstaller
+- MPD ne plante plus à chaque arrêt (un défaut des décodeurs DSDIFF et images disque de la version SACD) : son état est de nouveau enregistré
+- MusicBrainz trouve les albums rangés en un dossier par disque (« … · CD 04 - … », « 2CD », « 90_98 » pour « 90/98 »)
+- Les nouveautés s'affichent en français quand l'application est en français
+- Réglages : « Enregistrer » n'apparaît qu'après une modification (la barre cachait les boutons en dessous)
+- Correctif : l'enregistrement des réglages pouvait donner au lecteur USB une adresse interne à Docker (Tidal et la radio ne passaient plus)
+- Accueil : le bandeau de nouvelle version ne colle plus au titre
+- L'application Android ne change pas (1.0.2-beta)
+-->
+
 ## 1.0.3-beta — 2026-12-01
 
 - The player bar at the bottom (wide screens) has a Stop button
