@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.0.7-beta — 2026-12-01
+
+- After a play, "Starting…" until the sound comes (the OPPO opens its outputs first)
+- The jailbreak step switches an OPPO in standby on, to read its firmware and region by itself
+- The player patch's stick opens the tray when the install is done, as the jailbreak stick does
+- The USB player's agent and the Android app are unchanged
+<!-- fr
+- Après une lecture, « Démarrage… » jusqu'à ce que le son arrive (l'OPPO ouvre d'abord ses sorties)
+- L'étape du jailbreak allume un OPPO en veille pour lire seul son firmware et sa région
+- La clé du patch du lecteur ouvre le tiroir une fois l'installation finie, comme la clé du jailbreak
+- L'agent du lecteur USB et l'application Android ne changent pas
+-->
+
 ## 1.0.6-beta — 2026-12-01
 
 - For a player not jailbroken yet: the assistant's new step 5 prepares one USB stick on the USB player that backs up the player's memory, jailbreaks it (the community's free automatic jailbreak, for the player's region read on the OPPO) and installs the player patch; the stick comes back to the Pi, which reads what happened and keeps the player's backup on the server. Without a Pi yet: the same stick as a zip. The community's files come unchanged from run51/oppo-udp20x-files, each one checked
