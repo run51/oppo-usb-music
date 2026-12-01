@@ -10308,6 +10308,327 @@ def port_open(ip, port, timeout=0.8):
         return False
 
 
+
+JB_FILES = ENV("JB_FILES", "https://github.com/run51/oppo-udp20x-files/releases/download/files-v1/").strip()
+JB_REGIONS = ("USA", "EU", "RU", "AU", "EUBO", "USBO")
+JB_TSS = b"CLI(CLI_exec /mnt/sda1/AutoScript/all.sh)\n"
+
+
+def jb_region_of(firmware):
+    """The jailbreak package for a player's firmware as #QVR gives it ("UDP20XEU-65-0131"…), or None."""
+    fw = (firmware or "").upper()
+    for key, test in (("EUBO", "EUBO"), ("USBO", "20XBO"), ("RU", "20XRU"), ("EU", "20XEU"), ("AU", "20XAU"), ("USA", "20X-")):
+        if test in fw:
+            return key
+    return None
+
+
+def oppo_firmware(ip):
+    """The player's firmware (#QVR, answered when it is on), or None."""
+    try:
+        with socket.create_connection((ip, 23), timeout=4) as s:
+            s.sendall(b"#QVR\r")
+            s.settimeout(4)
+            data = s.recv(256).decode("latin-1", "replace")
+        m = re.search(r"@(?:QVR )?OK\s+(\S+)", data)
+        return m.group(1) if m else None
+    except OSError:
+        return None
+
+
+class Jailbreak:
+    """A player not jailbroken yet: the community's free automatic jailbreak (AVForums, "FREE Oppo and Clones
+    Jailbreak": Liwil's Auto_jb), its way back (Auto_ujb), and the player patch, on a USB stick plugged into the USB
+    player and written by its agent (/stick). The files: from the release of run51/oppo-udp20x-files (its
+    manifest.json says which files make each stick, with their SHA-256), kept in DATA_DIR/jailbreak/files and served
+    to the agent (GET /api/jb/file/<name>); all.sh, which chains the player's backup, the jailbreak and the patch,
+    comes with the player patch (the DAC release's zip). Back on the Pi, the stick is read (its logs) and the player's
+    backup is sent here (POST /api/jb/backup). Without a USB player: the same stick as a zip (GET /api/jb/zip)."""
+    DIR = os.path.join(DATA_DIR, "jailbreak")
+    lock = threading.Lock()
+    job = {"phase": "idle"}
+
+    @classmethod
+    def saved(cls):
+        return read_json_file(os.path.join(cls.DIR, "state.json"), None) or {}
+
+    @classmethod
+    def save(cls, **kw):
+        st = cls.saved()
+        st.update(kw)
+        os.makedirs(cls.DIR, exist_ok=True)
+        write_json_file(os.path.join(cls.DIR, "state.json"), st)
+        return st
+
+    @classmethod
+    def manifest(cls):
+        path = os.path.join(cls.DIR, "manifest.json")
+        if not os.path.isfile(path) or time.time() - os.path.getmtime(path) > 24 * 3600:
+            try:
+                req = urllib.request.Request(JB_FILES + "manifest.json", headers={"User-Agent": "OPPO-USB-Music/" + VERSION})
+                with urllib.request.urlopen(req, timeout=20) as r:
+                    data = r.read()
+                json.loads(data)
+                os.makedirs(cls.DIR, exist_ok=True)
+                with open(path + ".tmp", "wb") as f:
+                    f.write(data)
+                os.replace(path + ".tmp", path)
+            except (OSError, ValueError) as ex:
+                log("jailbreak files: manifest not refreshed:", repr(ex))
+        m = read_json_file(path, None)
+        if not m:
+            raise RuntimeError("jb_manifest")
+        return m
+
+    @classmethod
+    def table(cls, kind, region):
+        """[(path on the stick, file name, size, sha256)] of a package ("jailbreak-EU", "undo-USA"…)."""
+        m = cls.manifest()
+        pkg = m.get("packages", {}).get("%s-%s" % (kind, region))
+        if region not in JB_REGIONS or not pkg:
+            raise RuntimeError("unknown_region")
+        return [(path, name, m["files"][name]["size"], m["files"][name]["sha256"]) for path, name in sorted(pkg.items())]
+
+    @classmethod
+    def file_path(cls, name, size=None, digest=None):
+        """A file of the release here, downloaded once and checked; None when unknown."""
+        m = cls.manifest()
+        f = m.get("files", {}).get(name)
+        if not f or not re.match(r"^[A-Za-z0-9_.-]+$", name):
+            return None
+        local = os.path.join(cls.DIR, "files", name)
+        if os.path.isfile(local) and os.path.getsize(local) == f["size"]:
+            return local
+        os.makedirs(os.path.dirname(local), exist_ok=True)
+        h, done = hashlib.sha256(), 0
+        req = urllib.request.Request(JB_FILES + name, headers={"User-Agent": "OPPO-USB-Music/" + VERSION})
+        with urllib.request.urlopen(req, timeout=60) as r, open(local + ".part", "wb") as out:
+            for chunk in iter(lambda: r.read(1 << 20), b""):
+                h.update(chunk)
+                out.write(chunk)
+                done += len(chunk)
+                if cls.job.get("phase") == "running":
+                    cls.set_job(step="download " + name, progress=round(0.5 * done / max(f["size"], 1), 3))
+        if done != f["size"] or h.hexdigest() != f["sha256"]:
+            os.remove(local + ".part")
+            raise RuntimeError("jb_file_changed:" + name)
+        os.replace(local + ".part", local)
+        log("jailbreak files: %s downloaded, sha256 checked" % name)
+        return local
+
+    @classmethod
+    def set_job(cls, **kw):
+        with cls.lock:
+            cls.job.update(kw)
+
+    @classmethod
+    def add(cls, line):
+        with cls.lock:
+            cls.job.setdefault("log", []).append(line[:300])
+
+    @classmethod
+    def sticks(cls):
+        code, r = agent_request("/stick", timeout=8)
+        if code == 404:
+            return {"error": "old_agent"}
+        if not r:
+            return {"error": "no_agent"}
+        return r
+
+    @classmethod
+    def view(cls):
+        with cls.lock:
+            job = dict(cls.job)
+        st = cls.saved()
+        return {"job": job, "answer": st.get("answer"), "region": st.get("region"), "last": st.get("last"),
+                "backup": st.get("backup"), "regions": list(JB_REGIONS)}
+
+    @classmethod
+    def contents(cls, kind, region, server_url):
+        """(files to download onto the stick [{path, asset, sha256, size}], scripts {path: bytes}) of a stick."""
+        OppoPatch.ensure()
+        patch = OppoPatch.files()
+        if kind in ("jailbreak", "patch") and not patch:
+            raise RuntimeError("no_player_patch")
+        conf = ("# OPPO USB Music: the player patch asks it for its updates at every start\nSERVER=%s\n" % server_url).encode()
+        scripts, files = {}, []
+        if kind == "patch":
+            scripts = {"AutoScript/" + k: v for k, v in patch.items()}
+            scripts["AutoScript/oppo-dac71/server.conf"] = conf
+            return files, scripts
+        rows = cls.table(kind, region)
+        for path, name, size, digest in rows:
+            if kind == "jailbreak" and path == "AutoScript/AutoScript.TSS":
+                continue                                   # (ours starts all.sh)
+            files.append({"path": path, "asset": name, "sha256": digest, "size": size})
+        if kind == "jailbreak":
+            if "all.sh" not in patch:
+                raise RuntimeError("jb_no_allsh")
+            scripts = {"AutoScript/" + k: v for k, v in patch.items() if k != "AutoScript.TSS"}
+            scripts["AutoScript/oppo-dac71/server.conf"] = conf
+            scripts["AutoScript/AutoScript.TSS"] = JB_TSS
+        return files, scripts
+
+    @classmethod
+    def start(cls, kind, dev, region, server_url):
+        """The stick written on the USB player: kind "jailbreak" (backup, Auto_jb, patch), "undo" (Auto_ujb), "patch"."""
+        if kind not in ("jailbreak", "undo", "patch"):
+            raise RuntimeError("bad_request")
+        if not PI:
+            raise RuntimeError("no_player")
+        with cls.lock:
+            if cls.job.get("phase") == "running":
+                return dict(cls.job)
+            cls.job = {"phase": "running", "kind": kind, "dev": dev, "region": region, "log": [], "progress": 0,
+                       "step": "prepare", "started": int(time.time())}
+
+        def work():
+            try:
+                files, scripts = cls.contents(kind, region, server_url)
+                for f in files:
+                    cls.file_path(f["asset"])
+                    cls.add("%s: here, sha256 checked" % f["asset"])
+                if kind == "jailbreak":
+                    cls.save(region=region)
+                body = {"dev": dev, "files": files, "clear_backup": kind == "jailbreak",
+                        "content": {k: base64.b64encode(v).decode() for k, v in scripts.items()}}
+                code, r = agent_request("/stick/write", body, timeout=20)
+                if code == 404:
+                    raise RuntimeError("old_agent")
+                if not r or r.get("error"):
+                    raise RuntimeError((r or {}).get("error") or "no_agent")
+                cls.add("the USB player writes the stick %s" % dev)
+                seen = 0
+                while True:
+                    time.sleep(1.5)
+                    code, r = agent_request("/stick", timeout=8)
+                    j = (r or {}).get("job") or {}
+                    for line in (j.get("log") or [])[seen:]:
+                        cls.add("  " + line)
+                    seen = len(j.get("log") or [])
+                    cls.set_job(step=j.get("step") or "write", progress=round(0.5 + 0.5 * float(j.get("progress") or 0), 3))
+                    if j.get("phase") == "done":
+                        break
+                    if j.get("phase") == "failed":
+                        raise RuntimeError(j.get("error") or "stick_failed")
+                cls.set_job(phase="done", progress=1, step="ready", finished=int(time.time()))
+                log("jailbreak stick (%s %s) written on the USB player" % (kind, region or ""))
+            except Exception as ex:          # noqa: BLE001
+                cls.set_job(phase="failed", error=str(ex)[:160], finished=int(time.time()))
+                log("jailbreak stick:", repr(ex))
+        threading.Thread(target=work, daemon=True).start()
+        with cls.lock:
+            return dict(cls.job)
+
+    @classmethod
+    def read(cls, dev):
+        """The stick back on the USB player: its logs read, the player's backup sent here. Synchronous (a few seconds,
+        the backup about half a minute)."""
+        if not PI:
+            raise RuntimeError("no_player")
+        code, r = agent_request("/stick/read", {"dev": dev, "send_backup": True}, timeout=20)
+        if code == 404:
+            raise RuntimeError("old_agent")
+        if not r or r.get("error"):
+            raise RuntimeError((r or {}).get("error") or "no_agent")
+        deadline = time.time() + 600
+        while time.time() < deadline:
+            time.sleep(1.5)
+            code, r = agent_request("/stick", timeout=8)
+            j = (r or {}).get("job") or {}
+            if j.get("phase") == "failed":
+                raise RuntimeError(j.get("error") or "stick_failed")
+            if j.get("phase") == "done" and j.get("kind") == "read":
+                res = j.get("result") or {}
+                setup, jb, patch, undo = (res.get("oppo-dac71-setup.log"), res.get("install_jb.log"),
+                                          res.get("oppo-dac71-result.txt"), res.get("revert_stock_ujb.log"))
+                out = {"setup": setup, "jailbreak": jb, "patch": patch, "undo": undo,
+                       "done": bool(setup and "ALL DONE" in setup), "jailbroken": bool(jb and "JB successfuly done" in jb),
+                       "patched": bool(patch and "INSTALLED" in patch), "undone": bool(undo and "Undo JB successfuly done" in undo),
+                       "backup": res.get("backup"), "read": int(time.time())}
+                kw = {"last": out}
+                if out["backup"]:
+                    kw["backup"] = dict(out["backup"], folder=os.path.join(cls.DIR, "backup", out["backup"]["ident"]))
+                if out["done"] and out["patched"]:
+                    kw["answer"] = True
+                if out["undone"]:
+                    kw["answer"] = False
+                cls.save(**kw)
+                return out
+        raise RuntimeError("stick_timeout")
+
+    @classmethod
+    def receive_backup(cls, handler, query):
+        """POST /api/jb/backup?ident=&name=&size= from the USB player only: one file of the player's backup."""
+        q = urllib.parse.parse_qs(query or "")
+        ident, name = (q.get("ident") or [""])[0], (q.get("name") or [""])[0]
+        length = int(handler.headers.get("Content-Length") or 0)
+        pi_ip = (SETTINGS["pi_host"] or "").rpartition(":")[0] or SETTINGS["pi_host"] or ""
+        try:
+            pi_ip = socket.gethostbyname(pi_ip) if pi_ip else ""
+        except OSError:
+            pass
+        if handler.client_address[0] != pi_ip or not re.match(r"^(?:[0-9a-f]{6,16}|player)$", ident) \
+                or not re.match(r"^[A-Za-z0-9_.-]+$", name) or not 0 < length < 600 * 1000000:
+            return {"error": "refused"}
+        folder = os.path.join(cls.DIR, "backup", ident)
+        os.makedirs(folder, exist_ok=True)
+        left = length
+        with open(os.path.join(folder, name + ".part"), "wb") as out:
+            while left:
+                chunk = handler.rfile.read(min(left, 1 << 20))
+                if not chunk:
+                    break
+                out.write(chunk)
+                left -= len(chunk)
+        if left:
+            return {"error": "short"}
+        os.replace(os.path.join(folder, name + ".part"), os.path.join(folder, name))
+        return {"ok": True}
+
+    @classmethod
+    def zip_to(cls, handler, kind, region, server_url):
+        """Without a USB player: the stick as a zip (stored, not compressed), streamed."""
+        files, scripts = cls.contents(kind, region, server_url)
+        paths = [(f["path"], cls.file_path(f["asset"])) for f in files]
+        os.makedirs(cls.DIR, exist_ok=True)
+        tmp = os.path.join(cls.DIR, "stick-%s-%s.zip" % (kind, region or "x"))
+        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_STORED) as z:
+            for path, local in paths:
+                z.write(local, path)
+            for path, data in sorted(scripts.items()):
+                z.writestr(path, data)
+        size = os.path.getsize(tmp)
+        handler.send_response(200)
+        handler.send_header("Content-Type", "application/zip")
+        handler.send_header("Content-Disposition", 'attachment; filename="oppo-%s-usb-stick.zip"' % kind)
+        handler.send_header("Content-Length", str(size))
+        handler.end_headers()
+        with open(tmp, "rb") as f:
+            shutil.copyfileobj(f, handler.wfile, 1 << 20)
+
+
+
+PATCH_LOST = {"at": 0, "lost": False}
+
+
+def patch_lost():
+    """The player patch was installed (it reported here, or a stick said so) but does not run now: the OPPO on and
+    vidinfo, which the patch starts at every start-up, absent. Another mod most likely took its start-up slot.
+    Checked once a minute at most."""
+    if time.time() - PATCH_LOST["at"] < 60:
+        return PATCH_LOST["lost"]
+    lost = False
+    try:
+        if OPPO_HOST and ((OppoPatch.report() or {}).get("version") or (Jailbreak.saved().get("last") or {}).get("patched")):
+            if probe_ip_control(OPPO_HOST, "").get("power") == "on" and not port_open(OPPO_HOST, VIDINFO_PORT or 8436):
+                lost = True
+    except Exception:                    # noqa: BLE001
+        lost = False
+    PATCH_LOST.update(at=time.time(), lost=lost)
+    return lost
+
+
 def oppo_checks(ip):
     """What the assistant says about an OPPO: IP control, the player patch (vidinfo / its /dac71 route), SSH."""
     log_lines, out = [], {"ip": ip}
@@ -10328,6 +10649,13 @@ def oppo_checks(ip):
         log_lines.append("port %d (vidinfo) → closed" % (VIDINFO_PORT or 8436))
     out["ssh"] = port_open(ip, 22)
     log_lines.append("port 22 (SSH of the jailbreak) → %s" % ("open" if out["ssh"] else "closed"))
+    out["firmware"] = oppo_firmware(ip) if out.get("power") == "on" else None
+    log_lines.append("%s:23  #QVR → %s" % (ip, out["firmware"] or ("(in standby)" if out.get("power") != "on" else "no answer")))
+    out["region"] = jb_region_of(out["firmware"])
+    # jailbroken for sure: its SSH (a mod of the jailbreak) or the player patch (it only runs on a jailbroken player)
+    answer = Jailbreak.saved().get("answer")
+    out["jailbreak"] = "ssh" if out["ssh"] else "patch" if (out["patch"] or out["vidinfo"]) else "said" if answer else \
+        "no" if answer is False else None
     out["log"] = log_lines
     return out
 
@@ -10441,6 +10769,11 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
         except (BrokenPipeError, ConnectionResetError):
             pass  # the page was closed or reloaded meanwhile
+
+    def app_base(self):
+        """This server's address as the page reached it (for the OPPO and the USB player), else the LAN one."""
+        host = self.headers.get("Host") or ""
+        return ("http://" + host) if re.match(r"^[A-Za-z0-9.\-]+(:\d+)?$", host) and not host.startswith(("localhost", "127.")) else DLNA_BASE
 
     def send_bytes(self, data, ctype, filename=None):
         self.send_response(200)
@@ -10975,6 +11308,33 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(DacFlash.view())
         if url.path == "/api/dac/firmware":
             return self.send_json(DacFirmware.ensure() or {})
+        if url.path == "/api/jb":
+            return self.send_json(Jailbreak.view())
+        if url.path == "/api/jb/patch":
+            return self.send_json({"lost": patch_lost()})
+        if url.path == "/api/jb/sticks":
+            return self.send_json(Jailbreak.sticks())
+        if url.path.startswith("/api/jb/file/"):            # read by the USB player's agent
+            try:
+                local = Jailbreak.file_path(url.path.rsplit("/", 1)[1])
+            except (RuntimeError, OSError) as ex:
+                return self.send_json({"error": str(ex)}, 502)
+            if not local:
+                return self.send_json({"error": "not_found"}, 404)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(os.path.getsize(local)))
+            self.end_headers()
+            with open(local, "rb") as f:
+                shutil.copyfileobj(f, self.wfile, 1 << 20)
+            return None
+        if url.path == "/api/jb/zip":                       # the stick without a USB player
+            q = urllib.parse.parse_qs(url.query or "")
+            kind, region = (q.get("kind") or ["jailbreak"])[0], (q.get("region") or [""])[0]
+            try:
+                return Jailbreak.zip_to(self, kind, region, self.app_base())
+            except (RuntimeError, OSError) as ex:
+                return self.send_json({"error": str(ex)}, 409)
         if url.path == "/api/setup/state":
             return self.send_json(setup_state())
         if url.path == "/api/setup/scan":
@@ -11070,6 +11430,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         url = urllib.parse.urlsplit(self.path)
+        if url.path == "/api/jb/backup":                     # the USB player sends the player's backup (raw files)
+            return self.send_json(Jailbreak.receive_backup(self, url.query))
         try:
             length = int(self.headers.get("Content-Length") or 0)
             body = json.loads(self.rfile.read(length) or b"{}") if length else {}
@@ -11137,6 +11499,19 @@ class Handler(BaseHTTPRequestHandler):
                 host = self.headers.get("Host") or ""
                 base = ("http://" + host) if re.match(r"^[A-Za-z0-9.\-]+(:\d+)?$", host) and not host.startswith(("localhost", "127.")) else DLNA_BASE
                 return self.send_json(PatchInstall.start(ip, str(body.get("password") or "") or None, base))
+            if url.path in ("/api/jb/stick", "/api/jb/read", "/api/jb/answer"):
+                try:
+                    if url.path == "/api/jb/answer":
+                        a = body.get("answer")
+                        return self.send_json(dict(Jailbreak.save(answer=a if a in (True, False) else None), ok=True))
+                    if playing_now():
+                        return self.send_json({"error": "playing"}, 409)
+                    if url.path == "/api/jb/read":
+                        return self.send_json(Jailbreak.read(str(body.get("dev") or "")))
+                    return self.send_json(Jailbreak.start(str(body.get("kind") or ""), str(body.get("dev") or ""),
+                                                          str(body.get("region") or ""), self.app_base()))
+                except RuntimeError as ex:
+                    return self.send_json({"error": str(ex)}, 409)
             if url.path == "/api/setup/oppo":
                 ip = str(body.get("ip") or "").strip()
                 if not HOST_RE.match(ip):

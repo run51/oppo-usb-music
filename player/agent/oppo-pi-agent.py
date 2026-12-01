@@ -10,7 +10,9 @@ OPPO USB Music is told of every change (POST <OPPO_MUSIC_URL>/api/pi/source) so 
 and the amplifier's, and shows what plays; it can also ask GET /status. AirPlay's titles and cover come from
 shairport-sync's metadata pipe, Spotify's from librespot's events; Tidal Connect taken when a phone connects to it.
 It also keeps OPPO USB Music's libraries in MPD's music folder (POST /libraries {names}: a link made for each new one).
-Standard library only. Port 8095 (LAN): /status, /cover/<source>, /event (from this machine), /release, /libraries, /dsp.
+It also writes USB sticks plugged into the Pi for the OPPO's own USB port (/stick: the jailbreak, the way back,
+the player patch) and reads them back. Standard library only. Port 8095 (LAN): /status, /cover/<source>, /event (from
+this machine), /release, /libraries, /dsp, /dac, /stick.
 """
 import base64, hashlib, json, math, os, re, socket, struct, subprocess, threading, time, urllib.request, wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -604,6 +606,200 @@ def dsp_apply(cfg):
     return {"ok": True, "running": dsp_running(), "live": live, "bands": len(names)}
 
 
+
+# ---------------------------------------------------------------------------------------------- USB sticks for the OPPO
+# A stick plugged into the Pi, written for the OPPO's own USB port (its AutoScript): the all-in-one jailbreak stick,
+# the way back to OPPO's firmware, the player patch alone. The files come from OPPO USB Music only (its /api/jb/
+# addresses, each checked against its sha256), the scripts in the request; read back once it has been in the OPPO.
+STICK_MNT = "/mnt/oppo-stick"
+stick_job = {"phase": "idle"}
+stick_lock = threading.Lock()
+STICK_OLD = ("oppo-dac71-setup.log", "install_jb.log", "oppo-dac71-result.txt", "oppo-dac71.log", "revert_stock_ujb.log",
+             "uninstall_report.log")
+
+
+def sticks():
+    """USB sticks on the Pi: [{dev, disk, fstype, label, size, model}] (FAT32 or not), never the Pi's own disk."""
+    try:
+        out = json.loads(subprocess.run(["lsblk", "-J", "-b", "-o", "NAME,PATH,TYPE,TRAN,FSTYPE,LABEL,SIZE,MODEL,MOUNTPOINT,PKNAME"],
+                                        capture_output=True, text=True, timeout=10).stdout or "{}")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return []
+    root = subprocess.run(["findmnt", "-n", "-o", "SOURCE", "/"], capture_output=True, text=True).stdout.strip()
+    found = []
+    for disk in out.get("blockdevices") or []:
+        if disk.get("type") != "disk" or disk.get("tran") != "usb":
+            continue
+        parts = disk.get("children") or [disk]
+        if any(root and (p.get("path") == root or root.startswith(p.get("path") or "~")) for p in parts):
+            continue                                   # (a Pi started from a USB disk)
+        for p in parts:
+            if p.get("fstype"):
+                found.append({"dev": p.get("path"), "disk": disk.get("path"), "fstype": p.get("fstype"),
+                              "label": p.get("label") or "", "size": int(p.get("size") or 0),
+                              "model": (disk.get("model") or "").strip(), "fat32": p.get("fstype") == "vfat"})
+    return found
+
+
+def stick_mount(dev, ro=False):
+    if dev not in [s["dev"] for s in sticks()]:
+        raise RuntimeError("no_such_stick")
+    subprocess.run(["umount", dev], capture_output=True)
+    os.makedirs(STICK_MNT, exist_ok=True)
+    r = subprocess.run(["mount", "-t", "vfat", "-o", ("ro," if ro else "") + "utf8,uid=0,gid=0", dev, STICK_MNT],
+                       capture_output=True, text=True, timeout=30)
+    if r.returncode:
+        raise RuntimeError("stick_not_mounted: " + (r.stderr or "").strip()[:80])
+
+
+def stick_umount():
+    subprocess.run(["sync"])
+    subprocess.run(["umount", STICK_MNT], capture_output=True, timeout=60)
+
+
+def stick_set(**kw):
+    with stick_lock:
+        stick_job.update(kw)
+
+
+def stick_add(line):
+    with stick_lock:
+        stick_job.setdefault("log", []).append(line[:300])
+
+
+def stick_start(kind, work):
+    with stick_lock:
+        if stick_job.get("phase") == "running":
+            return dict(stick_job)
+        stick_job.clear()
+        stick_job.update(phase="running", kind=kind, log=[], progress=0, started=int(time.time()))
+
+    def run():
+        try:
+            res = work()
+            stick_set(phase="done", result=res)
+        except Exception as ex:              # noqa: BLE001
+            stick_set(phase="failed", error=str(ex)[:160])
+        finally:
+            try:
+                stick_umount()
+            except Exception:                # noqa: BLE001
+                pass
+            stick_set(finished=int(time.time()))
+            log("USB stick:", stick_job.get("kind"), stick_job.get("phase"), stick_job.get("error") or "")
+    threading.Thread(target=run, daemon=True).start()
+    with stick_lock:
+        return dict(stick_job)
+
+
+def stick_write(body):
+    """POST /stick/write {dev, files: [{path, asset, sha256, size}], content: {path: base64}, clear_backup}: what was
+    there of an earlier stick removed, the files downloaded from OPPO USB Music (<its address>/api/jb/file/<asset>)
+    onto the stick, each one checked, the scripts written. Progress: GET /stick."""
+    base = (CONF.get("OPPO_MUSIC_URL") or "").rstrip("/")
+    dev = str(body.get("dev") or "")
+    files = body.get("files") if isinstance(body.get("files"), list) else []
+    content = body.get("content") if isinstance(body.get("content"), dict) else {}
+    safe = lambda p: bool(re.match(r"^[A-Za-z0-9_.][A-Za-z0-9_./-]*$", p or "")) and ".." not in p
+    if not base or not all(isinstance(f, dict) and re.match(r"^[A-Za-z0-9_.-]+$", str(f.get("asset", ""))) and
+                           re.match(r"^[0-9a-f]{64}$", str(f.get("sha256", ""))) and safe(f.get("path")) for f in files) \
+            or not all(safe(p) for p in content):
+        return {"error": "refused"}
+
+    def work():
+        stick_mount(dev)
+        need = sum(int(f.get("size") or 0) for f in files) + sum(len(v) for v in content.values())
+        st = os.statvfs(STICK_MNT)
+        old = 0
+        for name in os.listdir(STICK_MNT):
+            u = name.upper()
+            p = os.path.join(STICK_MNT, name)
+            if os.path.isfile(p) and ((u.startswith(("MAIN20X", "UDP20X")) and u.endswith(".BIN")) or u.startswith("BDPPROG_")):
+                old += os.path.getsize(p)
+        if st.f_bavail * st.f_frsize + old < need + 20 * 1000000:
+            raise RuntimeError("stick_too_small")
+        import shutil
+        if os.path.isdir(os.path.join(STICK_MNT, "AutoScript")):
+            shutil.rmtree(os.path.join(STICK_MNT, "AutoScript"))
+        if body.get("clear_backup") and os.path.isdir(os.path.join(STICK_MNT, "NAND_backup")):
+            shutil.rmtree(os.path.join(STICK_MNT, "NAND_backup"))
+        for name in os.listdir(STICK_MNT):
+            u = name.upper()
+            if (u.startswith(("MAIN20X", "UDP20X")) and u.endswith(".BIN")) or u.startswith("BDPPROG_") or name in STICK_OLD:
+                os.remove(os.path.join(STICK_MNT, name))
+        stick_add("stick %s mounted, earlier files removed" % dev)
+        total, done = float(max(need, 1)), 0
+        for f in files:
+            target = os.path.join(STICK_MNT, f["path"])
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            stick_set(step=f["path"])
+            h = hashlib.sha256()
+            with urllib.request.urlopen("%s/api/jb/file/%s" % (base, f["asset"]), timeout=60) as r, open(target, "wb") as out:
+                for chunk in iter(lambda: r.read(1 << 20), b""):
+                    h.update(chunk)
+                    out.write(chunk)
+                    done += len(chunk)
+                    stick_set(progress=round(done / total, 3))
+                out.flush()
+                os.fsync(out.fileno())
+            if h.hexdigest() != f["sha256"]:
+                os.remove(target)
+                raise RuntimeError("bad_checksum: " + f["path"])
+            stick_add("%s: %d bytes, sha256 checked" % (f["path"], os.path.getsize(target)))
+        for path, b64 in content.items():
+            target = os.path.join(STICK_MNT, path)
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            with open(target, "wb") as out:
+                out.write(base64.b64decode(b64))
+        stick_add("scripts: %d files" % len(content))
+        stick_set(step="sync", progress=1)
+        return {"dev": dev}
+    return stick_start("write", work)
+
+
+def stick_read(body):
+    """POST /stick/read {dev, send_backup}: what the stick says after the OPPO (its logs), and the player's backup sent
+    to OPPO USB Music (<its address>/api/jb/backup) file by file. Progress and result: GET /stick."""
+    base = (CONF.get("OPPO_MUSIC_URL") or "").rstrip("/")
+    dev = str(body.get("dev") or "")
+    up = base + "/api/jb/backup" if base and body.get("send_backup") else ""
+
+    def text(name):
+        try:
+            with open(os.path.join(STICK_MNT, name), encoding="utf-8", errors="replace") as f:
+                return f.read().strip()[:20000]
+        except OSError:
+            return None
+
+    def work():
+        stick_mount(dev, ro=True)
+        res = {n: text(n) for n in ("oppo-dac71-setup.log", "install_jb.log", "oppo-dac71-result.txt", "revert_stock_ujb.log")}
+        src = os.path.join(STICK_MNT, "NAND_backup")
+        res["backup"] = None
+        if os.path.isfile(os.path.join(src, "done")):
+            names = sorted(n for n in os.listdir(src) if n != "done" and os.path.isfile(os.path.join(src, n)))
+            ident = hashlib.sha256(open(os.path.join(src, "mac_addr_1.bin"), "rb").read()).hexdigest()[:10] \
+                if os.path.isfile(os.path.join(src, "mac_addr_1.bin")) else "player"
+            size = sum(os.path.getsize(os.path.join(src, n)) for n in names)
+            res["backup"] = {"files": len(names), "size": size, "ident": ident}
+            if up:
+                total, done = float(max(size, 1)), 0
+                for n in names:
+                    p = os.path.join(src, n)
+                    stick_set(step="backup " + n)
+                    with open(p, "rb") as f:
+                        req = urllib.request.Request("%s?ident=%s&name=%s&size=%d" % (up, ident, n, os.path.getsize(p)),
+                                                     data=f, method="POST", headers={"Content-Type": "application/octet-stream",
+                                                                                     "Content-Length": str(os.path.getsize(p))})
+                        with urllib.request.urlopen(req, timeout=300) as r:
+                            r.read()
+                    done += os.path.getsize(p)
+                    stick_set(progress=round(done / total, 3))
+                stick_add("player backup sent: %d files, %d bytes" % (len(names), size))
+        return res
+    return stick_start("read", work)
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -630,6 +826,10 @@ class Handler(BaseHTTPRequestHandler):
             with dac_lock:
                 job = dict(dac_job)
             return self.send(200, {"usb_dac": usb_dac(), "job": job})
+        if path == "/stick":
+            with stick_lock:
+                job = dict(stick_job)
+            return self.send(200, {"sticks": sticks(), "job": job})
         return self.send(404, {"error": "not_found"})
 
     def do_POST(self):
@@ -657,6 +857,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, dac_flash(body if isinstance(body, dict) else {}))
         if self.path == "/dac/test":
             return self.send(200, dac_test(body if isinstance(body, dict) else {}))
+        if self.path == "/stick/write":
+            return self.send(200, stick_write(body if isinstance(body, dict) else {}))
+        if self.path == "/stick/read":
+            return self.send(200, stick_read(body if isinstance(body, dict) else {}))
         return self.send(404, {"error": "not_found"})
 
 
