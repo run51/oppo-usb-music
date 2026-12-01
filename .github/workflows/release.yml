@@ -50,13 +50,15 @@ jobs:
           git show "$TAG:server/server.py" | grep -x "VERSION = \"$V\"" >/dev/null || { echo "server/server.py at $TAG is not version $V"; exit 1; }
           awk -v v="$V" '/^## / {p = ($2 == v); next} p' CHANGELOG.md | sed '/./,$!d' > notes.md
           [ -s notes.md ] || { echo "no section for $V in CHANGELOG.md"; exit 1; }
-          sed "s/{V}/$V/g" .github/release-install.md >> notes.md
+          # (the Synology line only where the release has the package)
+          spk=no; git cat-file -e "$TAG:synology/build-spk.sh" 2>/dev/null && spk=yes
+          sed "s/{V}/$V/g" .github/release-install.md | { [ "$spk" = yes ] && cat || grep -v '\.spk`'; } >> notes.md
           git archive --format=tar.gz --prefix="oppo-usb-music-$V/" -o "oppo-usb-music-$V.tar.gz" "$TAG" \
             server player LICENSE README.md CHANGELOG.md
           git show "$TAG:server/unraid/oppo-usb-music.xml" > oppo-usb-music.xml
           files="oppo-usb-music-$V.tar.gz oppo-usb-music.xml"
           # the Synology package, built from the tag (versions that have one)
-          if git cat-file -e "$TAG:synology/build-spk.sh" 2>/dev/null; then
+          if [ "$spk" = yes ]; then
             git worktree add -q --detach "$RUNNER_TEMP/tag" "$TAG"
             sh "$RUNNER_TEMP/tag/synology/build-spk.sh" "$PWD"
             files="$files oppo-usb-music-$V.spk"
