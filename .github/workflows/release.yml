@@ -17,6 +17,12 @@ on:
 permissions:
   contents: write
 
+# A version's tag and its changelog often come in the same push: both runs would find no release and both make one
+# (two releases of one tag, which gh cannot edit after). One at a time, the second edits what the first made.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
   release:
     runs-on: ubuntu-24.04
