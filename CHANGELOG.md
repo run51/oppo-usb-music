@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.0.5-beta — 2026-12-01
+
+- Synology package (DSM 7, no Container Manager needed): `oppo-usb-music-1.0.5-beta.spk` with each release, installed from the Package Center (Manual Install); it needs Python 3.11 from SynoCommunity. See the README's "On a Synology"
+- The library says when the app may not read the music folder (on a Synology: the permission to give) or cannot find it, and tries again by itself: the albums appear as soon as it can
+- Settings: a field the page does not send keeps its value
+- The Android app is unchanged (1.0.2-beta)
+<!-- fr
+- Paquet Synology (DSM 7, sans Container Manager) : `oppo-usb-music-1.0.5-beta.spk` avec chaque version, installé depuis le Centre de paquets (Installation manuelle) ; il demande Python 3.11 de SynoCommunity. Voir « On a Synology » dans le README
+- La bibliothèque dit quand l'application n'a pas le droit de lire le dossier de musique (sur un Synology : l'autorisation à donner) ou ne le trouve pas, et réessaie d'elle-même : les albums apparaissent dès qu'elle peut
+- Réglages : un champ que la page n'envoie pas garde sa valeur
+- L'application Android ne change pas (1.0.2-beta)
+-->
+
 ## 1.0.4-beta — 2026-12-01
 
 - Settings › USB player › Player's options: AirPlay, Spotify Connect, UPnP and the player's name, changed without reinstalling

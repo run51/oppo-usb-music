@@ -96,7 +96,7 @@ download). The OPPO's patch updates itself at the OPPO's start.
 
 ### On a Synology
 
-A package for DSM 7 (any model: no Container Manager needed), attached to each release (`oppo-usb-music-<version>.spk`).
+A package for DSM 7 (no Container Manager needed), attached to each release (`oppo-usb-music-<version>.spk`).
 
 1. **Python 3.11**: add the [SynoCommunity](https://synocommunity.com) package source (Package Center › Settings ›
    Package Sources: `https://packages.synocommunity.com`). The Package Center installs its "Python 3.11" with the app.
