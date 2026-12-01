@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.8-beta — 2026-12-01
+
+- In a browser, a full screen button at the top right (as in Emby.Oppo's remote); once chosen, full screen comes back on the first touch each time the page is opened
+- The USB player's agent and the Android app are unchanged
+<!-- fr
+- Dans un navigateur, un bouton plein écran en haut à droite (comme dans la télécommande d'Emby.Oppo) ; une fois choisi, le plein écran revient à la première touche à chaque ouverture de la page
+- L'agent du lecteur USB et l'application Android ne changent pas
+-->
+
 ## 1.0.7-beta — 2026-12-01
 
 - After a play, "Starting…" until the sound comes (the OPPO opens its outputs first)
