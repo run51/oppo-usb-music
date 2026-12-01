@@ -31,6 +31,9 @@ jobs:
         run: |
           # a failing command shows in the run's annotations (readable without the logs)
           trap 'rc=$?; echo "::error title=Release step failed::line $LINENO (exit $rc): $BASH_COMMAND"' ERR
+          # gh, its error message in the annotations too
+          ghx() { local out rc=0; out=$(gh "$@" 2>&1) || rc=$?; [ -z "$out" ] || echo "$out"
+                  [ "$rc" = 0 ] || echo "::error title=gh $1 $2::$(printf '%s' "$out" | tr '\n' ' ' | cut -c1-500)"; return "$rc"; }
           if [ "$GITHUB_REF_TYPE" = tag ]; then
             TAG=$GITHUB_REF_NAME
           else
@@ -64,9 +67,9 @@ jobs:
             echo "::warning::no Android app on the android-apk branch"
           fi
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release edit "$TAG" --title "OPPO USB Music $V" --notes-file notes.md
-            gh release upload "$TAG" $files --clobber
+            ghx release edit "$TAG" --title "OPPO USB Music $V" --notes-file notes.md
+            ghx release upload "$TAG" $files --clobber
           else
-            gh release create "$TAG" --title "OPPO USB Music $V" --notes-file notes.md --latest $files
+            ghx release create "$TAG" --title "OPPO USB Music $V" --notes-file notes.md --latest $files
           fi
           gh release view "$TAG" --json assets --jq '.assets[].name'
