@@ -29,6 +29,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
+          # a failing command shows in the run's annotations (readable without the logs)
+          trap 'rc=$?; echo "::error title=Release step failed::line $LINENO (exit $rc): $BASH_COMMAND"' ERR
           if [ "$GITHUB_REF_TYPE" = tag ]; then
             TAG=$GITHUB_REF_NAME
           else
