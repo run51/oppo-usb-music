@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.11-beta — 2026-12-02
+
+- The player's own TV page (player patch 1.4, coming) gets every page of its layout: the library with its filters, a grid of covers and an A–Z column, the artists and an artist page (facts, biography, play all, shuffle, artist radio, their albums), album pages with format pills, Tidal (mixes, new releases, favourite albums, hi-res, playlists, artists) with album, mix, playlist and artist pages, radios (favourites, Radio France, lossless, jazz) with logos, and a search across the library, Tidal and radios. Without the player patch 1.4 nothing changes
+- The USB player's agent and the Android app are unchanged
+<!-- fr
+- La page TV de l'OPPO (patch du lecteur 1.4, à venir) reçoit toutes ses pages : bibliothèque avec filtres, grille de pochettes et colonne A–Z, artistes et page artiste (infos, biographie, tout lire, aléatoire, radio de l'artiste, ses albums), pages d'album avec pastilles de format, Tidal (mixes, nouveautés, albums favoris, hi-res, playlists, artistes) avec pages d'album, de mix, de playlist et d'artiste, radios (favoris, Radio France, sans perte, jazz) avec logos, et une recherche dans la bibliothèque, Tidal et les radios. Sans le patch 1.4, rien ne change
+- L'agent du lecteur USB et l'application Android ne changent pas
+-->
+
 ## 1.0.10-beta — 2026-12-02
 
 - For the player's own TV page (player patch 1.4, coming): OPPO Music lays the page out and the player draws it. Home rows of covers, the library with filters, favourite radios, a search with an on-screen keyboard, album pages, what plays and the signal chain, with the background in the playing album's colours. Without the player patch 1.4 nothing changes
