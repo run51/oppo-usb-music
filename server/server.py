@@ -1929,6 +1929,94 @@ def remember_played(album_id):
 COVERS_DIR = os.path.join(DATA_DIR, "covers")
 
 
+class TvImages:
+    """Images for the player's own TV page (the player patch's scene renderer draws them; it cannot blur or blend):
+    covers as baseline JPEG at the size a slot shows, and the page's background (the cover blurred and darkened, with
+    the glass panels drawn in). Cached in DATA_DIR/tv. key: "a<library album id>" (more kinds later)."""
+    DIR = os.path.join(DATA_DIR, "tv")
+    W, H = 1920, 1080
+    # glass panels of the page's layout, in 1920x1080 coordinates: (x, y, w, h, radius)
+    PANELS = ((40, 30, 1840, 100, 50), (1340, 160, 540, 770, 28))
+    CHIPS = tuple((80 + k * 332, 962, 306, 68, 34) for k in range(5))       # the signal chain's five chips
+    lock = threading.Lock()
+
+    @classmethod
+    def source(cls, key):
+        """(path of a full-size image, stamp) or (None, None)."""
+        if key.startswith("a"):
+            album = LIB.album(key[1:])
+            if album and album.get("cover"):
+                return Thumbs.path(album, 600)
+        return None, None
+
+    @classmethod
+    def _out(cls, name):
+        os.makedirs(cls.DIR, exist_ok=True)
+        return os.path.join(cls.DIR, name)
+
+    @classmethod
+    def cover(cls, key, size):
+        """Path of a size x size baseline JPEG of this cover, made once."""
+        Thumbs.ready.wait(5)
+        if not Thumbs.PIL:
+            return None
+        size = max(48, min(600, int(size)))
+        src, stamp = cls.source(key)
+        if not src:
+            return None
+        out = cls._out("c-%s-%d-%s.jpg" % (re.sub(r"[^A-Za-z0-9_-]", "_", key), size, stamp))
+        if not os.path.exists(out):
+            image_ops = importlib.import_module("PIL.ImageOps")
+            with cls.lock, Thumbs.PIL.open(src) as im:
+                im = image_ops.fit(im.convert("RGB"), (size, size), method=Thumbs.PIL.LANCZOS)
+                tmp = out + ".tmp"
+                im.save(tmp, "JPEG", quality=88, progressive=False, optimize=False)
+                os.replace(tmp, out)
+        return out
+
+    @classmethod
+    def background(cls, key):
+        """Path of the 1920x1080 page background for this cover (or a plain one without a cover)."""
+        Thumbs.ready.wait(5)
+        if not Thumbs.PIL:
+            return None
+        src, stamp = cls.source(key) if key else (None, None)
+        out = cls._out("bg-%s-%s.jpg" % (re.sub(r"[^A-Za-z0-9_-]", "_", key or "none"), stamp))
+        if os.path.exists(out):
+            return out
+        Image = Thumbs.PIL
+        image_filter = importlib.import_module("PIL.ImageFilter")
+        image_draw = importlib.import_module("PIL.ImageDraw")
+        image_ops = importlib.import_module("PIL.ImageOps")
+        with cls.lock:
+            if src:
+                with Image.open(src) as im:
+                    small = image_ops.fit(im.convert("RGB"), (240, 135), method=Image.BILINEAR)
+                small = small.filter(image_filter.GaussianBlur(9))
+                small = importlib.import_module("PIL.ImageEnhance").Color(small).enhance(1.45)
+                base = small.resize((cls.W, cls.H), Image.BICUBIC).convert("RGBA")
+            else:
+                base = Image.new("RGBA", (cls.W, cls.H), (24, 26, 32, 255))
+            # darker on the left (the browsing area), a little lighter on the right, and dark overall
+            shade = Image.new("L", (cls.W, 1))
+            shade.putdata([int(196 - 96 * (x / (cls.W - 1)) ** 1.3) for x in range(cls.W)])
+            shade = shade.resize((cls.W, cls.H))
+            black = Image.new("RGBA", (cls.W, cls.H), (8, 9, 12, 255))
+            base = Image.composite(black, base, shade)
+            glass = Image.new("RGBA", (cls.W, cls.H), (0, 0, 0, 0))
+            d = image_draw.Draw(glass)
+            for x, y, w, h, r in cls.PANELS:
+                d.rounded_rectangle((x, y, x + w, y + h), radius=r, fill=(255, 255, 255, 20), outline=(255, 255, 255, 34), width=2)
+            d.line((80, 996, 1840, 996), fill=(169, 208, 232, 110), width=2)
+            for x, y, w, h, r in cls.CHIPS:
+                d.rounded_rectangle((x, y, x + w, y + h), radius=r, fill=(18, 22, 30, 236), outline=(169, 208, 232, 95), width=2)
+            base = Image.alpha_composite(base, glass).convert("RGB")
+            tmp = out + ".tmp"
+            base.save(tmp, "JPEG", quality=86, progressive=False, optimize=False)
+            os.replace(tmp, out)
+        return out
+
+
 class Covers:
     """Covers of the albums that have none, from MusicBrainz (release group search) and the Cover Art Archive,
     kept in DATA_DIR/covers/<album id>.jpg: the music folders are not modified. One request per second, as
@@ -11228,6 +11316,19 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(info)
         if url.path.startswith(("/api/tidal/", "/api/cover/t")):
             return self.tidal_get(url, q)
+        if url.path.startswith("/api/tv/img/"):            # the player's TV page: covers and its background
+            m = re.fullmatch(r"/api/tv/img/(cover|bg)/([A-Za-z0-9_-]{0,40})\.jpg", url.path)
+            if not m:
+                return self.send_json({"error": "not_found"}, 404)
+            try:
+                path = (TvImages.cover(m.group(2), int(q.get("s", ["172"])[0])) if m.group(1) == "cover"
+                        else TvImages.background(m.group(2)))
+            except (OSError, ValueError) as ex:
+                log("tv image failed:", url.path, repr(ex))
+                path = None
+            if not path:
+                return self.send_json({"error": "not_found"}, 404)
+            return self.send_file(path, "image/jpeg", "public, max-age=604800")
         if url.path.startswith("/api/cover/"):
             album = LIB.album(url.path.rsplit("/", 1)[1])
             if not album or not album["cover"]:
