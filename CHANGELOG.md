@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.13-beta — 2026-12-02
+
+- The player's TV page (player patch 1.5): when a playback started from the page switches the player to its USB input, whose own screen used to close the page, the page comes back by itself; the now-playing panel and the background show the Tidal album's cover or the radio's logo too; rounded focus (a capsule on rows and buttons, a ring on covers)
+- The USB player's agent and the Android app are unchanged
+<!-- fr
+- La page TV de l'OPPO (patch 1.5) : quand une lecture lancée depuis la page fait passer l'OPPO sur son entrée USB, dont l'écran fermait la page, la page revient d'elle-même ; le panneau « En cours » et le fond montrent aussi la pochette de l'album Tidal ou le logo de la radio ; sélection arrondie (une pastille sur les lignes et les boutons, un liseré autour des pochettes)
+- L'agent du lecteur USB et l'application Android ne changent pas
+-->
+
 ## 1.0.12-beta — 2026-12-02
 
 - The player's TV page, as seen on the TV with the player patch 1.5: texts sized for the player's own fonts, sections that change as soon as the tabs are moved along (no OK needed), a white pill on the focused tab and a light fill on the focused row, button or key (covers keep their frame), no large PNG (they came out blue on the player), darker backgrounds behind light pictures, and no sign the player's fonts lack
