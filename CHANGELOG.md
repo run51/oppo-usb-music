@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.16-beta — 2026-12-02
+
+- The player's TV page (player patch 1.5): RETURN keeps the page while music plays (HOME leaves, and stops the music) and goes back to the OPPO's Home menu when nothing plays; an "OPPO settings" button opens the player's own Setup menu
+- The USB player's agent and the Android app are unchanged
+<!-- fr
+- La page TV de l'OPPO (patch 1.5) : Retour garde la page pendant la lecture (Accueil quitte, et arrête la musique) et ramène à l'accueil de l'OPPO quand rien ne joue ; un bouton « Réglages de l'OPPO » ouvre le menu Setup de l'OPPO
+- L'agent du lecteur USB et l'application Android ne changent pas
+-->
+
 ## 1.0.15-beta — 2026-12-02
 
 - The player's TV page (player patch 1.5): the USB DAC chip shows DSD64, DSD128… as the web page does (it read "DSD2"), and the progress bar has round ends
