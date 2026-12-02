@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.9-beta — 2026-12-02
+
+- With the player patch 1.2 (OPPO DAC 7.1's release): the player's own Setup menu gets an "OPPO Music" category, with the patch's settings (USB DAC multichannel, automatic updates, check for updates, restart the patch, its version, the DAC's firmware, this server). Every way OPPO Music installs the patch now says it comes from OPPO Music, which names the category; the patch updates itself as before
+- The USB player's agent and the Android app are unchanged
+<!-- fr
+- Avec le patch du lecteur 1.2 (release d'OPPO DAC 7.1) : le menu Setup de l'OPPO gagne une catégorie « OPPO Music », avec les réglages du patch (multicanal USB DAC, mises à jour automatiques, chercher une mise à jour, relancer le patch, sa version, le firmware du DAC, ce serveur). Toutes les installations du patch par OPPO Music indiquent maintenant qu'elles viennent d'OPPO Music, ce qui nomme la catégorie ; le patch se met à jour comme avant
+- L'agent du lecteur USB et l'application Android ne changent pas
+-->
+
 ## 1.0.8-beta — 2026-12-01
 
 - In a browser, a full screen button at the top right (as in Emby.Oppo's remote); once chosen, full screen comes back on the first touch each time the page is opened
