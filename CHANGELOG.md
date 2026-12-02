@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.12-beta — 2026-12-02
+
+- The player's TV page, as seen on the TV with the player patch 1.5: texts sized for the player's own fonts, sections that change as soon as the tabs are moved along (no OK needed), a white pill on the focused tab and a light fill on the focused row, button or key (covers keep their frame), no large PNG (they came out blue on the player), darker backgrounds behind light pictures, and no sign the player's fonts lack
+- The USB player's agent and the Android app are unchanged
+<!-- fr
+- La page TV de l'OPPO, telle que vue sur la TV avec le patch 1.5 : textes à la taille des polices de l'OPPO, rubriques qui changent dès qu'on se déplace sur les onglets (plus besoin d'OK), pastille blanche sur l'onglet choisi et fond clair sur la ligne, le bouton ou la touche choisis (les pochettes gardent leur cadre), plus de grands PNG (ils sortaient bleus sur l'OPPO), fonds assombris derrière les images claires, et plus aucun signe absent des polices de l'OPPO
+- L'agent du lecteur USB et l'application Android ne changent pas
+-->
+
 ## 1.0.11-beta — 2026-12-02
 
 - The player's own TV page (player patch 1.4, coming) gets every page of its layout: the library with its filters, a grid of covers and an A–Z column, the artists and an artist page (facts, biography, play all, shuffle, artist radio, their albums), album pages with format pills, Tidal (mixes, new releases, favourite albums, hi-res, playlists, artists) with album, mix, playlist and artist pages, radios (favourites, Radio France, lossless, jazz) with logos, and a search across the library, Tidal and radios. Without the player patch 1.4 nothing changes
