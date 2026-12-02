@@ -1930,24 +1930,42 @@ COVERS_DIR = os.path.join(DATA_DIR, "covers")
 
 
 class TvImages:
-    """Images for the player's own TV page (the player patch's scene renderer draws them; it cannot blur or blend):
-    covers as baseline JPEG at the size a slot shows, and the page's background (the cover blurred and darkened, with
-    the glass panels drawn in). Cached in DATA_DIR/tv. key: "a<library album id>" (more kinds later)."""
+    """Images for the player's own TV page (the player patch's scene renderer draws them; it cannot blur, blend or
+    round a corner): covers at the size a slot shows (the format badge drawn in, round for artists, logos on a light
+    tile), and the page's background: the cover blurred and darkened with everything that does not move drawn in
+    (glass panels, tabs, filters, buttons, format pills, the signal chain's chips and captions, the key hints), so
+    that the renderer's few boxes and texts are left for what changes. Cached in DATA_DIR/tv.
+    Keys: a<library album id>, p<library artist id>, t<Tidal image id> (cover, mix image, artist picture),
+    r<radio station id> (its logo)."""
     DIR = os.path.join(DATA_DIR, "tv")
     W, H = 1920, 1080
-    # glass panels of the page's layout, in 1920x1080 coordinates: (x, y, w, h, radius)
-    PANELS = ((40, 30, 1840, 100, 50), (1340, 160, 540, 770, 28))
-    CHIPS = tuple((80 + k * 332, 962, 306, 68, 34) for k in range(5))       # the signal chain's five chips
+    KEEP = 800                                  # files kept in DIR, the oldest removed
     lock = threading.Lock()
+    layouts = {}                                # layout id -> shapes of a background (TvCanvas)
+    fonts = {}
 
     @classmethod
-    def source(cls, key):
-        """(path of a full-size image, stamp) or (None, None)."""
-        if key.startswith("a"):
-            album = LIB.album(key[1:])
-            if album and album.get("cover"):
-                return Thumbs.path(album, 600)
-        return None, None
+    def source(cls, key, size=600):
+        """Path of the full-size picture of a key, or None."""
+        kind, ident = key[:1], key[1:]
+        try:
+            if kind == "a":
+                album = LIB.album(ident)
+                return Thumbs.path(album, 600)[0] if album and album.get("cover") else None
+            if kind == "p":
+                for name in ("custom.jpg", "photo.jpg"):
+                    if os.path.isfile(Artists.path(ident, name)):
+                        return Artists.path(ident, name)
+                artist = LIB.artist(ident) or {}
+                album = LIB.album(artist.get("cover") or "")
+                return Thumbs.path(album, 600)[0] if album and album.get("cover") else None
+            if kind == "t" and TIDAL_ENABLED:
+                return TIDAL_CATALOG.cover_file(ident, "640" if size > 320 else "320")
+            if kind == "r" and RADIO:
+                return RADIO.logo(ident)[0]
+        except Exception as ex:                   # noqa: BLE001 - no picture: the slot shows a plain box
+            log("tv: no picture for", key, type(ex).__name__)
+        return None
 
     @classmethod
     def _out(cls, name):
@@ -1955,23 +1973,106 @@ class TvImages:
         return os.path.join(cls.DIR, name)
 
     @classmethod
-    def cover(cls, key, size):
-        """Path of a size x size baseline JPEG of this cover, made once."""
+    def _prune(cls):
+        try:
+            files = [os.path.join(cls.DIR, f) for f in os.listdir(cls.DIR)]
+            if len(files) > cls.KEEP:
+                for f in sorted(files, key=os.path.getmtime)[:len(files) - cls.KEEP]:
+                    os.remove(f)
+        except OSError:
+            pass
+
+    @classmethod
+    def font(cls, size, weight=700, mono=False):
+        """Inter Tight (or IBM Plex Mono) of the page, Pillow's own font without them."""
+        key = (size, weight, mono)
+        if key not in cls.fonts:
+            image_font = importlib.import_module("PIL.ImageFont")
+            try:
+                f = image_font.truetype(os.path.join(HERE, "fonts", "plex-mono-500-latin.woff2" if mono else "inter-tight-latin.woff2"), size)
+                if not mono:
+                    try:
+                        f.set_variation_by_axes([weight])
+                    except Exception:             # noqa: BLE001 - a FreeType without variable fonts: its default weight
+                        pass
+            except Exception:                     # noqa: BLE001 - a Pillow that cannot read WOFF2
+                try:
+                    f = image_font.load_default(size=size)
+                except TypeError:                 # an old Pillow: its small bitmap font
+                    f = image_font.load_default()
+            cls.fonts[key] = f
+        return cls.fonts[key]
+
+    @classmethod
+    def measure(cls, text, size, weight=700, mono=False):
+        """Width in pixels of a text drawn into a background."""
+        Thumbs.ready.wait(5)
+        if not Thumbs.PIL:
+            return int(len(text) * size * (0.6 if mono else 0.55))
+        with cls.lock:
+            return int(cls.font(size, weight, mono).getlength(text))
+
+    @classmethod
+    def _badge(cls, im, text, size):
+        """The format badge in the cover's bottom left corner (dark label, mono letters)."""
+        image_draw = importlib.import_module("PIL.ImageDraw")
+        k = size / 172.0
+        f = cls.font(max(10, int(13 * k)), mono=True)
+        w = int(f.getlength(text)) + int(14 * k)
+        h = int(22 * k)
+        x, y = int(8 * k), size - int(8 * k) - h
+        colour = (185, 220, 255, 255) if re.search(r"[4-7]\.\d|ATMOS", text) else (255, 233, 168, 255) if "HI-RES" in text else (255, 255, 255, 255)
+        layer = Thumbs.PIL.new("RGBA", im.size, (0, 0, 0, 0))
+        d = image_draw.Draw(layer)
+        d.rounded_rectangle((x, y, x + w, y + h), radius=int(6 * k), fill=(10, 10, 12, 200))
+        d.text((x + w / 2, y + h / 2), text, font=f, fill=colour, anchor="mm")
+        return Thumbs.PIL.alpha_composite(im.convert("RGBA"), layer)
+
+    @classmethod
+    def cover(cls, key, size, shape="", badge=""):
+        """Path of a size x size picture for a slot: baseline JPEG, PNG with alpha when round (an artist)."""
         Thumbs.ready.wait(5)
         if not Thumbs.PIL:
             return None
         size = max(48, min(600, int(size)))
-        src, stamp = cls.source(key)
-        if not src:
+        src = cls.source(key, size)
+        if not src or not os.path.isfile(src):
             return None
-        out = cls._out("c-%s-%d-%s.jpg" % (re.sub(r"[^A-Za-z0-9_-]", "_", key), size, stamp))
-        if not os.path.exists(out):
-            image_ops = importlib.import_module("PIL.ImageOps")
-            with cls.lock, Thumbs.PIL.open(src) as im:
-                im = image_ops.fit(im.convert("RGB"), (size, size), method=Thumbs.PIL.LANCZOS)
+        sig = hashlib.md5(("%s|%d|%s|%s|%d" % (key, size, shape, badge, int(os.stat(src).st_mtime))).encode()).hexdigest()[:16]
+        out = cls._out("c-%s.%s" % (sig, "png" if shape == "round" else "jpg"))
+        if os.path.exists(out):
+            return out
+        Image = Thumbs.PIL
+        image_ops = importlib.import_module("PIL.ImageOps")
+        image_draw = importlib.import_module("PIL.ImageDraw")
+        try:
+            with cls.lock, Image.open(src) as im:
+                if shape == "logo":           # the whole logo on a light tile: logos are drawn for a light page
+                    im = im.convert("RGBA")
+                    inner = int(size * 0.84)
+                    im.thumbnail((inner, inner), Image.LANCZOS)
+                    tile = Image.new("RGBA", (size, size), (242, 242, 242, 255))
+                    tile.alpha_composite(im, ((size - im.width) // 2, (size - im.height) // 2))
+                    im = tile
+                else:
+                    im = image_ops.fit(im.convert("RGB"), (size, size), method=Image.LANCZOS)
+                if badge:
+                    im = cls._badge(im, badge, size)
+                if shape == "round":
+                    mask = Image.new("L", (size * 4, size * 4), 0)
+                    image_draw.Draw(mask).ellipse((0, 0, size * 4 - 1, size * 4 - 1), fill=255)
+                    im = im.convert("RGBA")
+                    im.putalpha(mask.resize((size, size), Image.LANCZOS))
                 tmp = out + ".tmp"
-                im.save(tmp, "JPEG", quality=88, progressive=False, optimize=False)
+                if shape == "round":
+                    im.save(tmp, "PNG")
+                else:
+                    im.convert("RGB").save(tmp, "JPEG", quality=88, progressive=False, optimize=False)
                 os.replace(tmp, out)
+        except Exception as ex:                   # noqa: BLE001 - a logo Pillow cannot read (SVG…): no picture
+            log("tv: picture failed for", key, type(ex).__name__)
+            return None
+        cls._prune()
         return out
 
     @classmethod
@@ -1987,18 +2088,14 @@ class TvImages:
             return out
         Image = Thumbs.PIL
         image_draw = importlib.import_module("PIL.ImageDraw")
-        image_font = importlib.import_module("PIL.ImageFont")
         rows = (len(keys) + cols - 1) // cols
         im = Image.new("RGBA", ((cols - 1) * step_x + kw, (rows - 1) * step_y + kh), (0, 0, 0, 0))
         d = image_draw.Draw(im)
-        try:
-            font = image_font.load_default(size=34)
-        except TypeError:                               # an old Pillow: its small bitmap font
-            font = image_font.load_default()
+        with cls.lock:
+            font = cls.font(32, 700)
         for k, c in enumerate(keys):
             x, y = (k % cols) * step_x, (k // cols) * step_y
             d.rounded_rectangle((x, y, x + kw, y + kh), radius=12, fill=(255, 255, 255, 30), outline=(255, 255, 255, 40), width=2)
-            label = {"␣": "⎵", "⌫": "⌫"}.get(c, c)
             if c == "␣":
                 d.line((x + kw // 2 - 16, y + kh // 2 + 8, x + kw // 2 + 16, y + kh // 2 + 8), fill=(255, 255, 255, 255), width=3)
                 continue
@@ -2006,20 +2103,24 @@ class TvImages:
                 d.polygon(((x + kw // 2 - 18, y + kh // 2), (x + kw // 2 - 6, y + kh // 2 - 12), (x + kw // 2 + 18, y + kh // 2 - 12),
                            (x + kw // 2 + 18, y + kh // 2 + 12), (x + kw // 2 - 6, y + kh // 2 + 12)), outline=(255, 255, 255, 255), width=3)
                 continue
-            d.text((x + kw / 2, y + kh / 2), label, font=font, fill=(255, 255, 255, 255), anchor="mm")
+            d.text((x + kw / 2, y + kh / 2), c, font=font, fill=(255, 255, 255, 255), anchor="mm")
         tmp = out + ".tmp"
         im.save(tmp, "PNG")
         os.replace(tmp, out)
         return out
 
     @classmethod
-    def background(cls, key):
-        """Path of the 1920x1080 page background for this cover (or a plain one without a cover)."""
+    def background(cls, key, layout):
+        """Path of the 1920x1080 page background: this cover (none: plain) and a layout's shapes drawn in."""
         Thumbs.ready.wait(5)
         if not Thumbs.PIL:
             return None
-        src, stamp = cls.source(key) if key else (None, None)
-        out = cls._out("bg-%s-%s.jpg" % (re.sub(r"[^A-Za-z0-9_-]", "_", key or "none"), stamp))
+        shapes = cls.layouts.get(layout)
+        if shapes is None:
+            return None
+        src = cls.source(key) if key else None
+        stamp = int(os.stat(src).st_mtime) if src and os.path.isfile(src) else 0
+        out = cls._out("bg-%s.jpg" % hashlib.md5(("%s|%s|%d" % (key, layout, stamp)).encode()).hexdigest()[:16])
         if os.path.exists(out):
             return out
         Image = Thumbs.PIL
@@ -2027,74 +2128,220 @@ class TvImages:
         image_draw = importlib.import_module("PIL.ImageDraw")
         image_ops = importlib.import_module("PIL.ImageOps")
         with cls.lock:
-            if src:
-                with Image.open(src) as im:
-                    small = image_ops.fit(im.convert("RGB"), (240, 135), method=Image.BILINEAR)
-                small = small.filter(image_filter.GaussianBlur(9))
-                small = importlib.import_module("PIL.ImageEnhance").Color(small).enhance(1.45)
-                base = small.resize((cls.W, cls.H), Image.BICUBIC).convert("RGBA")
-            else:
+            base = None
+            if src and stamp:
+                try:
+                    with Image.open(src) as im:
+                        small = image_ops.fit(im.convert("RGB"), (240, 135), method=Image.BILINEAR)
+                    small = small.filter(image_filter.GaussianBlur(9))
+                    small = importlib.import_module("PIL.ImageEnhance").Color(small).enhance(1.45)
+                    base = small.resize((cls.W, cls.H), Image.BICUBIC).convert("RGBA")
+                except Exception:                 # noqa: BLE001 - a picture Pillow cannot read: the plain page
+                    base = None
+            if base is None:
                 base = Image.new("RGBA", (cls.W, cls.H), (24, 26, 32, 255))
             # darker on the left (the browsing area), a little lighter on the right, and dark overall
             shade = Image.new("L", (cls.W, 1))
             shade.putdata([int(196 - 96 * (x / (cls.W - 1)) ** 1.3) for x in range(cls.W)])
             shade = shade.resize((cls.W, cls.H))
-            black = Image.new("RGBA", (cls.W, cls.H), (8, 9, 12, 255))
-            base = Image.composite(black, base, shade)
-            glass = Image.new("RGBA", (cls.W, cls.H), (0, 0, 0, 0))
-            d = image_draw.Draw(glass)
-            for x, y, w, h, r in cls.PANELS:
-                d.rounded_rectangle((x, y, x + w, y + h), radius=r, fill=(255, 255, 255, 20), outline=(255, 255, 255, 34), width=2)
-            d.line((80, 996, 1840, 996), fill=(169, 208, 232, 110), width=2)
-            for x, y, w, h, r in cls.CHIPS:
-                d.rounded_rectangle((x, y, x + w, y + h), radius=r, fill=(18, 22, 30, 236), outline=(169, 208, 232, 95), width=2)
-            base = Image.alpha_composite(base, glass).convert("RGB")
+            base = Image.composite(Image.new("RGBA", (cls.W, cls.H), (8, 9, 12, 255)), base, shade)
+            fills = Image.new("RGBA", (cls.W, cls.H), (0, 0, 0, 0))
+            texts = Image.new("RGBA", (cls.W, cls.H), (0, 0, 0, 0))
+            df, dt = image_draw.Draw(fills), image_draw.Draw(texts)
+            for sh in shapes:
+                kind = sh[0]
+                if kind == "rr":
+                    _, x, y, w, h, r, fill, outline, width = sh
+                    df.rounded_rectangle((x, y, x + w, y + h), radius=r, fill=tuple(fill), outline=tuple(outline) if outline else None, width=width)
+                elif kind == "line":
+                    _, x1, y1, x2, y2, colour, width = sh
+                    df.line((x1, y1, x2, y2), fill=tuple(colour), width=width)
+                elif kind == "dot":
+                    _, cx, cy, r, colour = sh
+                    for g in range(3, 0, -1):         # a soft glow, then the dot
+                        df.ellipse((cx - r - 3 * g, cy - r - 3 * g, cx + r + 3 * g, cy + r + 3 * g), fill=tuple(colour[:3]) + (18 * (4 - g),))
+                    df.ellipse((cx - r, cy - r, cx + r, cy + r), fill=tuple(colour))
+                elif kind == "tri":                   # ▶ of a play button
+                    _, x, y, s, colour = sh
+                    dt.polygon(((x, y - s), (x + s * 1.7, y), (x, y + s)), fill=tuple(colour))
+                elif kind == "heart":
+                    _, cx, cy, s, colour, full = sh
+                    pts = [(cx + s * 16 * math.sin(a) ** 3 / 17, cy - s * (13 * math.cos(a) - 5 * math.cos(2 * a) - 2 * math.cos(3 * a) - math.cos(4 * a)) / 17)
+                           for a in [i * math.pi / 30 for i in range(61)]]
+                    dt.polygon(pts, fill=tuple(colour) if full else None, outline=tuple(colour), width=0 if full else 3)
+                elif kind == "txt":
+                    _, x, y, text, size, colour, weight, mono, anchor = sh
+                    dt.text((x, y), text, font=cls.font(size, weight, mono), fill=tuple(colour), anchor=anchor)
+            base = Image.alpha_composite(Image.alpha_composite(base, fills), texts).convert("RGB")
             tmp = out + ".tmp"
             base.save(tmp, "JPEG", quality=86, progressive=False, optimize=False)
             os.replace(tmp, out)
+        cls._prune()
         return out
+
+
+class TvCanvas:
+    """One scene being laid out: the renderer's slots (24 images, 16 boxes and bars, 64 texts, 64 items) and the
+    shapes drawn into its background image."""
+    def __init__(self):
+        self.lines, self.gets, self.items, self.shapes = [], {}, [], []
+        self.n = {"img": 1, "box": 0, "txt": 0}        # image slot 0: the background, drawn first
+
+    def img(self, x, y, w, h, name):
+        if not name or self.n["img"] >= 24:
+            return False
+        self.lines.append("img %d %d %d %d %d %s" % (self.n["img"], x, y, w, h, name))
+        self.n["img"] += 1
+        return True
+
+    def get(self, key, size, shape="", badge=""):
+        """The scene's file name of a picture (by content: key, size, shape, badge)."""
+        if not key:
+            return None
+        q = "s=%d" % size + ("&f=" + shape if shape else "") + ("&b=" + urllib.parse.quote(badge) if badge else "")
+        name = "c-%s-%d.%s" % (hashlib.md5(("%s?%s" % (key, q)).encode()).hexdigest()[:12], size, "png" if shape == "round" else "jpg")
+        self.gets[name] = "/api/tv/img/cover/%s.jpg?%s" % (key, q)
+        return name
+
+    def cover(self, x, y, size, card, badge=True):
+        """A card's picture, or a plain box without one."""
+        name = self.get(card.get("img"), size, card.get("shape") or "", (card.get("badge") or "") if badge else "")
+        if not self.img(x, y, size, size, name):
+            self.box(x, y, size, size, "26ffffff")
+
+    def box(self, x, y, w, h, colour, kind="box"):
+        if self.n["box"] < 16:
+            self.lines.append("%s %d %d %d %d %d %s" % (kind, self.n["box"], x, y, w, h, colour))
+            self.n["box"] += 1
+
+    def txt(self, x, y, w, h, font, colour, text, align="l"):
+        text = TvScene.esc(text)
+        if self.n["txt"] < 64 and text:
+            self.lines.append("txt %d %d %d %d %d %s %s %s %s" % (self.n["txt"], x, y, w, h, font, colour, align, text))
+            self.n["txt"] += 1
+
+    def item(self, x, y, w, h, name):
+        if len(self.items) < 64:
+            self.items.append("item %d %d %d %d %s" % (x, y, w, h, name))
+
+    # -- the background's shapes (colours as (r, g, b, a))
+    def rr(self, x, y, w, h, r, fill, outline=None, width=2):
+        self.shapes.append(("rr", x, y, w, h, r, fill, outline, width))
+
+    def text(self, x, y, text, size, colour=(255, 255, 255, 255), weight=700, mono=False, anchor="lm"):
+        self.shapes.append(("txt", x, y, text, size, colour, weight, mono, anchor))
+
+    def button(self, x, y, w, label, name, play=False):
+        """A rounded button drawn in, its label (▶ drawn), and its item."""
+        self.rr(x, y, w, 62, 31, (255, 255, 255, 30))
+        if play:
+            tw = TvImages.measure(label, 27)
+            self.shapes.append(("tri", x + (w - tw - 26) // 2, y + 31, 9, (255, 255, 255, 255)))
+            self.text(x + (w - tw - 26) // 2 + 26, y + 31, label, 27)
+        else:
+            self.text(x + w // 2, y + 31, label, 27, anchor="mm")
+        self.item(x, y, w, 62, name)
+
+    def chips(self, x, y, chips, current, prefix):
+        """Filter chips drawn in (the current one in a light pill), each an item."""
+        for i, (label, count) in enumerate(chips):
+            w = 40 + TvImages.measure(label, 23) + (9 + TvImages.measure(str(count), 19, 500) if count is not None else 0)
+            if i == current:
+                self.rr(x, y, w, 46, 23, (255, 255, 255, 40))
+            self.text(x + 20, y + 23, label, 23, (255, 255, 255, 255 if i == current else 180))
+            if count is not None:
+                self.text(x + w - 20, y + 24, str(count), 19, (255, 255, 255, 115), 500, anchor="rm")
+            self.item(x, y, w, 46, "%s-%d" % (prefix, i))
+            x += w + 12
+
+    def pills(self, x, y, pills):
+        """Format pills drawn in: (text, style) with style "" | "hr" (yellow) | "ok" (green)."""
+        colours = {"": ((169, 208, 232, 115), (207, 230, 245, 255)), "hr": ((255, 214, 102, 140), (255, 227, 154, 255)),
+                   "ok": ((127, 227, 160, 140), (159, 240, 184, 255))}
+        for text, style in pills:
+            w = 28 + TvImages.measure(text, 18, mono=True)
+            line, colour = colours.get(style, colours[""])
+            self.rr(x, y, w, 38, 8, (18, 22, 30, 150), line, 2)
+            self.text(x + w // 2, y + 19, text, 18, colour, mono=True, anchor="mm")
+            x += w + 12
+
+    def background(self, key):
+        """The background's image slot (slot 0): this cover and the shapes laid out so far."""
+        layout = hashlib.md5(json.dumps(self.shapes, ensure_ascii=False).encode()).hexdigest()[:12]
+        TvImages.layouts[layout] = self.shapes
+        if len(TvImages.layouts) > 300:
+            for k in list(TvImages.layouts)[:100]:
+                TvImages.layouts.pop(k, None)
+        name = "bg-%s.jpg" % hashlib.md5(("%s|%s" % (key, layout)).encode()).hexdigest()[:12]
+        self.gets[name] = "/api/tv/img/bg/%s.jpg?l=%s" % (key or "none", layout)
+        return name
 
 
 class TvScene:
     """The player's own TV page (player patch 1.4+, a generic scene renderer): this server lays the whole page out
-    and the page draws it (scene format: player/omenu/scene.md of OPPO DAC 7.1). Left: browsing (home rows of covers,
-    library grid, radios, search with an on-screen keyboard, an album page); right: what plays; bottom: the signal
-    chain. The page moves the focus frame between items itself; every other key comes here (POST /api/tv/key)."""
+    and the page draws it (scene format: player/omenu/scene.md of OPPO DAC 7.1). Left: browsing (home rows, library
+    grid with filters and an A–Z column, artists, Tidal rows, radios, search with an on-screen keyboard, album,
+    playlist and artist pages); right: what plays; bottom: the signal chain. The page moves the focus frame between
+    items itself and tells it here (key "focus"); every other key comes here too (POST /api/tv/key)."""
     lock = threading.Lock()
     TABS = ("home", "library", "tidal", "radios", "search")
     T = {"fr": {"home": "Accueil", "library": "Bibliothèque", "tidal": "Tidal", "radios": "Radios", "search": "Recherche",
                 "recent": "Écoutés récemment", "added": "Ajoutés récemment", "mch": "Multicanal 5.1 / 7.1", "sacd": "SACD",
-                "hires": "Hi-res", "again": "Redécouvrir", "now": "EN COURS", "track": "PISTE", "next": "À suivre",
-                "nothing": "Rien en cours", "start": "Choisis un album à gauche", "play": "Lecture", "pause": "Pause",
-                "stop": "Arrêt", "source": "SOURCE", "usb": "LECTEUR USB", "dac_usb": "USB DAC", "dac": "DAC", "amp": "AMPLI",
-                "native": "● NATIF", "converted": "● CONVERTI", "btn_play": "▶  Lire", "btn_shuffle": "Aléatoire",
-                "btn_queue": "+ À la file", "tracks": "pistes", "all": "Tout", "multi": "Multicanal", "recents": "Récents",
-                "radios_h": "Radios favorites", "no_radio": "Aucune radio favorite (ajoute-les dans OPPO Music)",
-                "type": "Tape quelques lettres", "results": "Résultats", "none": "Aucun résultat",
-                "tidal_soon": "Tidal arrive bientôt sur la télé : en attendant, lance-le depuis OPPO Music",
-                "hints": "▶❚❚ Lecture/Pause · ◀◀ ▶▶ Morceau · ● Rouge Accueil · ● Vert Bibliothèque · ● Jaune Tidal · ● Bleu Radios · Retour"},
+                "hires": "Hi-res", "again": "Redécouvrir", "mixes": "Tidal · mes mixes", "now": "EN COURS", "track": "PISTE",
+                "next": "À suivre", "nothing": "Rien en cours", "start": "Choisis un album à gauche", "play": "Lecture",
+                "pause": "Pause", "source": "SOURCE", "usb": "LECTEUR USB", "dac_usb": "USB DAC", "dac": "DAC", "amp": "AMPLI",
+                "native": "● NATIF", "converted": "● CONVERTI", "btn_play": "Lire", "btn_shuffle": "Aléatoire",
+                "btn_queue": "+ À la file", "btn_all": "Tout lire", "btn_radio": "Radio de l'artiste", "btn_top": "Titres populaires",
+                "tracks": "pistes", "titles": "titres", "albums": "albums", "album": "album", "all": "Tout", "multi": "Multicanal",
+                "added_f": "Ajoutés", "artists": "Artistes", "sort_artist": "Tri : artiste A–Z", "sort_name": "Tri : nom A–Z",
+                "sort_added": "Tri : date d'ajout", "t_mixes": "Mes mixes", "t_new": "Nouveautés", "t_albums": "Albums favoris",
+                "t_hires": "Hi-res", "t_playlists": "Playlists", "t_artists": "Artistes favoris", "mix": "Mix Tidal",
+                "playlist": "Playlist Tidal", "tidal_artist": "Artiste Tidal", "tidal_state": "TIDAL · CONNECTÉ · %s",
+                "tidal_off": "Tidal n'est pas connecté : connecte-le dans OPPO Music (Réglages)", "loading": "Chargement…",
+                "unavailable": "Indisponible pour le moment", "r_fav": "Favoris", "r_rf": "Radio France", "r_lossless": "Sans perte",
+                "r_jazz": "Jazz", "no_radio": "Aucune radio favorite (ajoute-les dans OPPO Music)", "fav_on": "Dans tes favoris",
+                "type": "Tape quelques lettres", "results": "Résultats · bibliothèque, Tidal, radios", "none": "Aucun résultat",
+                "k_artist": "Artiste", "k_album": "Album", "k_tidal": "Tidal", "k_radio": "Radio", "group": "Groupe",
+                "person": "Artiste", "since": "depuis %s", "here": "%d albums ici", "no_bio": "", "albums_h": "Albums",
+                "albums_t": "Albums sur Tidal", "keys": "Lecture/pause, morceau suivant/précédent : partout",
+                "h_rows": "OK : ouvrir", "h_library": "OK : ouvrir · en fin de rangée, flèche droite : lettres A–Z",
+                "h_album": "OK : lire · Retour : revenir", "h_artist": "OK : lire, ouvrir · Retour : revenir",
+                "h_radios": "OK : écouter", "h_search": "OK : taper · flèche droite : résultats"},
          "en": {"home": "Home", "library": "Library", "tidal": "Tidal", "radios": "Radios", "search": "Search",
                 "recent": "Recently played", "added": "Recently added", "mch": "Multichannel 5.1 / 7.1", "sacd": "SACD",
-                "hires": "Hi-res", "again": "Rediscover", "now": "NOW PLAYING", "track": "TRACK", "next": "Up next",
-                "nothing": "Nothing playing", "start": "Pick an album on the left", "play": "Playing", "pause": "Paused",
-                "stop": "Stopped", "source": "SOURCE", "usb": "USB PLAYER", "dac_usb": "USB DAC", "dac": "DAC", "amp": "AMP",
-                "native": "● NATIVE", "converted": "● CONVERTED", "btn_play": "▶  Play", "btn_shuffle": "Shuffle",
-                "btn_queue": "+ Queue", "tracks": "tracks", "all": "All", "multi": "Multichannel", "recents": "Recent",
-                "radios_h": "Favourite radios", "no_radio": "No favourite radio yet (add them in OPPO Music)",
-                "type": "Type a few letters", "results": "Results", "none": "No result",
-                "tidal_soon": "Tidal comes to the TV soon: meanwhile, start it from OPPO Music",
-                "hints": "▶❚❚ Play/Pause · ◀◀ ▶▶ Track · ● Red Home · ● Green Library · ● Yellow Tidal · ● Blue Radios · Return"}}
+                "hires": "Hi-res", "again": "Rediscover", "mixes": "Tidal · my mixes", "now": "NOW PLAYING", "track": "TRACK",
+                "next": "Up next", "nothing": "Nothing playing", "start": "Pick an album on the left", "play": "Playing",
+                "pause": "Paused", "source": "SOURCE", "usb": "USB PLAYER", "dac_usb": "USB DAC", "dac": "DAC", "amp": "AMP",
+                "native": "● NATIVE", "converted": "● CONVERTED", "btn_play": "Play", "btn_shuffle": "Shuffle",
+                "btn_queue": "+ Queue", "btn_all": "Play all", "btn_radio": "Artist radio", "btn_top": "Top tracks",
+                "tracks": "tracks", "titles": "tracks", "albums": "albums", "album": "album", "all": "All", "multi": "Multichannel",
+                "added_f": "Added", "artists": "Artists", "sort_artist": "Sorted by artist A–Z", "sort_name": "Sorted by name A–Z",
+                "sort_added": "Sorted by date added", "t_mixes": "My mixes", "t_new": "New releases", "t_albums": "Favourite albums",
+                "t_hires": "Hi-res", "t_playlists": "Playlists", "t_artists": "Favourite artists", "mix": "Tidal mix",
+                "playlist": "Tidal playlist", "tidal_artist": "Tidal artist", "tidal_state": "TIDAL · CONNECTED · %s",
+                "tidal_off": "Tidal is not connected: connect it in OPPO Music (Settings)", "loading": "Loading…",
+                "unavailable": "Unavailable for now", "r_fav": "Favourites", "r_rf": "Radio France", "r_lossless": "Lossless",
+                "r_jazz": "Jazz", "no_radio": "No favourite radio yet (add them in OPPO Music)", "fav_on": "In your favourites",
+                "type": "Type a few letters", "results": "Results · library, Tidal, radios", "none": "No result",
+                "k_artist": "Artist", "k_album": "Album", "k_tidal": "Tidal", "k_radio": "Radio", "group": "Group",
+                "person": "Artist", "since": "since %s", "here": "%d albums here", "no_bio": "", "albums_h": "Albums",
+                "albums_t": "Albums on Tidal", "keys": "Play/pause, next/previous track: anywhere",
+                "h_rows": "OK: open", "h_library": "OK: open · at the end of a row, right: letters A–Z",
+                "h_album": "OK: play · Return: back", "h_artist": "OK: play, open · Return: back",
+                "h_radios": "OK: listen", "h_search": "OK: type · right: results"}}
     KEYS = list("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") + ["␣", "⌫"]
-    ROWS_SHOWN, COVERS_SHOWN, GRID_COLS, GRID_ROWS = 3, 6, 5, 2
-    state = {"section": "home", "rowtop": 0, "off": {}, "album": None, "back": "home", "atop": 0, "filter": 0,
-             "gtop": 0, "rtop": 0, "q": "", "focus": None}
-    last = {"version": None}
+    AZ = list("#ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+    WHITE, GREY = (255, 255, 255, 255), (255, 255, 255, 150)
+    state = {"section": "home", "focus": None, "stack": [], "rows": {}, "lib": {"f": 0, "sel": 0}, "rad": {"f": 0, "sel": 0}, "q": ""}
+    slow, pending = {}, set()
+    lists = {}
     lang = "fr"
 
     # ---- data ------------------------------------------------------------------------------------------------
     @staticmethod
     def esc(text, n=120):
-        text = re.sub(r"\s+", " ", str(text or "")).strip()
+        text = re.sub(r"[\U00010000-\U0010FFFF️]", "", str(text or ""))      # no emoji in the player's fonts
+        text = re.sub(r"\s+", " ", text).strip()
         if len(text) > n:
             text = text[:n - 1].rstrip() + "…"
         while len(text.encode("utf-8")) > 190:                 # the page takes 199 bytes at most
@@ -2107,43 +2354,239 @@ class TvScene:
         return ("%s %s" % (a.get("format") or "", lay)).strip()
 
     @classmethod
-    def home_rows(cls, t):
+    def later(cls, key, fn, ttl=900):
+        """A slow lookup (Tidal, the radio directory) kept off the scene: its last value (None before the first,
+        {"error": …} when it failed), looked up again in the background once ttl seconds old."""
+        hit = cls.slow.get(key)
+        if (not hit or time.time() - hit[0] > ttl) and key not in cls.pending:
+            cls.pending.add(key)
+
+            def run():
+                try:
+                    value, at = fn(), time.time()
+                except Exception as ex:          # noqa: BLE001 - shown as unavailable, tried again in a minute
+                    log("tv:", key, "unavailable:", type(ex).__name__, str(ex)[:80])
+                    value, at = {"error": str(ex)[:40] or type(ex).__name__}, time.time() - ttl + 60
+                cls.slow[key] = (at, value)
+                cls.pending.discard(key)
+                if len(cls.slow) > 200:
+                    for k in sorted(cls.slow, key=lambda k: cls.slow[k][0])[:50]:
+                        cls.slow.pop(k, None)
+            threading.Thread(target=run, daemon=True).start()
+        return hit[1] if hit else None
+
+    @staticmethod
+    def multi(a):
+        return any((x or "").startswith(("4", "5", "6", "7")) for x in a.get("layouts") or [])
+
+    @classmethod
+    def albums(cls):
         with LIB.lock:
-            albums = [a for a in LIB.albums.values() if a.get("cover")]
+            return list(LIB.albums.values())
+
+    @classmethod
+    def lib_card(cls, a):
+        return {"kind": "lib", "id": a["id"], "img": ("a" + a["id"]) if a.get("cover") else None, "title": a.get("title"),
+                "sub": a.get("artist"), "badge": cls.badge(a), "year": a.get("year"), "letter": a.get("artist")}
+
+    @staticmethod
+    def tidal_img(url):
+        m = re.search(r"/api/tidal/cover/([A-Za-z0-9-]{1,40})", url or "")
+        return ("t" + m.group(1)) if m else None
+
+    @classmethod
+    def tidal_card(cls, a):
+        q = a.get("quality")
+        return {"kind": "tidal", "id": str(a["id"]), "img": cls.tidal_img(a.get("cover")), "title": a.get("title"), "sub": a.get("artist"),
+                "badge": "ATMOS" if a.get("atmos") else "HI-RES" if q == "hires" else "16/44" if q == "lossless" else "", "year": a.get("year")}
+
+    @classmethod
+    def card(cls, kind, x, t):
+        if kind == "mix":
+            return {"kind": "mix", "id": str(x["id"]), "img": cls.tidal_img(x.get("cover")), "title": x.get("title"), "sub": t["mix"]}
+        if kind == "pl":
+            return {"kind": "pl", "id": str(x["id"]), "img": cls.tidal_img(x.get("cover")), "title": x.get("title"),
+                    "sub": "%s %s" % (x.get("tracks") or 0, t["titles"])}
+        if kind == "artist":
+            n = len(x.get("albums") or [])
+            return {"kind": "artist", "id": x["id"], "img": "p" + x["id"], "shape": "round", "title": x.get("name"),
+                    "sub": "%d %s" % (n, t["albums"] if n > 1 else t["album"]), "letter": x.get("name")}
+        if kind == "tartist":
+            return {"kind": "tartist", "id": str(x["id"]), "img": cls.tidal_img(x.get("picture")), "shape": "round", "title": x.get("name"),
+                    "sub": t["tidal_artist"]}
+        if kind == "radio":
+            return {"kind": "radio", "id": x.get("id"), "img": ("r" + x["id"]) if x.get("id") and x.get("logo") else None, "shape": "logo",
+                    "title": x.get("name"), "sub": " · ".join(v for v in (x.get("label"), x.get("country"), (x.get("tags") or [""])[0]) if v),
+                    "station": x}
+        return cls.lib_card(x)
+
+    @classmethod
+    def home_rows(cls, t):
+        albums = [a for a in cls.albums() if a.get("cover")]
         by_id = {a["id"]: a for a in albums}
         recent = [by_id[h["album"]] for h in HISTORY.get() if h.get("album") in by_id]
         added = sorted(albums, key=lambda a: -(a.get("added") or 0))
-        multi = [a for a in albums if any((x or "").startswith(("5", "6", "7", "4")) for x in a.get("layouts") or [])]
-        sacd = [a for a in albums if a.get("format") == "SACD"]
-        hires = [a for a in albums if a.get("hires")]
         seen = {a["id"] for a in recent[:30]}
         again = sorted((a for a in albums if a["id"] not in seen), key=lambda a: hashlib.md5((a["id"] + time.strftime("%Y%m%d")).encode()).hexdigest())
-        rows = [("recent", recent), ("added", added), ("mch", multi), ("sacd", sacd), ("hires", hires), ("again", again)]
-        return [(t[k], items[:60]) for k, items in rows if items]
+        rows = [(t["recent"], recent), (t["added"], added), (t["mch"], [a for a in albums if cls.multi(a)]),
+                (t["sacd"], [a for a in albums if a.get("format") == "SACD"]), (t["hires"], [a for a in albums if a.get("hires")]),
+                (t["again"], again)]
+        out = [(title, len(items), [cls.lib_card(a) for a in items[:60]]) for title, items in rows if items]
+        home = cls.tidal_home()
+        if isinstance(home, dict) and home.get("mixes"):
+            out.insert(min(5, len(out)), (t["mixes"], len(home["mixes"]), [cls.card("mix", m, t) for m in home["mixes"]]))
+        return out
 
     @classmethod
-    def library_items(cls, flt):
-        with LIB.lock:
-            albums = [a for a in LIB.albums.values()]
-        if flt == 1:
-            albums = [a for a in albums if a.get("format") == "SACD"]
-        elif flt == 2:
-            albums = [a for a in albums if any((x or "").startswith(("5", "6", "7", "4")) for x in a.get("layouts") or [])]
-        elif flt == 3:
-            albums = [a for a in albums if a.get("hires")]
-        if flt == 4:
-            return sorted(albums, key=lambda a: -(a.get("added") or 0))
-        return sorted(albums, key=lambda a: (fold(a.get("artist") or ""), a.get("year") or 0, fold(a.get("title") or "")))
+    def tidal_home(cls):
+        if not TIDAL_ENABLED or not TIDAL.status().get("connected"):
+            return None
+        return cls.later("tidal:home", TIDAL_CATALOG.home, 900)
 
     @classmethod
-    def search(cls, q):
-        q = fold(q.strip())
-        if not q:
+    def tidal_rows(cls, t, home):
+        c = home.get("counts") or {}
+        rows = [(t["t_mixes"], None, [cls.card("mix", x, t) for x in home.get("mixes") or []]),
+                (t["t_new"], None, [cls.tidal_card(a) for a in (home.get("newReleases") or [])[:60]]),
+                (t["t_albums"], c.get("albums"), [cls.tidal_card(a) for a in (home.get("albums") or [])[:60]]),
+                (t["t_hires"], None, [cls.tidal_card(a) for a in (home.get("hires") or [])[:60]]),
+                (t["t_playlists"], c.get("playlists"), [cls.card("pl", x, t) for x in home.get("playlists") or []]),
+                (t["t_artists"], c.get("artists"), [cls.card("tartist", x, t) for x in (home.get("artists") or [])[:60]])]
+        return [(title, n or len(items), items) for title, n, items in rows if items]
+
+    @classmethod
+    def library_items(cls, flt, t):
+        """Cards of a library filter: all, SACD, multichannel, hi-res, added (newest first), artists."""
+        stamp = (len(LIB.albums), getattr(LIB, "scanned_at", None), cls.lang)
+        hit = cls.lists.get(flt)
+        if hit and hit[0] == stamp:
+            return hit[1]
+        if flt == 5:
+            with LIB.lock:
+                artists = [dict(a) for a in LIB.artists]
+            items = [cls.card("artist", a, t) for a in sorted(artists, key=lambda a: fold(re.sub(r"^(the|les?|la) ", "", (a.get("name") or "").lower())))]
+        else:
+            albums = cls.albums()
+            if flt == 1:
+                albums = [a for a in albums if a.get("format") == "SACD"]
+            elif flt == 2:
+                albums = [a for a in albums if cls.multi(a)]
+            elif flt == 3:
+                albums = [a for a in albums if a.get("hires")]
+            if flt == 4:
+                albums.sort(key=lambda a: -(a.get("added") or 0))
+            else:
+                albums.sort(key=lambda a: (fold(re.sub(r"^the ", "", (a.get("artist") or "").lower())), a.get("year") or 0, fold(a.get("title") or "")))
+            items = [cls.lib_card(a) for a in albums]
+        cls.lists[flt] = (stamp, items)
+        return items
+
+    @classmethod
+    def letter(cls, card):
+        s = fold(re.sub(r"^(the|les?|la) ", "", (card.get("letter") or "").lower())).lstrip("[(\"' .").upper()
+        return s[:1] if s[:1].isalpha() and s[:1] in cls.AZ else "#"
+
+    @classmethod
+    def radio_list(cls, f):
+        """Stations (as the page shows them) of a radio filter: favourites, Radio France, lossless, jazz."""
+        if not RADIO:
             return []
+        if f == 0:
+            return [RADIO.view(s) for s in RADIO.favorites]
+        got = cls.later("radio:%d" % f, {1: lambda: [RADIO.view(s) for s in RADIO.radio_france()],
+                                         2: lambda: [RADIO.view(s) for s in RADIO.ranked(RADIO.lossless(), 60)],
+                                         3: lambda: RADIO.tag("jazz", True)[:60]}[f], 3600 * 6)
+        return got
+
+    @classmethod
+    def search(cls, q, t):
+        """Cards found for q: library artists and albums at once, Tidal albums and radios when looked up."""
+        fq = fold(q.strip())
+        if not fq:
+            return []
+        out = []
         with LIB.lock:
-            albums = list(LIB.albums.values())
-        hits = [a for a in albums if q in fold((a.get("title") or "") + " " + (a.get("artist") or ""))]
-        return sorted(hits, key=lambda a: (not fold(a.get("artist") or "").startswith(q), fold(a.get("artist") or "")))[:8]
+            artists = [dict(a) for a in LIB.artists if fq in fold(a.get("name") or "")]
+        for a in sorted(artists, key=lambda a: not fold(a.get("name") or "").startswith(fq))[:2]:
+            c = cls.card("artist", a, t)
+            c["kind_label"] = "%s · %s" % (t["k_artist"], c["sub"])
+            out.append(c)
+        hits = [a for a in cls.albums() if fq in fold((a.get("title") or "") + " " + (a.get("artist") or ""))]
+        for a in sorted(hits, key=lambda a: (not fold(a.get("artist") or "").startswith(fq), fold(a.get("artist") or ""), a.get("year") or 0))[:4]:
+            c = cls.lib_card(a)
+            c["kind_label"] = " · ".join(x for x in (t["k_album"], a.get("artist"), cls.badge(a)) if x)
+            out.append(c)
+        if len(fq) >= 3:
+            def look():
+                found = {"tidal": [], "radios": []}
+                if TIDAL_ENABLED and TIDAL.status().get("connected"):
+                    try:
+                        found["tidal"] = (TIDAL_CATALOG.search(q) or {}).get("albums") or []
+                    except Exception as ex:      # noqa: BLE001 - Tidal unavailable: the library's results
+                        log("tv: Tidal search failed:", type(ex).__name__)
+                if RADIO:
+                    found["radios"] = RADIO.search(q)
+                return found
+            more = cls.later("search:" + fq, look, 600)
+            if isinstance(more, dict) and "error" not in more:
+                for a in more["tidal"][:2]:
+                    c = cls.tidal_card(a)
+                    c["kind_label"] = " · ".join(x for x in (t["k_tidal"], a.get("artist"), "Hi-Res" if a.get("quality") == "hires" else "") if x)
+                    out.append(c)
+                for st in more["radios"][:2]:
+                    c = cls.card("radio", st, t)
+                    c["kind_label"] = "%s · %s" % (t["k_radio"], st.get("label") or "")
+                    out.append(c)
+        return out[:8]
+
+    @classmethod
+    def page_data(cls, page, t):
+        """What an album, mix or playlist page shows: {title, artist, meta, pills, tracks: [(title, sub, seconds)],
+        img, info, fav} — None while Tidal answers, {"error"} when it cannot."""
+        kind, ident = page["kind"], page["id"]
+        if kind == "lib":
+            a = LIB.album(ident)
+            if not a:
+                return {"error": "not_found"}
+            tracks = disc_tracks(a, 0) if a.get("discs") else a.get("tracks") or []
+            lay = (a.get("layouts") or ["2.0"])[0] or "2.0"
+            pills = [(a.get("format") or "", ""), (lay, "ok" if cls.multi(a) else "")]
+            if a.get("format") in ("SACD", "DSD"):
+                pills.append(("DSD64", ""))
+            if a.get("hires"):
+                pills.append(("HI-RES", "hr"))
+            if a.get("dr"):
+                pills.append(("DR %s" % a["dr"], ""))
+            total = sum(int(x.get("duration") or 0) for x in tracks)
+            return {"title": a.get("title"), "artist": a.get("artist"), "meta": " · ".join(str(x) for x in (a.get("year"), a.get("genre")) if x),
+                    "pills": [p for p in pills if p[0]], "img": "a" + a["id"] if a.get("cover") else None,
+                    "tracks": [(x.get("title") or "", "", x.get("duration")) for x in tracks],
+                    "info": ["%d %s · %s" % (len(tracks), t["tracks"], cls.hm(total)), " · ".join(x for x in (a.get("genre"), ("DR %s" % a["dr"]) if a.get("dr") else "") if x)],
+                    "fav": a["id"] in FAVORITES.get()}
+        if not TIDAL_ENABLED:
+            return {"error": "tidal_off"}
+        what = {"tidal": "album", "mix": "mix", "pl": "playlist"}[kind]
+        d = cls.later("tidal:%s:%s" % (what, ident), lambda: getattr(TIDAL_CATALOG, what)(ident), 1800)
+        if not isinstance(d, dict) or "error" in d:
+            return d
+        items = d.get("items") or []
+        total = sum(int(x.get("duration") or 0) for x in items)
+        if kind == "tidal":
+            pills = [("TIDAL", ""), ("HI-RES", "hr") if d.get("quality") == "hires" else ("16/44", "")] + ([("ATMOS", "")] if d.get("atmos") else [])
+            artist, meta = d.get("artist"), " · ".join(str(x) for x in (d.get("year"), "Tidal") if x)
+        else:
+            pills = [("TIDAL", ""), ("MIX" if kind == "mix" else "PLAYLIST", "")]
+            artist = t["mix"] if kind == "mix" else (d.get("creator") or t["playlist"])
+            meta = d.get("sub") or d.get("description") or ""
+        return {"title": d.get("title"), "artist": artist, "meta": meta, "pills": pills,
+                "img": cls.tidal_img(d.get("cover600") or d.get("cover")),
+                "tracks": [(x.get("title") or "", "" if kind == "tidal" else x.get("artist") or "", x.get("duration")) for x in items],
+                "info": ["%d %s · %s" % (len(items), t["tracks"], cls.hm(total)), "Tidal"], "fav": bool(d.get("favorite")) if kind != "mix" else None}
+
+    @staticmethod
+    def hm(seconds):
+        m = int(round((seconds or 0) / 60))
+        return "%d h %02d" % (m // 60, m % 60) if m >= 60 else "%d min" % m
 
     # ---- the scene ---------------------------------------------------------------------------------------------
     @classmethod
@@ -2151,141 +2594,75 @@ class TvScene:
         cls.lang = lang
         t = cls.T.get(lang) or cls.T["en"]
         s = cls.state
-        lines, gets, slots = [], {}, {"img": 0, "box": 0, "txt": 0}
-
-        def get(key, size=None, bg=False):
-            name = ("bg-%s.jpg" % (key or "none")) if bg else ("c-%s-%d.jpg" % (key, size))
-            gets[name] = "/api/tv/img/%s/%s.jpg%s" % ("bg" if bg else "cover", key or "none", "" if bg else "?s=%d" % size)
-            return name
-
-        def img(x, y, w, h, name):
-            if slots["img"] >= 24:
-                return
-            lines.append("img %d %d %d %d %d %s" % (slots["img"], x, y, w, h, name)); slots["img"] += 1
-
-        def box(x, y, w, h, col, kind="box"):
-            if slots["box"] >= 16:
-                return
-            lines.append("%s %d %d %d %d %d %s" % (kind, slots["box"], x, y, w, h, col)); slots["box"] += 1
-
-        def txt(x, y, w, h, font, col, text, align="l"):
-            if slots["txt"] < 64 and text:
-                lines.append("txt %d %d %d %d %d %s %s %s %s" % (slots["txt"], x, y, w, h, font, col, align, cls.esc(text)))
-                slots["txt"] += 1
-
-        items = []
-
-        def item(x, y, w, h, name):
-            items.append("item %d %d %d %d %s" % (x, y, w, h, name))
-
+        cv = TvCanvas()
         st = PI.status() if PI else {}
         playing = st.get("state") in ("PLAY", "PAUSE")
         now_album = LIB.album((st.get("album") or {}).get("id") or "") if playing else None
-        bg_key = "a" + now_album["id"] if now_album else (("a" + s["album"]) if s.get("album") else "")
-        img(0, 0, 1920, 1080, get(bg_key, bg=True))
+        page = s["stack"][-1] if s["stack"] else None
+        sec = s["section"]
 
-        # top bar
-        txt(80, 50, 280, 60, "b1", "ffffffff", "OPPO Music")
-        x = 380
+        # glass panels and the top bar
+        cv.rr(40, 30, 1840, 100, 50, (255, 255, 255, 20), (255, 255, 255, 34))
+        cv.rr(1340, 160, 540, 770, 28, (255, 255, 255, 20), (255, 255, 255, 34))
+        cv.text(80, 80, "OPPO Music", 40, cls.WHITE, 800)
+        x = 360
         for i, k in enumerate(cls.TABS):
-            w = 60 + 19 * len(t[k])
-            if k == s["section"]:
-                box(x - 6, 52, w, 56, "26ffffff")
-            txt(x, 50, w - 12, 60, "d1", "ffffffff" if k == s["section"] else "90ffffff", t[k], "c")
-            item(x - 6, 52, w, 56, "tab-%d" % i)
-            x += w + 14
-        txt(1600, 50, 250, 60, "d1", "d0ffffff", time.strftime("%H:%M"), "r")
+            w = 48 + TvImages.measure(t[k], 32)
+            if k == sec:
+                cv.rr(x, 52, w, 56, 28, (255, 255, 255, 36))
+            cv.text(x + w // 2, 80, t[k], 32, cls.WHITE if k == sec else (255, 255, 255, 140), anchor="mm")
+            cv.item(x, 52, w, 56, "tab-%d" % i)
+            x += w + 20
 
         # browsing area
-        sec = s["section"]
-        if s.get("album"):
-            cls.album_page(s, t, txt, img, box, item, get)
-        elif sec == "home":
-            rows = cls.home_rows(t)
-            s["rowtop"] = max(0, min(s["rowtop"], len(rows) - cls.ROWS_SHOWN))
-            for j, (title, albums) in enumerate(rows[s["rowtop"]:s["rowtop"] + cls.ROWS_SHOWN]):
-                r = s["rowtop"] + j
-                y = 152 + j * 252
-                off = s["off"].setdefault(str(r), 0)
-                off = s["off"][str(r)] = max(0, min(off, len(albums) - cls.COVERS_SHOWN))
-                txt(80, y - 4, 900, 40, "d2", "ffffffff", "%s  %d" % (title, len(albums)))
-                for c, a in enumerate(albums[off:off + cls.COVERS_SHOWN]):
-                    cx = 80 + c * 205
-                    img(cx, y + 42, 172, 172, get("a" + a["id"], 172))
-                    txt(cx, y + 220, 172, 28, "s0", "e6ffffff", a.get("title"))
-                    item(cx, y + 42, 172, 172, "h%d-%d" % (r, c))
-            if len(rows) > cls.ROWS_SHOWN:
-                txt(1100, 148, 190, 36, "s1", "70ffffff", "%d–%d / %d" % (s["rowtop"] + 1, min(len(rows), s["rowtop"] + 3), len(rows)), "r")
-        elif sec == "library":
-            names = [t["all"], "SACD", t["multi"], "Hi-res", t["recents"]]
-            fx = 80
-            for i, n in enumerate(names):
-                w = 40 + 17 * len(n)
-                if i == s["filter"]:
-                    box(fx, 152, w, 46, "30ffffff")
-                txt(fx, 152, w, 46, "d1", "ffffffff" if i == s["filter"] else "b0ffffff", n, "c")
-                item(fx, 152, w, 46, "flt-%d" % i)
-                fx += w + 16
-            albums = cls.library_items(s["filter"])
-            per = cls.GRID_COLS * cls.GRID_ROWS
-            s["gtop"] = max(0, min(s["gtop"], max(0, len(albums) - per + (-len(albums)) % cls.GRID_COLS)))
-            for k, a in enumerate(albums[s["gtop"]:s["gtop"] + per]):
-                cx, cy = 80 + (k % cls.GRID_COLS) * 250, 222 + (k // cls.GRID_COLS) * 345
-                if a.get("cover"):
-                    img(cx, cy, 230, 230, get("a" + a["id"], 230))
-                else:
-                    box(cx, cy, 230, 230, "30ffffff")
-                txt(cx, cy + 236, 230, 32, "s1", "ffffffff", a.get("title"))
-                txt(cx, cy + 268, 230, 28, "s0", "a0ffffff", a.get("artist"))
-                item(cx, cy, 230, 230, "g-%d" % k)
-            txt(1100, 156, 190, 36, "s1", "70ffffff", "%d–%d / %d" % (min(len(albums), s["gtop"] + 1), min(len(albums), s["gtop"] + per), len(albums)), "r")
-        elif sec == "radios":
-            favs = list(RADIO.favorites) if RADIO else []
-            txt(80, 150, 900, 44, "d2", "ffffffff", t["radios_h"])
-            if not favs:
-                txt(80, 220, 1200, 44, "d1", "b0ffffff", t["no_radio"])
-            s["rtop"] = max(0, min(s["rtop"], max(0, len(favs) - 9)))
-            for k, r in enumerate(favs[s["rtop"]:s["rtop"] + 9]):
-                y = 214 + k * 76
-                box(70, y, 1220, 64, "14ffffff")
-                txt(96, y, 900, 64, "d1", "ffffffff", r.get("name"))
-                txt(1000, y, 270, 64, "s1", "a0ffffff", r.get("label") or r.get("codec") or "", "r")
-                item(70, y, 1220, 64, "rad-%d" % k)
-        elif sec == "search":
-            box(70, 160, 560, 72, "20ffffff")
-            txt(96, 160, 520, 72, "d2", "ffffffff", (s["q"] + "|") if s["q"] else "|")
-            gets["kbd-1.png"] = "/api/tv/img/kbd.png"
-            img(70, 258, 5 * 94 + 84, 6 * 84 + 72, "kbd-1.png")
-            for k, c in enumerate(cls.KEYS):
-                kx, ky = 70 + (k % 6) * 94, 258 + (k // 6) * 84
-                item(kx, ky, 84, 72, "key-%d" % k)
-            hits = cls.search(s["q"])
-            txt(690, 164, 620, 40, "d1", "b0ffffff", t["results"] if hits else (t["none"] if s["q"] else t["type"]))
-            for k, a in enumerate(hits):
-                y = 214 + k * 84
-                if a.get("cover"):
-                    img(700, y, 70, 70, get("a" + a["id"], 70))
-                txt(790, y, 500, 40, "d1", "ffffffff", a.get("title"))
-                txt(790, y + 38, 500, 32, "s1", "a0ffffff", a.get("artist"))
-                item(690, y - 4, 610, 78, "res-%d" % k)
+        if page and page["t"] == "album":
+            bg_key, hint = cls.album_page(cv, page, t, st, now_album), "h_album"
+        elif page:
+            bg_key, hint = cls.artist_page(cv, page, t), "h_artist"
         else:
-            txt(80, 150, 900, 44, "d2", "ffffffff", "Tidal")
-            txt(80, 220, 1200, 44, "d1", "b0ffffff", t["tidal_soon"])
+            bg_key = ("a" + now_album["id"]) if now_album and now_album.get("cover") else ""
+            hint = {"home": "h_rows", "tidal": "h_rows", "library": "h_library", "radios": "h_radios", "search": "h_search"}[sec]
+            if sec == "home":
+                cls.rows(cv, "h", cls.home_rows(t), t)
+            elif sec == "tidal":
+                home = cls.tidal_home()
+                if home is None and not (TIDAL_ENABLED and TIDAL.status().get("connected")):
+                    cv.txt(80, 160, 1200, 44, "d1", "b0ffffff", t["tidal_off"])
+                elif not isinstance(home, dict) or "error" in home:
+                    cv.txt(80, 160, 1200, 44, "d1", "b0ffffff", t["loading"] if home is None else t["unavailable"])
+                else:
+                    cv.txt(640, 148, 480, 36, "s0", "ccffe9a8", t["tidal_state"] % (TIDAL.status().get("country") or ""), "r")
+                    cls.rows(cv, "t", cls.tidal_rows(t, home), t)
+            elif sec == "library":
+                cls.library(cv, t)
+            elif sec == "radios":
+                bg_key = cls.radios(cv, t) or bg_key
+            else:
+                cls.search_page(cv, t)
+        cls.now_panel(cv, st, now_album, t)
+        cls.chain(cv, st, t)
+        cls.hints(cv, t, t[hint])
+        cv.lines.insert(0, "img 0 0 0 1920 1080 %s" % cv.background(bg_key))
 
-        # what plays (right panel)
-        cls.now_panel(st, now_album, t, txt, img, box, get)
-        # signal chain
-        cls.chain_chips(st, t, txt, box)
-        txt(80, 1044, 1760, 30, "s0", "a0ffffff", t["hints"])
-
+        names = [i.split()[-1] for i in cv.items]
         focus = s.get("focus")
-        names = [i.split()[-1] for i in items]
-        if focus not in names:
-            focus = next((n for n in names if not n.startswith("tab-")), names[0] if names else None)
-        s["focus"] = focus
-        body = ["section " + sec, "return " + ("server" if s.get("album") or sec != "home" else "close"), "hl ffffffff 5"]
-        body += ["get %s %s" % (n, u) for n, u in gets.items()] + lines + items
-        if st.get("elapsed") is not None and st.get("duration"):
+        if focus not in names:              # an arrow went past the end, or the list changed: the cursor's item
+            m = re.fullmatch(r"([ht])\d+-\d+|(g|rad|trk|al)-\d+", focus or "")
+            if m and m.group(1) and m.group(1) in s["rows"]:
+                cur = s["rows"][m.group(1)]
+                focus = "%s%d-%d" % (m.group(1), cur["r"], cur["c"].get(cur["r"], 0))
+            elif m and m.group(2):
+                n = {"g": s["lib"]["sel"], "rad": s["rad"]["sel"], "trk": (page or {}).get("sel", 0), "al": (page or {}).get("ac", 0)}[m.group(2)]
+                focus = "%s-%d" % (m.group(2), n)
+        if focus not in names:              # the section's first card (a page still loading keeps the one asked)
+            first = [n for n in names if re.match(r"(g|rad|trk|res)-|[ht]\d|btn-", n)] or [n for n in names if not n.startswith("tab-")] or names
+            focus = first[0] if first else None
+            if s.get("focus") is None:
+                s["focus"] = focus
+        back = "server" if s["stack"] or not (focus or "").startswith("tab-") else "close"
+        body = ["section " + sec, "return " + back, "hl ffffffff 5"]
+        body += ["get %s %s" % (n, u) for n, u in cv.gets.items()] + cv.lines + cv.items
+        if playing and st.get("elapsed") is not None and st.get("duration"):
             body.append("time %d %d %d" % (st["elapsed"], int(st["duration"]), 1 if st.get("state") == "PLAY" else 0))
         if focus:
             body.append("focus " + focus)
@@ -2293,69 +2670,240 @@ class TvScene:
         return "scene %s\n%s\n" % (version, "\n".join(body)), version
 
     @classmethod
-    def album_page(cls, s, t, txt, img, box, item, get):
-        a = LIB.album(s["album"])
-        if not a:
-            s["album"] = None
+    def rows(cls, cv, prefix, rows, t):
+        """Rows of covers (home, Tidal): 3 rows shown, 6 covers each, the focused one kept inside."""
+        if not rows:
             return
-        img(80, 160, 420, 420, get("a" + a["id"], 420)) if a.get("cover") else box(80, 160, 420, 420, "30ffffff")
-        txt(540, 160, 760, 70, "b1", "ffffffff", a.get("title"))
-        txt(540, 236, 760, 50, "d2", "ffffffff", a.get("artist"))
-        info = [str(a.get("year") or ""), a.get("genre") or "", cls.badge(a), ("DR %s" % a["dr"]) if a.get("dr") else ""]
-        txt(540, 292, 760, 40, "d1", "b0ffffff", " · ".join(x for x in info if x))
-        for k, (name, label) in enumerate((("btn-play", t["btn_play"]), ("btn-shuffle", t["btn_shuffle"]), ("btn-queue", t["btn_queue"]))):
-            box(540 + k * 240, 360, 220, 64, "26ffffff")
-            txt(540 + k * 240, 360, 220, 64, "d1", "ffffffff", label, "c")
-            item(540 + k * 240, 360, 220, 64, name)
-        tracks = disc_tracks(a, 0) if a.get("discs") else a.get("tracks") or []
-        s["atop"] = max(0, min(s["atop"], max(0, len(tracks) - 7)))
-        for k, tr in enumerate(tracks[s["atop"]:s["atop"] + 7]):
-            y = 450 + k * 66
-            txt(560, y, 600, 60, "d1", "ffffffff", "%s.  %s" % (tr.get("n", s["atop"] + k + 1), tr.get("title") or ""))
-            d = tr.get("duration")
-            if d:
-                txt(1160, y, 120, 60, "s1", "a0ffffff", "%d:%02d" % (int(d) // 60, int(d) % 60), "r")
-            item(540, y, 760, 60, "trk-%d" % (s["atop"] + k))
+        cur = cls.state["rows"].setdefault(prefix, {"r": 0, "c": {}})
+        r = cur["r"] = max(0, min(cur["r"], len(rows) - 1))
+        first = max(0, min(r - 1, len(rows) - 3))
+        for j, (title, count, cards) in enumerate(rows[first:first + 3]):
+            ri, y = first + j, 152 + j * 252
+            c0 = cur["c"][ri] = max(0, min(cur["c"].get(ri, 0), len(cards) - 1))
+            start = max(0, min(c0 - 3, len(cards) - 6))
+            cv.txt(80, y - 4, 560, 40, "d2", "ffffffff", "%s  %d" % (title, count))
+            for k, c in enumerate(cards[start:start + 6]):
+                cx = 80 + k * 205
+                cv.cover(cx, y + 42, 172, c)
+                cv.txt(cx, y + 218, 172, 28, "s0", "e6ffffff", c.get("title"), "c" if c.get("shape") == "round" else "l")
+                cv.item(cx, y + 42, 172, 172, "%s%d-%d" % (prefix, ri, start + k))
+        if len(rows) > 3:
+            cv.txt(1130, 148, 160, 36, "s1", "70ffffff", "%d–%d / %d" % (first + 1, min(len(rows), first + 3), len(rows)), "r")
 
     @classmethod
-    def now_panel(cls, st, album, t, txt, img, box, get):
+    def library(cls, cv, t):
+        lb = cls.state["lib"]
+        counts = [len(cls.library_items(i, t)) for i in range(6)]
+        cv.chips(76, 156, [(t["all"], counts[0]), ("SACD", counts[1]), (t["multi"], counts[2]), ("Hi-res", counts[3]),
+                           (t["added_f"], None), (t["artists"], counts[5])], lb["f"], "flt")
+        items = cls.library_items(lb["f"], t)
+        art = lb["f"] == 5
+        cols, size, step_x, step_y = (6, 172, 196, 300) if art else (5, 210, 236, 318)
+        sel = lb["sel"] = max(0, min(lb["sel"], len(items) - 1))
+        last_row = max(0, (len(items) - 1) // cols)
+        top = max(0, min(sel // cols - 1, last_row - 1)) * cols
+        for k, c in enumerate(items[top:top + 2 * cols]):
+            cx, cy = 80 + (k % cols) * step_x, 236 + (k // cols) * step_y
+            cv.cover(cx, cy, size, c, badge=not art)
+            al = "c" if art else "l"
+            cv.txt(cx - (12 if art else 0), cy + size + 4, size + (24 if art else 0), 30, "s1", "ffffffff", c.get("title"), al)
+            cv.txt(cx, cy + size + 34, size, 26, "s0", "99ffffff", c.get("sub"), al)
+            cv.item(cx, cy, size, size, "g-%d" % (top + k))
+        if lb["f"] != 4 and items:
+            current = cls.letter(items[sel])
+            for i, L in enumerate(cls.AZ):
+                cv.text(1278, 196 + i * 27 + 14, L, 19, cls.WHITE if L == current else (255, 255, 255, 128), anchor="mm")
+                cv.item(1258, 196 + i * 27, 40, 27, "az-%d" % i)
+            cv.box(1258, 196 + cls.AZ.index(current) * 27, 40, 27, "2effffff")
+        sort = t["sort_added"] if lb["f"] == 4 else t["sort_name"] if art else t["sort_artist"]
+        if items:
+            cv.txt(80, 876, 760, 36, "s1", "80ffffff", "%s · %d–%d / %d" % (sort, top + 1, min(len(items), top + 2 * cols), len(items)))
+
+    @classmethod
+    def radios(cls, cv, t):
+        """The radios page; returns the background key (the focused station's logo)."""
+        rd = cls.state["rad"]
+        names = [t["r_fav"], t["r_rf"], t["r_lossless"], t["r_jazz"]]
+        lists = [cls.radio_list(f) if f in (0, rd["f"]) else cls.slow.get("radio:%d" % f, (0, None))[1] for f in range(4)]
+        cv.chips(76, 156, [(n, len(l) if isinstance(l, list) else None) for n, l in zip(names, lists)], rd["f"], "rf")
+        cv.rr(850, 228, 450, 690, 24, (255, 255, 255, 20), (255, 255, 255, 34))
+        stations = lists[rd["f"]]
+        if not isinstance(stations, list):
+            cv.txt(80, 240, 740, 44, "d1", "b0ffffff", t["loading"] if stations is None else t["unavailable"])
+            return None
+        if not stations:
+            cv.txt(80, 240, 740, 44, "d1", "b0ffffff", t["no_radio"] if rd["f"] == 0 else t["none"])
+            return None
+        sel = rd["sel"] = max(0, min(rd["sel"], len(stations) - 1))
+        top = max(0, min(sel - 3, len(stations) - 7))
+        for k, stn in enumerate(stations[top:top + 7]):
+            c, y = cls.card("radio", stn, t), 228 + k * 92
+            cv.cover(84, y + 10, 64, c, badge=False)
+            cv.txt(166, y + 6, 640, 40, "d1", "ffffffff", c["title"])
+            cv.txt(166, y + 44, 640, 32, "s0", "99ffffff", c["sub"])
+            cv.item(72, y, 748, 84, "rad-%d" % (top + k))
+        if len(stations) > 7:
+            cv.txt(600, 876, 210, 36, "s1", "70ffffff", "%d–%d / %d" % (top + 1, min(len(stations), top + 7), len(stations)), "r")
+        stn = stations[sel]
+        c = cls.card("radio", stn, t)
+        cv.cover(955, 262, 240, c, badge=False)
+        cv.txt(870, 516, 410, 50, "d2", "ffffffff", stn.get("name"), "c")
+        cv.txt(870, 570, 410, 40, "d1", "ff9ff0b8" if stn.get("quality") == "lossless" else "ffcfe6f5", stn.get("label"), "c")
+        cv.txt(870, 620, 410, 36, "s1", "c0ffffff", " · ".join(x for x in (stn.get("country"), ", ".join((stn.get("tags") or [])[:2])) if x), "c")
+        cv.txt(870, 660, 410, 32, "s0", "c0a9d0e8", re.sub(r"^https?://(www\.)?|/$", "", stn.get("homepage") or ""), "c")
+        if stn.get("favorite"):
+            cv.txt(870, 840, 410, 36, "s1", "a0ffffff", "♥ " + t["fav_on"], "c")
+        return c.get("img")
+
+    @classmethod
+    def search_page(cls, cv, t):
+        s = cls.state
+        cv.rr(70, 160, 560, 76, 18, (255, 255, 255, 26), (255, 255, 255, 40))
+        cv.txt(96, 162, 520, 72, "d2", "ffffffff", s["q"] + "|")
+        cv.gets["kbd-1.png"] = "/api/tv/img/kbd.png"
+        cv.img(70, 258, 5 * 94 + 84, 6 * 84 + 72, "kbd-1.png")
+        for k in range(len(cls.KEYS)):
+            cv.item(70 + (k % 6) * 94, 258 + (k // 6) * 84, 84, 72, "key-%d" % k)
+        hits = cls.search(s["q"], t)
+        cv.txt(690, 164, 610, 40, "d1", "b0ffffff", t["results"] if hits else (t["none"] if s["q"] else t["type"]))
+        for k, c in enumerate(hits):
+            y = 222 + k * 86
+            cv.cover(698, y + 8, 62, c, badge=False)
+            cv.txt(778, y + 4, 510, 40, "d1", "ffffffff", c.get("title"))
+            cv.txt(778, y + 42, 510, 30, "s0", "99ffffff", c.get("kind_label"))
+            cv.item(686, y, 614, 78, "res-%d" % k)
+
+    @classmethod
+    def album_page(cls, cv, page, t, st, now_album):
+        """An album, mix or playlist; returns the background key (its cover)."""
+        d = cls.page_data(page, t)
+        if not isinstance(d, dict) or "error" in d:
+            cv.txt(80, 180, 1200, 50, "d2", "ffffffff", t["loading"] if d is None else t["unavailable"])
+            return ""
+        cv.cover(80, 172, 380, {"img": d["img"]}, badge=False)
+        cv.txt(500, 168, 790, 64, "b1", "ffffffff", d["title"])
+        cv.txt(500, 234, 790, 44, "d1", "e6ffffff", d["artist"])
+        cv.txt(500, 278, 790, 36, "s1", "b0ffffff", d["meta"])
+        cv.pills(500, 322, d["pills"])
+        x = 500
+        for name, label, w in (("btn-play", t["btn_play"], 190), ("btn-shuffle", t["btn_shuffle"], 190), ("btn-queue", t["btn_queue"], 200)):
+            cv.button(x, 386, w, label, name, play=name == "btn-play")
+            x += w + 16
+        if d["fav"] is not None:
+            cv.rr(x, 386, 80, 62, 31, (255, 255, 255, 30))
+            cv.shapes.append(("heart", x + 40, 418, 15, (255, 255, 255, 255), bool(d["fav"])))
+            cv.item(x, 386, 80, 62, "btn-fav")
+        for k, line in enumerate(d["info"]):
+            if line:
+                cv.text(80, 584 + k * 32, line, 22 - 2 * k, (255, 255, 255, 190 - 50 * k), 600)
+        tracks = d["tracks"]
+        sel = page["sel"] = max(0, min(page.get("sel", 0), len(tracks) - 1))
+        top = max(0, min(sel - 3, len(tracks) - 7))
+        here = page["kind"] == "lib" and now_album and now_album["id"] == page["id"] and st.get("track")
+        for k, (title, sub, dur) in enumerate(tracks[top:top + 7]):
+            i, y = top + k, 478 + k * 64
+            mark = "▶" if here and i == int(st["track"]) - 1 else "%d." % (i + 1)
+            cv.txt(512, y, 640, 60, "d1", "ff9fd3ff" if mark == "▶" else "ffffffff", "%s  %s%s" % (mark, title, ("  · " + sub) if sub else ""))
+            if dur:
+                cv.txt(1160, y, 110, 60, "s1", "a0ffffff", "%d:%02d" % (int(dur) // 60, int(dur) % 60), "r")
+            cv.item(490, y, 800, 60, "trk-%d" % i)
+        if len(tracks) > 7:
+            cv.txt(1130, 432, 160, 36, "s0", "70ffffff", "%d–%d / %d" % (top + 1, min(len(tracks), top + 7), len(tracks)), "r")
+        return d["img"] or ""
+
+    @classmethod
+    def artist_page(cls, cv, page, t):
+        """A library artist (photo, facts, biography, buttons, albums) or a Tidal one; returns the background key."""
+        if page["kind"] == "artist":
+            ar = LIB.artist(page["id"])
+            if not ar:
+                return ""
+            info = Artists.cached(ar["id"]) or {}
+            albums = sorted((LIB.album(i) for i in ar.get("albums") or []), key=lambda a: (a or {}).get("year") or 0)
+            cards = [cls.lib_card(a) for a in albums if a]
+            photo, name = "p" + ar["id"], ar.get("name")
+            bio = ((info.get("bio") or {}).get(cls.lang) or (info.get("bio") or {}).get("en") or {}).get("text") or ""
+            facts = [t["group"] if info.get("type") == "Group" else t["person"], info.get("area"),
+                     (t["since"] % info["begin"][:4]) if info.get("begin") else "", t["here"] % len(cards)]
+            genres = " · ".join((info.get("genres") or [])[:3])
+            buttons = (("btn-all", t["btn_all"], 220, True), ("btn-ashuffle", t["btn_shuffle"], 190, False), ("btn-radio", t["btn_radio"], 290, False))
+        else:
+            d = cls.later("tidal:artist:" + page["id"], lambda: TIDAL_CATALOG.artist(page["id"]), 1800) if TIDAL_ENABLED else {"error": "off"}
+            if not isinstance(d, dict) or "error" in d:
+                cv.txt(80, 180, 1200, 50, "d2", "ffffffff", t["loading"] if d is None else t["unavailable"])
+                return ""
+            cards = [cls.tidal_card(a) for a in d.get("albums") or []]
+            photo, name, bio = cls.tidal_img(d.get("picture") or d.get("photo")), d.get("name"), d.get("bio") or ""
+            if isinstance(bio, dict):
+                bio = bio.get("text") or ""
+            facts, genres = [t["tidal_artist"]], ""
+            buttons = (("btn-top", t["btn_top"], 280, True), ("btn-tshuffle", t["btn_shuffle"], 190, False))
+        cv.cover(80, 172, 300, {"img": photo, "shape": "round"}, badge=False)
+        cv.txt(420, 168, 870, 70, "b1", "ffffffff", name)
+        cv.txt(420, 240, 870, 40, "d0", "c0ffffff", " · ".join(x for x in facts if x))
+        cv.txt(420, 280, 870, 36, "s1", "ffcfe6f5", genres)
+        words, lines = re.sub(r"\s+", " ", re.sub(r"<[^>]+>|\[[^\]]*\]", "", bio)).split(" "), [""]
+        for w in words:
+            if len(lines[-1]) + len(w) + 1 > 82:
+                if len(lines) == 3:
+                    lines[-1] = lines[-1].rstrip(" ,.;:") + " …"
+                    break
+                lines.append(w)
+            else:
+                lines[-1] = (lines[-1] + " " + w).strip()
+        for k, line in enumerate(lines):
+            cv.txt(420, 322 + k * 34, 880, 34, "s1", "d0ffffff", line)
+        x = 420
+        for name_, label, w, play in buttons:
+            cv.button(x, 450, w, label, name_, play=play)
+            x += w + 16
+        cv.text(80, 578, (t["albums_h"] if page["kind"] == "artist" else t["albums_t"]), 28, cls.WHITE, 800)
+        cv.text(80 + 16 + TvImages.measure(t["albums_h"] if page["kind"] == "artist" else t["albums_t"], 28, 800), 582, str(len(cards)), 18, (255, 255, 255, 115), 500)
+        ac = page["ac"] = max(0, min(page.get("ac", 0), len(cards) - 1))
+        start = max(0, min(ac - 3, len(cards) - 6))
+        for k, c in enumerate(cards[start:start + 6]):
+            cx = 80 + k * 205
+            cv.cover(cx, 604, 172, c)
+            cv.txt(cx, 780, 172, 28, "s0", "e6ffffff", c.get("title"))
+            cv.txt(cx, 806, 172, 24, "s0", "80ffffff", str(c.get("year") or ""))
+            cv.item(cx, 604, 172, 172, "al-%d" % (start + k))
+        return photo or ""
+
+    @classmethod
+    def now_panel(cls, cv, st, album, t):
         if st.get("state") not in ("PLAY", "PAUSE"):
-            txt(1370, 190, 480, 40, "s1", "a0ffffff", t["now"])
-            txt(1370, 240, 480, 60, "b1", "ffffffff", t["nothing"])
-            txt(1370, 310, 480, 40, "d1", "b0ffffff", t["start"])
+            cv.txt(1370, 178, 480, 36, "s1", "a0ffffff", t["now"])
+            cv.txt(1370, 240, 480, 60, "b1", "ffffffff", t["nothing"])
+            cv.txt(1370, 310, 480, 40, "d1", "b0ffffff", t["start"])
             return
         info = st.get("info") or {}
-        title = st.get("title") or info.get("title") or ""
-        artist = (album or {}).get("artist") or info.get("artist") or ""
-        alb = (album or {}).get("title") or info.get("album") or ""
         kicker = t["now"] + (" · %s %s / %s" % (t["track"], st["track"], st["tracks"]) if st.get("track") and st.get("tracks") else "")
-        txt(1370, 178, 480, 36, "s1", "b0ffffff", kicker)
+        cv.txt(1370, 178, 480, 36, "s1", "b0ffffff", kicker)
         if album and album.get("cover"):
-            img(1370, 222, 220, 220, get("a" + album["id"], 220))
+            cv.img(1370, 222, 220, 220, cv.get("a" + album["id"], 220))
         else:
-            box(1370, 222, 220, 220, "30ffffff")
-        txt(1610, 226, 250, 50, "d2", "ffffffff", title)
-        txt(1610, 280, 250, 40, "d1", "e6ffffff", artist)
-        txt(1610, 322, 250, 36, "s1", "a0ffffff", alb)
-        txt(1610, 366, 250, 36, "s1", "ffcfe6f5", st.get("signal") or "")
-        txt(1610, 404, 250, 40, "d1", "ffffffff", ("▶ " + t["play"]) if st.get("state") == "PLAY" else ("❚❚ " + t["pause"]))
+            cv.box(1370, 222, 220, 220, "30ffffff")
+        cv.txt(1610, 226, 250, 50, "d2", "ffffffff", st.get("title") or info.get("title") or "")
+        cv.txt(1610, 280, 250, 40, "d1", "e6ffffff", (album or {}).get("artist") or info.get("artist") or "")
+        cv.txt(1610, 322, 250, 36, "s1", "a0ffffff", (album or {}).get("title") or info.get("album") or "")
+        cv.txt(1610, 366, 250, 36, "s1", "ffcfe6f5", st.get("signal") or "")
+        cv.txt(1610, 404, 250, 40, "d1", "ffffffff", ("▶ " + t["play"]) if st.get("state") == "PLAY" else ("❚❚ " + t["pause"]))
         if st.get("duration"):
-            box(1370, 470, 480, 8, "38ffffff")
-            box(1370, 470, 480, 8, "ffffffff", "bar")
-            txt(1370, 484, 200, 36, "s1", "ffffffff", "{e}")
-            txt(1650, 484, 200, 36, "s1", "ffffffff", "{r}", "r")
-        txt(1370, 540, 480, 44, "d1", "ffffffff", t["next"])
+            cv.rr(1370, 470, 480, 8, 4, (255, 255, 255, 56))
+            cv.box(1370, 470, 480, 8, "ffffffff", "bar")
+            cv.txt(1370, 484, 200, 36, "s1", "ffffffff", "{e}")
+            cv.txt(1650, 484, 200, 36, "s1", "ffffffff", "{r}", "r")
+        cv.text(1370, 562, t["next"], 26, cls.WHITE, 800)
         try:
             q = PI.view(None, 6) if PI else {"items": []}
         except Exception:                      # noqa: BLE001 - MPD busy: no "up next" this time
             q = {"items": []}
         for k, it in enumerate((q.get("items") or [])[1:6]):
             d = it.get("duration")
-            line = (it.get("title") or "") + ("   %d:%02d" % (int(d) // 60, int(d) % 60) if d else "")
-            txt(1370, 590 + k * 50, 480, 44, "s1", "d0ffffff", line)
+            cv.txt(1370, 590 + k * 50, 480, 44, "s1", "d0ffffff", (it.get("title") or "") + ("   %d:%02d" % (int(d) // 60, int(d) % 60) if d else ""))
 
     @classmethod
-    def chain_chips(cls, st, t, txt, box):
+    def chain(cls, cv, st, t):
         ch = st.get("chain") or {}
         pi, dac = ch.get("pi") or {}, ch.get("dac") or {}
 
@@ -2364,7 +2912,7 @@ class TvScene:
                 return ""
             if dsd or hz >= 2822400:
                 return "DSD%d" % round(hz / 44100)
-            return ("%g kHz" % (hz / 1000)).replace(".", ",") if TvScene.lang == "fr" else "%g kHz" % (hz / 1000)
+            return ("%g kHz" % (hz / 1000)).replace(".", ",") if cls.lang == "fr" else "%g kHz" % (hz / 1000)
         dsd = (pi.get("codec") or "").upper() == "DSD"
         src = " ".join(x for x in (pi.get("file") or "", ("%s bits" % pi["bits"]) if pi.get("bits") else "", rate(pi.get("rate"), dsd), pi.get("channels") or "") if x)
         usb = "MPD · " + (pi.get("codec") or "") if pi else ""
@@ -2373,103 +2921,274 @@ class TvScene:
         vol = st.get("volume") or {}
         amp = ("Denon %s dB" % ("%g" % vol["volume"]).replace("-", "−")) if vol.get("control") == "denon" and vol.get("volume") is not None else ""
         chips = [(t["source"], src), (t["usb"], usb), (t["dac_usb"], dmode or "3.40"), (t["dac"], "ES9038PRO 7.1"), (t["amp"], amp)]
+        cv.shapes.append(("line", 80, 996, 1840, 996, (169, 208, 232, 110), 2))
         for k, (cap, val) in enumerate(chips):
             x = 80 + k * 332
-            txt(x + 24, 966, 270, 26, "s0", "a0c8e6ff", cap)
-            txt(x + 24, 992, 270, 32, "d0", "ffffffff", val or "–")
+            cv.rr(x, 962, 306, 68, 34, (18, 22, 30, 236), (169, 208, 232, 95), 2)
+            cv.shapes.append(("dot", x + 33, 996, 13, (169, 208, 232, 255)))
+            cv.text(x + 62, 976, cap, 15, (169, 208, 232, 220), mono=True)
+            cv.txt(x + 60, 990, 236, 34, "d0", "ffffffff", val or "–")
         verdict = ch.get("verdict")
-        if verdict in ("native", "converted"):
-            txt(1748, 976, 140, 40, "s1", "ff60e080" if verdict == "native" else "ffffb060", t[verdict])
+        if verdict in ("native", "converted"):          # a pill drawn in: green native, orange converted
+            line, colour = ((127, 227, 160), (159, 240, 184)) if verdict == "native" else ((255, 176, 96), (255, 200, 140))
+            label = t[verdict].lstrip("● ")
+            w = 52 + TvImages.measure(label, 16, mono=True)
+            cv.rr(1860 - w, 977, w, 38, 19, line + (40,), line + (155,), 2)
+            cv.shapes.append(("dot", 1860 - w + 20, 996, 5, line + (255,)))
+            cv.text(1860 - w + 34, 997, label, 16, colour + (255,), mono=True)
+
+    @classmethod
+    def hints(cls, cv, t, hint):
+        """The key hints line, drawn in: the colour keys' dots and sections, then the page's own hint."""
+        x = 80
+        for colour, k in (((229, 72, 77, 255), "home"), ((48, 164, 108, 255), "library"), ((245, 217, 10, 255), "tidal"), ((62, 99, 221, 255), "radios")):
+            cv.shapes.append(("dot", x + 6, 1058, 6, colour))
+            cv.text(x + 18, 1058, t[k], 18, cls.GREY, 600)
+            x += 18 + TvImages.measure(t[k], 18, 600) + 22
+        cv.text(x + 12, 1058, t["keys"] + "   ·   " + hint, 18, cls.GREY, 600)
 
     # ---- keys -------------------------------------------------------------------------------------------------
     @classmethod
     def key(cls, key, item):
+        with cls.lock:
+            cls._key(key, item or "")
+
+    @classmethod
+    def act(cls, what, fn, *args):
+        """Playback actions in the background: the next scene does not wait for the player."""
+        def run():
+            try:
+                fn(*args)
+            except Exception as ex:              # noqa: BLE001 - the page shows nothing; the log says why
+                log("tv: %s failed:" % what, repr(ex))
+        threading.Thread(target=run, daemon=True).start()
+
+    @classmethod
+    def follow(cls, item):
+        """The page moved its focus frame there: the cursors follow (the next scene scrolls to keep it inside)."""
         s = cls.state
-        if item:
-            s["focus"] = item
-        if key in ("toggle", "next", "prev", "stop") and PI:
-            PI.key(key)
+        page = s["stack"][-1] if s["stack"] else None
+        m = re.fullmatch(r"([ht])(\d+)-(\d+)", item)
+        if m:
+            cur = s["rows"].setdefault(m.group(1), {"r": 0, "c": {}})
+            cur["r"] = int(m.group(2))
+            cur["c"][int(m.group(2))] = int(m.group(3))
+            return
+        m = re.fullmatch(r"(g|rad|trk|al)-(\d+)", item)
+        if m:
+            n = int(m.group(2))
+            if m.group(1) == "g":
+                s["lib"]["sel"] = n
+            elif m.group(1) == "rad":
+                s["rad"]["sel"] = n
+            elif page:
+                page["sel" if m.group(1) == "trk" else "ac"] = n
+
+    @classmethod
+    def _key(cls, key, item):
+        s = cls.state
+        t = cls.T.get(cls.lang) or cls.T["en"]
+        if key in ("toggle", "next", "prev", "stop"):
+            if PI:
+                cls.act("key", PI.key, key)
             return
         colours = {"red": "home", "green": "library", "yellow": "tidal", "blue": "radios"}
         if key in colours:
-            s.update(section=colours[key], album=None, focus=None)
+            s.update(section=colours[key], stack=[], focus=None)
             return
+        if item:
+            s["focus"] = item
+            cls.follow(item)
+        if key == "focus":
+            return
+        page = s["stack"][-1] if s["stack"] else None
         if key == "back":
-            if s.get("album"):
-                s["focus"], s["album"] = s.get("from_item"), None
+            if page:
+                s["stack"].pop()
+                s["focus"] = page.get("from")
+                cls.follow(s["focus"] or "")
             else:
-                s.update(section="home", focus=None)
+                s["focus"] = "tab-%d" % cls.TABS.index(s["section"])
             return
-        sec = s["section"]
         if key == "ok" and item.startswith("tab-"):
-            s.update(section=cls.TABS[int(item[4:])], album=None, focus=item)
+            s.update(section=cls.TABS[int(item[4:])], stack=[], focus=None)
             return
-        if s.get("album"):
-            a = LIB.album(s["album"])
-            if key == "down" and item.startswith("trk-"):
-                s["atop"] += 1
-            elif key == "up" and item.startswith("trk-") and s["atop"] > 0:
-                s["atop"] -= 1
-            elif key == "ok" and a and PI:
-                if item == "btn-play":
-                    PI.play(a, 0 if a.get("discs") else None, None); remember_played(a["id"])
-                elif item == "btn-shuffle":
-                    PI.play(a, 0 if a.get("discs") else None, None); PI.key("shuffle"); remember_played(a["id"])
-                elif item == "btn-queue":
-                    try:
-                        PI.add({"local": {"album": a["id"]}})
-                    except Exception as ex:      # noqa: BLE001 - the page shows nothing; the log says why
-                        log("tv: queue add failed:", repr(ex))
-                elif item.startswith("trk-"):
-                    PI.play(a, 0 if a.get("discs") else None, int(item[4:]) + 1); remember_played(a["id"])
+        if key in ("up", "down", "left", "right"):
+            return cls.edge(key, item, page)
+        if key != "ok":
             return
-        if sec == "home":
-            rows = cls.home_rows(cls.T["fr"])
-            m = re.fullmatch(r"h(\d+)-(\d+)", item or "")
-            if not m:
-                return
-            r, c = int(m.group(1)), int(m.group(2))
-            off = s["off"].get(str(r), 0)
-            if key == "ok" and r < len(rows) and off + c < len(rows[r][1]):
-                s.update(album=rows[r][1][off + c]["id"], atop=0, from_item=item, focus="btn-play")
-            elif key == "right":
-                s["off"][str(r)] = off + 1
-            elif key == "left" and off > 0:
-                s["off"][str(r)] = off - 1
-            elif key == "down" and s["rowtop"] + cls.ROWS_SHOWN < len(rows):
-                s["rowtop"] += 1; s["focus"] = "h%d-%d" % (r + 1, c)
-            elif key == "up" and s["rowtop"] > 0:
-                s["rowtop"] -= 1; s["focus"] = "h%d-%d" % (r - 1, c)
-        elif sec == "library":
-            if key == "ok" and item.startswith("flt-"):
-                s.update(filter=int(item[4:]), gtop=0)
-            elif item.startswith("g-"):
-                k = int(item[2:])
-                albums = cls.library_items(s["filter"])
-                if key == "ok" and s["gtop"] + k < len(albums):
-                    s.update(album=albums[s["gtop"] + k]["id"], atop=0, from_item=item, focus="btn-play")
-                elif key == "down":
-                    s["gtop"] += cls.GRID_COLS
-                elif key == "up" and s["gtop"] > 0:
-                    s["gtop"] -= cls.GRID_COLS
-        elif sec == "radios" and item.startswith("rad-"):
+        if page:
+            return cls.ok_page(page, item, t)
+        sec = s["section"]
+        m = re.fullmatch(r"([ht])(\d+)-(\d+)", item)
+        if m:
+            rows = cls.home_rows(t) if m.group(1) == "h" else cls.tidal_rows(t, cls.tidal_home() or {})
+            r, i = int(m.group(2)), int(m.group(3))
+            if r < len(rows) and i < len(rows[r][2]):
+                cls.open(rows[r][2][i], item)
+        elif item.startswith("flt-"):
+            s["lib"].update(f=int(item[4:]), sel=0)
+            s["focus"] = "g-0"
+        elif item.startswith("az-"):
+            items = cls.library_items(s["lib"]["f"], t)
+            L = cls.AZ[int(item[3:])]
+            sel = next((i for i, c in enumerate(items) if cls.letter(c) >= L and (L != "#" or cls.letter(c) == "#")), len(items) - 1)
+            s["lib"]["sel"] = max(0, sel)
+            s["focus"] = "g-%d" % max(0, sel)
+        elif item.startswith("g-"):
+            items = cls.library_items(s["lib"]["f"], t)
+            k = int(item[2:])
+            if k < len(items):
+                cls.open(items[k], item)
+        elif item.startswith("rf-"):
+            s["rad"].update(f=int(item[3:]), sel=0)
+            s["focus"] = "rad-0"
+        elif item.startswith("rad-"):
+            stations = cls.radio_list(s["rad"]["f"]) or []
             k = int(item[4:])
-            favs = list(RADIO.favorites) if RADIO else []
-            if key == "ok" and PI and s["rtop"] + k < len(favs):
-                PI.play_radio(favs[s["rtop"] + k])
-            elif key == "down":
-                s["rtop"] += 1
-            elif key == "up" and s["rtop"] > 0:
-                s["rtop"] -= 1
-        elif sec == "search":
-            if key == "ok" and item.startswith("key-"):
-                c = cls.KEYS[int(item[4:])]
-                s["q"] = s["q"][:-1] if c == "⌫" else (s["q"] + (" " if c == "␣" else c))[:30]
-            elif key == "ok" and item.startswith("res-"):
-                hits = cls.search(s["q"])
-                k = int(item[4:])
-                if k < len(hits):
-                    s.update(album=hits[k]["id"], atop=0, from_item=item, focus="btn-play")
+            if PI and k < len(stations):
+                cls.act("radio", PI.play_radio, RADIO.get(stations[k].get("id")) or stations[k])
+        elif item.startswith("key-"):
+            c = cls.KEYS[int(item[4:])]
+            s["q"] = s["q"][:-1] if c == "⌫" else (s["q"] + (" " if c == "␣" else c))[:30]
+        elif item.startswith("res-") and sec == "search":
+            hits = cls.search(s["q"], t)
+            k = int(item[4:])
+            if k < len(hits):
+                if hits[k]["kind"] == "radio":
+                    if PI:
+                        cls.act("radio", PI.play_radio, RADIO.get(hits[k]["id"]) or hits[k]["station"])
+                else:
+                    cls.open(hits[k], item)
+
+    @classmethod
+    def edge(cls, key, item, page):
+        """An arrow with no item that way: the next card, row, track or station comes into view."""
+        s = cls.state
+        step = {"up": -1, "down": 1, "left": -1, "right": 1}[key]
+        m = re.fullmatch(r"([ht])(\d+)-(\d+)", item)
+        if m:
+            p, r, i = m.group(1), int(m.group(2)), int(m.group(3))
+            cur = s["rows"].setdefault(p, {"r": 0, "c": {}})
+            if key in ("left", "right"):
+                cur["c"][r] = max(0, i + step)
+                s["focus"] = "%s%d-%d" % (p, r, cur["c"][r])
+            else:
+                cur["r"] = max(0, r + step)
+                s["focus"] = "%s%d-%d" % (p, cur["r"], cur["c"].get(cur["r"], 0))
+            return
+        m = re.fullmatch(r"(g|rad|trk|al)-(\d+)", item)
+        if not m:
+            return
+        kind, n = m.group(1), int(m.group(2))
+        if kind == "g":
+            cols = 6 if s["lib"]["f"] == 5 else 5
+            n = n + step * (cols if key in ("up", "down") else 1)
+            s["lib"]["sel"] = max(0, n)
+        elif kind == "rad" and key in ("up", "down"):
+            n = s["rad"]["sel"] = max(0, n + step)
+        elif kind == "trk" and page and key in ("up", "down"):
+            n = page["sel"] = max(0, n + step)
+        elif kind == "al" and page and key in ("left", "right"):
+            n = page["ac"] = max(0, n + step)
+        else:
+            return
+        s["focus"] = "%s-%d" % (kind, max(0, n))          # the next scene clamps it and scrolls to it
+
+    @classmethod
+    def open(cls, card, frm):
+        s = cls.state
+        if card["kind"] in ("artist", "tartist"):
+            s["stack"].append({"t": "artist", "kind": card["kind"], "id": card["id"], "ac": 0, "from": frm})
+            s["focus"] = "btn-all" if card["kind"] == "artist" else "btn-top"
+        elif card["kind"] in ("lib", "tidal", "mix", "pl"):
+            s["stack"].append({"t": "album", "kind": card["kind"], "id": card["id"], "sel": 0, "from": frm})
+            s["focus"] = "btn-play"
+        del s["stack"][:-6]
+
+    @classmethod
+    def ok_page(cls, page, item, t):
+        s = cls.state
+        if not PI and item not in ("btn-fav",) and not item.startswith("al-"):
+            return
+        kind, ident = page["kind"], page["id"]
+        if page["t"] == "artist":
+            if item.startswith("al-"):
+                cards = cls.artist_cards(page, t)
+                k = int(item[3:])
+                if k < len(cards):
+                    cls.open(cards[k], item)
+                return
+            if kind == "artist":
+                ar = LIB.artist(ident)
+                if not ar:
+                    return
+                if item == "btn-radio":
+                    cls.act("artist radio", PI.radio_artist, ar)
+                elif item in ("btn-all", "btn-ashuffle"):
+                    cls.act("artist", cls.play_artist, ar, item == "btn-ashuffle")
+            else:
+                d = cls.slow.get("tidal:artist:" + ident, (0, {}))[1] or {}
+                ids = [x["id"] for x in d.get("top") or [] if x.get("id")]
+                if ids and item in ("btn-top", "btn-tshuffle"):
+                    cls.act("tidal top", PI.play_tidal, "tracks", None, ids, 0, item == "btn-tshuffle")
+            return
+        what = {"tidal": "album", "mix": "mix", "pl": "playlist"}.get(kind)
+        if item == "btn-fav":
+            if kind == "lib":
+                ids = [i for i in FAVORITES.get() if i != ident]
+                FAVORITES.put(ids if ident in FAVORITES.get() else [ident] + ids)
+            elif what and what != "mix":
+                d = cls.slow.get("tidal:%s:%s" % (what, ident), (0, {}))[1] or {}
+                cls.act("tidal favourite", cls.tidal_fav, what, ident, not d.get("favorite"))
+            return
+        start = int(item[4:]) if item.startswith("trk-") else None
+        if kind == "lib":
+            a = LIB.album(ident)
+            if not a:
+                return
+            disc = 0 if a.get("discs") else None
+            if item == "btn-queue":
+                cls.act("queue", PI.add, {"local": {"album": a["id"]}})
+            elif item in ("btn-play", "btn-shuffle") or start is not None:
+                cls.act("play", cls.play_album, a, disc, None if start is None else start + 1, item == "btn-shuffle")
+        elif what:
+            if item == "btn-queue":
+                cls.act("queue", PI.add_tidal, {"tidal": {"kind": what, "id": ident}})
+            elif item in ("btn-play", "btn-shuffle") or start is not None:
+                cls.act("tidal", PI.play_tidal, what, ident, None, start or 0, item == "btn-shuffle")
+
+    @classmethod
+    def artist_cards(cls, page, t):
+        if page["kind"] == "artist":
+            ar = LIB.artist(page["id"]) or {}
+            return [cls.lib_card(a) for a in sorted((LIB.album(i) for i in ar.get("albums") or []), key=lambda a: (a or {}).get("year") or 0) if a]
+        d = cls.slow.get("tidal:artist:" + page["id"], (0, {}))[1] or {}
+        return [cls.tidal_card(a) for a in d.get("albums") or []]
+
+    @staticmethod
+    def play_album(a, disc, track, shuffle):
+        PI.play(a, disc, track)
+        if shuffle:
+            PI.key("shuffle")
+        remember_played(a["id"])
+
+    @staticmethod
+    def play_artist(ar, shuffle):
+        albums = sorted((LIB.album(i) for i in ar.get("albums") or []), key=lambda a: (a or {}).get("year") or 0)
+        albums = [a for a in albums if a]
+        if not albums:
+            return
+        PI.play(albums[0], 0 if albums[0].get("discs") else None, None)
+        for a in albums[1:]:
+            PI.add({"local": {"album": a["id"]}})
+        if shuffle:
+            PI.key("shuffle")
+
+    @classmethod
+    def tidal_fav(cls, what, ident, on):
+        TIDAL_CATALOG.favorite(what, ident, on)
+        cls.slow.pop("tidal:%s:%s" % (what, ident), None)
 
     @classmethod
     def scene(cls, lang, have):
@@ -11803,18 +12522,21 @@ class Handler(BaseHTTPRequestHandler):
                 if not path:
                     return self.send_json({"error": "not_found"}, 404)
                 return self.send_file(path, "image/png", "public, max-age=604800")
-            m = re.fullmatch(r"/api/tv/img/(cover|bg)/([A-Za-z0-9_-]{0,40})\.jpg", url.path)
+            m = re.fullmatch(r"/api/tv/img/(cover|bg)/([A-Za-z0-9_-]{0,48})\.jpg", url.path)
             if not m:
                 return self.send_json({"error": "not_found"}, 404)
+            arg = lambda k, d="": (q.get(k) or [d])[0]
             try:
-                path = (TvImages.cover(m.group(2), int(q.get("s", ["172"])[0])) if m.group(1) == "cover"
-                        else TvImages.background(m.group(2)))
+                if m.group(1) == "cover":
+                    path = TvImages.cover(m.group(2), int(arg("s", "172")), arg("f") if arg("f") in ("round", "logo") else "", arg("b")[:16])
+                else:
+                    path = TvImages.background("" if m.group(2) == "none" else m.group(2), arg("l"))
             except (OSError, ValueError) as ex:
                 log("tv image failed:", url.path, repr(ex))
                 path = None
             if not path:
                 return self.send_json({"error": "not_found"}, 404)
-            return self.send_file(path, "image/jpeg", "public, max-age=604800")
+            return self.send_file(path, "image/png" if path.endswith(".png") else "image/jpeg", "public, max-age=604800")
         if url.path.startswith("/api/cover/"):
             album = LIB.album(url.path.rsplit("/", 1)[1])
             if not album or not album["cover"]:
