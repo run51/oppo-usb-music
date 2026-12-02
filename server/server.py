@@ -2139,11 +2139,9 @@ class TvImages:
                     base = None
             if base is None:
                 base = Image.new("RGBA", (cls.W, cls.H), (24, 26, 32, 255))
-            # darker on the left (the browsing area), a little lighter on the right, and dark overall
-            shade = Image.new("L", (cls.W, 1))
-            shade.putdata([int(196 - 96 * (x / (cls.W - 1)) ** 1.3) for x in range(cls.W)])
-            shade = shade.resize((cls.W, cls.H))
-            base = Image.composite(Image.new("RGBA", (cls.W, cls.H), (8, 9, 12, 255)), base, shade)
+            # dark overall, evenly: the player's menu layer shows few shades, and a wide left-to-right darkening came out
+            # as vertical bands on the TV
+            base = Image.blend(base, Image.new("RGBA", (cls.W, cls.H), (8, 9, 12, 255)), 0.66)
             fills = Image.new("RGBA", (cls.W, cls.H), (0, 0, 0, 0))
             texts = Image.new("RGBA", (cls.W, cls.H), (0, 0, 0, 0))
             df, dt = image_draw.Draw(fills), image_draw.Draw(texts)
