@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.10-beta — 2026-12-02
+
+- For the player's own TV page (player patch 1.4, coming): OPPO Music lays the page out and the player draws it. Home rows of covers, the library with filters, favourite radios, a search with an on-screen keyboard, album pages, what plays and the signal chain, with the background in the playing album's colours. Without the player patch 1.4 nothing changes
+- The USB player's agent and the Android app are unchanged
+<!-- fr
+- Pour la page TV de l'OPPO (patch du lecteur 1.4, à venir) : OPPO Music compose la page et l'OPPO la dessine. Rangées de pochettes à l'accueil, bibliothèque avec filtres, radios favorites, recherche avec clavier à l'écran, pages d'album, lecture en cours et chaîne du signal, avec le fond aux couleurs de l'album joué. Sans le patch 1.4, rien ne change
+- L'agent du lecteur USB et l'application Android ne changent pas
+-->
+
 ## 1.0.9-beta — 2026-12-02
 
 - With the player patch 1.2 (OPPO DAC 7.1's release): the player's own Setup menu gets an "OPPO Music" category, with the patch's settings (USB DAC multichannel, automatic updates, check for updates, restart the patch, its version, the DAC's firmware, this server). Every way OPPO Music installs the patch now says it comes from OPPO Music, which names the category; the patch updates itself as before
