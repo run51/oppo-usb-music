@@ -2315,6 +2315,7 @@ class TvScene:
                 "k_artist": "Artiste", "k_album": "Album", "k_tidal": "Tidal", "k_radio": "Radio", "group": "Groupe",
                 "person": "Artiste", "since": "depuis %s", "here": "%d albums ici", "no_bio": "", "albums_h": "Albums",
                 "albums_t": "Albums sur Tidal", "keys": "Lecture/pause, morceau suivant/précédent : partout",
+                "quit_playing": "Accueil : quitter (arrête la musique)", "oppo_setup": "Réglages de l'OPPO",
                 "h_rows": "OK : ouvrir", "h_library": "OK : ouvrir · en fin de rangée, flèche droite : lettres A–Z",
                 "h_album": "OK : lire · Retour : revenir", "h_artist": "OK : lire, ouvrir · Retour : revenir",
                 "h_radios": "OK : écouter", "h_search": "OK : taper · flèche droite : résultats"},
@@ -2337,6 +2338,7 @@ class TvScene:
                 "k_artist": "Artist", "k_album": "Album", "k_tidal": "Tidal", "k_radio": "Radio", "group": "Group",
                 "person": "Artist", "since": "since %s", "here": "%d albums here", "no_bio": "", "albums_h": "Albums",
                 "albums_t": "Albums on Tidal", "keys": "Play/pause, next/previous track: anywhere",
+                "quit_playing": "Home: leave (stops the music)", "oppo_setup": "OPPO settings",
                 "h_rows": "OK: open", "h_library": "OK: open · at the end of a row, right: letters A–Z",
                 "h_album": "OK: play · Return: back", "h_artist": "OK: play, open · Return: back",
                 "h_radios": "OK: listen", "h_search": "OK: type · right: results"}}
@@ -2625,6 +2627,10 @@ class TvScene:
             cv.text(x + w // 2, 80, t[k], 32, (18, 18, 22, 255) if k == sec and on_tabs else cls.WHITE if k == sec else (255, 255, 255, 140), anchor="mm")
             cv.item(x, 52, w, 56, "tab-%d" % i, "n")
             x += w + 20
+        w = 44 + TvImages.measure(t["oppo_setup"], 24, 600)        # OPPO's own settings (over the USB input too)
+        cv.rr(1850 - w, 56, w, 48, 24, (255, 255, 255, 26))
+        cv.text(1850 - w // 2, 80, t["oppo_setup"], 24, (255, 255, 255, 190), 600, anchor="mm")
+        cv.item(1850 - w, 56, w, 48, "btn-osetup", "f")
 
         # browsing area
         if page and page["t"] == "album":
@@ -2653,7 +2659,7 @@ class TvScene:
                 cls.search_page(cv, t)
         cls.now_panel(cv, st, now_album, t)
         cls.chain(cv, st, t)
-        cls.hints(cv, t, t[hint])
+        cls.hints(cv, t, t[hint] + (("   ·   " + t["quit_playing"]) if playing else ""))
         cv.lines.insert(0, "img 0 0 0 1920 1080 %s" % cv.background(bg_key))
 
         names = [i.split()[5] for i in cv.items]          # "item x y w h name [style]"
@@ -2671,7 +2677,7 @@ class TvScene:
             focus = first[0] if first else None
             if s.get("focus") is None:
                 s["focus"] = focus
-        back = "server" if s["stack"] or not (focus or "").startswith("tab-") else "close"
+        back = "server"                     # RETURN: the server decides (patch 1.5: "exit" back to Home when nothing plays)
         # focus (player patch 1.5): covers a rounded white ring, rows / buttons / chips a light capsule under their texts
         body = ["section " + sec, "return " + back, "hl ffffffff 5", "hlfill 40ffffff", "hlround 40", "hlring 14"]
         body += ["get %s %s" % (n, u) for n, u in cv.gets.items()] + cv.lines + cv.items
@@ -2679,6 +2685,10 @@ class TvScene:
             body.append("time %d %d %d" % (st["elapsed"], int(st["duration"]), 1 if st.get("state") == "PLAY" else 0))
         if focus:
             body.append("focus " + focus)
+        if time.time() - cls.exit_at < 10:            # player patch 1.5: once per token
+            body.append("exit %d" % int(cls.exit_at))
+        if time.time() - cls.setup_at < 10:
+            body.append("setup %d" % int(cls.setup_at))
         if time.time() - cls.reopen_at < 30:          # the helper reads it even with the page closed
             body.append("reopen %d" % int(cls.reopen_at))
         version = hashlib.md5("\n".join(b for b in body if not b.startswith("time ")).encode()).hexdigest()[:12]
@@ -2960,6 +2970,8 @@ class TvScene:
         # (seen on the TV: a rate computed from the USB frames read "DSD2")
         if dac.get("usbDsd"):
             dmode = str(dac["usbDsd"])
+        elif (dac.get("mode") or "").upper() == "DSD":
+            dmode = "DSD"
         elif dac.get("usbRate"):
             dmode = "PCM " + rate(dac["usbRate"])
         else:
@@ -3009,7 +3021,7 @@ class TvScene:
                 log("tv: %s failed:" % what, repr(ex))
         threading.Thread(target=run, daemon=True).start()
 
-    reopen_at = 0
+    reopen_at = exit_at = setup_at = 0
 
     @classmethod
     def act_play(cls, what, fn, *args):
@@ -3081,8 +3093,13 @@ class TvScene:
                 s["stack"].pop()
                 s["focus"] = page.get("from")
                 cls.follow(s["focus"] or "")
-            else:
+            elif not (s.get("focus") or "").startswith("tab-") and s.get("focus") != "btn-osetup":
                 s["focus"] = "tab-%d" % cls.TABS.index(s["section"])
+            elif not (PI and PI.status().get("state") in ("PLAY", "PAUSE")):
+                cls.exit_at = time.time()            # nothing plays: back to OPPO's Home (and the input it was on)
+            return                                   # something plays: the page stays (HOME leaves, and stops the music)
+        if key == "ok" and item == "btn-osetup":
+            cls.setup_at = time.time()               # OPPO's own Setup menu instead of the page
             return
         if key == "ok" and item.startswith("tab-"):
             s.update(section=cls.TABS[int(item[4:])], stack=[], focus=None)
