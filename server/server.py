@@ -2248,7 +2248,7 @@ class TvCanvas:
             self.text(x + (w - tw - 26) // 2 + 26, y + 31, label, 27)
         else:
             self.text(x + w // 2, y + 31, label, 27, anchor="mm")
-        self.item(x + 18, y + 6, w - 36, 50, name, "f")          # the fill inside the pill
+        self.item(x, y, w, 62, name, "f")                         # a capsule over the drawn button
 
     def chips(self, x, y, chips, current, prefix):
         """Filter chips drawn in (the current one in a light pill), each an item."""
@@ -2259,7 +2259,7 @@ class TvCanvas:
             self.text(x + 20, y + 23, label, 23, (255, 255, 255, 255 if i == current else 180))
             if count is not None:
                 self.text(x + w - 20, y + 24, str(count), 19, (255, 255, 255, 115), 500, anchor="rm")
-            self.item(x + 10, y + 4, w - 20, 38, "%s-%d" % (prefix, i), "f")
+            self.item(x, y, w, 46, "%s-%d" % (prefix, i), "f")
             x += w + 12
 
     def pills(self, x, y, pills):
@@ -2669,7 +2669,8 @@ class TvScene:
             if s.get("focus") is None:
                 s["focus"] = focus
         back = "server" if s["stack"] or not (focus or "").startswith("tab-") else "close"
-        body = ["section " + sec, "return " + back, "hl ffffffff 5", "hlfill 40ffffff"]
+        # focus (player patch 1.5): covers a rounded white ring, rows / buttons / chips a light capsule under their texts
+        body = ["section " + sec, "return " + back, "hl ffffffff 5", "hlfill 40ffffff", "hlround 40", "hlring 14"]
         body += ["get %s %s" % (n, u) for n, u in cv.gets.items()] + cv.lines + cv.items
         if playing and st.get("elapsed") is not None and st.get("duration"):
             body.append("time %d %d %d" % (st["elapsed"], int(st["duration"]), 1 if st.get("state") == "PLAY" else 0))
@@ -2778,7 +2779,7 @@ class TvScene:
                 cv.shapes.append(("poly", [(x + 24, y + 36), (x + 36, y + 24), (x + 60, y + 24), (x + 60, y + 48), (x + 36, y + 48)], (255, 255, 255, 255), 3))
             else:
                 cv.text(x + 42, y + 36, c, 32, cls.WHITE, anchor="mm")
-            cv.item(x + 3, y + 3, 78, 66, "key-%d" % k, "f")
+            cv.item(x, y, 84, 72, "key-%d" % k)                   # keys: the rounded ring
         hits = cls.search(s["q"], t)
         cv.txt(690, 164, 610, 40, "d1", "b0ffffff", t["results"] if hits else (t["none"] if s["q"] else t["type"]))
         for k, c in enumerate(hits):
@@ -2807,7 +2808,7 @@ class TvScene:
         if d["fav"] is not None:
             cv.rr(x, 386, 80, 62, 31, (255, 255, 255, 30))
             cv.shapes.append(("heart", x + 40, 418, 15, (255, 255, 255, 255), bool(d["fav"])))
-            cv.item(x + 14, 392, 52, 50, "btn-fav", "f")
+            cv.item(x, 386, 80, 62, "btn-fav", "f")
         for k, line in enumerate(d["info"]):
             if line:
                 cv.text(80, 584 + k * 32, line, 22 - 2 * k, (255, 255, 255, 190 - 50 * k), 600)
