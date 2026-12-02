@@ -2678,6 +2678,8 @@ class TvScene:
             body.append("time %d %d %d" % (st["elapsed"], int(st["duration"]), 1 if st.get("state") == "PLAY" else 0))
         if focus:
             body.append("focus " + focus)
+        if time.time() - cls.reopen_at < 30:          # the helper reads it even with the page closed
+            body.append("reopen %d" % int(cls.reopen_at))
         version = hashlib.md5("\n".join(b for b in body if not b.startswith("time ")).encode()).hexdigest()[:12]
         return "scene %s\n%s\n" % (version, "\n".join(body)), version
 
@@ -3000,6 +3002,27 @@ class TvScene:
                 log("tv: %s failed:" % what, repr(ex))
         threading.Thread(target=run, daemon=True).start()
 
+    reopen_at = 0
+
+    @classmethod
+    def act_play(cls, what, fn, *args):
+        """A playback started from the page, in the background. If it switched the player to its USB input, that input's
+        own screen closed the page: the Home key, and the scene's "reopen" line for 30 s (player patch 1.5: the page
+        opens again as soon as the Home menu shows)."""
+        def run():
+            try:
+                src = OPPO.source(fresh=True) if CONFIGURED else None
+                before = src.get("id") if isinstance(src, dict) else None
+                fn(*args)
+                if PI and before is not None and before != PI.USB_INPUT:
+                    time.sleep(1.5)                  # the USB input's screen is up
+                    OPPO.remote_key("HOM")
+                    cls.reopen_at = time.time()
+                    log("tv: playback switched the player to its USB input: Home, and the page opens again")
+            except Exception as ex:              # noqa: BLE001 - the page shows nothing; the log says why
+                log("tv: %s failed:" % what, repr(ex))
+        threading.Thread(target=run, daemon=True).start()
+
     @classmethod
     def follow(cls, item):
         """The page moved its focus frame there: the cursors follow (the next scene scrolls to keep it inside)."""
@@ -3090,7 +3113,7 @@ class TvScene:
             stations = cls.radio_list(s["rad"]["f"]) or []
             k = int(item[4:])
             if PI and k < len(stations):
-                cls.act("radio", PI.play_radio, RADIO.get(stations[k].get("id")) or stations[k])
+                cls.act_play("radio", PI.play_radio, RADIO.get(stations[k].get("id")) or stations[k])
         elif item.startswith("key-"):
             c = cls.KEYS[int(item[4:])]
             s["q"] = s["q"][:-1] if c == "⌫" else (s["q"] + (" " if c == "␣" else c))[:30]
@@ -3100,7 +3123,7 @@ class TvScene:
             if k < len(hits):
                 if hits[k]["kind"] == "radio":
                     if PI:
-                        cls.act("radio", PI.play_radio, RADIO.get(hits[k]["id"]) or hits[k]["station"])
+                        cls.act_play("radio", PI.play_radio, RADIO.get(hits[k]["id"]) or hits[k]["station"])
                 else:
                     cls.open(hits[k], item)
 
@@ -3167,14 +3190,14 @@ class TvScene:
                 if not ar:
                     return
                 if item == "btn-radio":
-                    cls.act("artist radio", PI.radio_artist, ar)
+                    cls.act_play("artist radio", PI.radio_artist, ar)
                 elif item in ("btn-all", "btn-ashuffle"):
-                    cls.act("artist", cls.play_artist, ar, item == "btn-ashuffle")
+                    cls.act_play("artist", cls.play_artist, ar, item == "btn-ashuffle")
             else:
                 d = cls.slow.get("tidal:artist:" + ident, (0, {}))[1] or {}
                 ids = [x["id"] for x in d.get("top") or [] if x.get("id")]
                 if ids and item in ("btn-top", "btn-tshuffle"):
-                    cls.act("tidal top", PI.play_tidal, "tracks", None, ids, 0, item == "btn-tshuffle")
+                    cls.act_play("tidal top", PI.play_tidal, "tracks", None, ids, 0, item == "btn-tshuffle")
             return
         what = {"tidal": "album", "mix": "mix", "pl": "playlist"}.get(kind)
         if item == "btn-fav":
@@ -3192,14 +3215,14 @@ class TvScene:
                 return
             disc = 0 if a.get("discs") else None
             if item == "btn-queue":
-                cls.act("queue", PI.add, {"local": {"album": a["id"]}})
+                cls.act_play("queue", PI.add, {"local": {"album": a["id"]}})
             elif item in ("btn-play", "btn-shuffle") or start is not None:
-                cls.act("play", cls.play_album, a, disc, None if start is None else start + 1, item == "btn-shuffle")
+                cls.act_play("play", cls.play_album, a, disc, None if start is None else start + 1, item == "btn-shuffle")
         elif what:
             if item == "btn-queue":
-                cls.act("queue", PI.add_tidal, {"tidal": {"kind": what, "id": ident}})
+                cls.act_play("queue", PI.add_tidal, {"tidal": {"kind": what, "id": ident}})
             elif item in ("btn-play", "btn-shuffle") or start is not None:
-                cls.act("tidal", PI.play_tidal, what, ident, None, start or 0, item == "btn-shuffle")
+                cls.act_play("tidal", PI.play_tidal, what, ident, None, start or 0, item == "btn-shuffle")
 
     @classmethod
     def artist_cards(cls, page, t):
