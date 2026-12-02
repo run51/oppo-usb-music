@@ -2211,9 +2211,10 @@ class TvCanvas:
         if not self.img(x, y, size, size, name):
             self.box(x, y, size, size, "26ffffff")
 
-    def box(self, x, y, w, h, colour, kind="box"):
+    def box(self, x, y, w, h, colour, kind="box", r=0):
+        """A box, or a bar (its width follows the clock); r: rounded corners (player patch 1.5, ignored before)."""
         if self.n["box"] < 16:
-            self.lines.append("%s %d %d %d %d %d %s" % (kind, self.n["box"], x, y, w, h, colour))
+            self.lines.append("%s %d %d %d %d %d %s%s" % (kind, self.n["box"], x, y, w, h, colour, (" %d" % r) if r else ""))
             self.n["box"] += 1
 
     # The layout names fonts by the pixel size it wants (s0 20, s1 24, s2 30, d0 24, d1 30, d2 36, b0 40, b1 48, b2 60);
@@ -2928,8 +2929,8 @@ class TvScene:
         cv.txt(1610, 366, 250, 36, "s1", "ffcfe6f5", st.get("signal") or "")
         cv.txt(1610, 404, 250, 40, "d1", "ffffffff", t["play"] if st.get("state") == "PLAY" else t["pause"])
         if st.get("duration"):
-            cv.rr(1370, 470, 480, 8, 4, (255, 255, 255, 56))
-            cv.box(1370, 470, 480, 8, "ffffffff", "bar")
+            cv.rr(1370, 469, 480, 10, 5, (255, 255, 255, 56))        # the track, its moving part with round ends
+            cv.box(1370, 469, 480, 10, "ffffffff", "bar", 5)
             cv.txt(1370, 484, 200, 36, "s1", "ffffffff", "{e}")
             cv.txt(1650, 484, 200, 36, "s1", "ffffffff", "{r}", "r")
         cv.text(1370, 562, t["next"], 26, cls.WHITE, 800)
