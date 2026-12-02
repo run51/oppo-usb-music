@@ -2039,7 +2039,7 @@ class TvImages:
         if not src or not os.path.isfile(src):
             return None
         sig = hashlib.md5(("%s|%d|%s|%s|%d" % (key, size, shape, badge, int(os.stat(src).st_mtime))).encode()).hexdigest()[:16]
-        out = cls._out("c-%s.%s" % (sig, "png" if shape == "round" else "jpg"))
+        out = cls._out("c-%s.jpg" % sig)
         if os.path.exists(out):
             return out
         Image = Thumbs.PIL
@@ -2058,16 +2058,12 @@ class TvImages:
                     im = image_ops.fit(im.convert("RGB"), (size, size), method=Image.LANCZOS)
                 if badge:
                     im = cls._badge(im, badge, size)
-                if shape == "round":
+                if shape == "round":              # a disc on the page's dark (the player's large PNG are not reliable)
                     mask = Image.new("L", (size * 4, size * 4), 0)
                     image_draw.Draw(mask).ellipse((0, 0, size * 4 - 1, size * 4 - 1), fill=255)
-                    im = im.convert("RGBA")
-                    im.putalpha(mask.resize((size, size), Image.LANCZOS))
+                    im = Image.composite(im.convert("RGB"), Image.new("RGB", (size, size), (14, 15, 19)), mask.resize((size, size), Image.LANCZOS))
                 tmp = out + ".tmp"
-                if shape == "round":
-                    im.save(tmp, "PNG")
-                else:
-                    im.convert("RGB").save(tmp, "JPEG", quality=88, progressive=False, optimize=False)
+                im.convert("RGB").save(tmp, "JPEG", quality=88, progressive=False, optimize=False)
                 os.replace(tmp, out)
         except Exception as ex:                   # noqa: BLE001 - a logo Pillow cannot read (SVG…): no picture
             log("tv: picture failed for", key, type(ex).__name__)
@@ -2135,6 +2131,9 @@ class TvImages:
                         small = image_ops.fit(im.convert("RGB"), (240, 135), method=Image.BILINEAR)
                     small = small.filter(image_filter.GaussianBlur(9))
                     small = importlib.import_module("PIL.ImageEnhance").Color(small).enhance(1.45)
+                    mean = importlib.import_module("PIL.ImageStat").Stat(small.convert("L")).mean[0]
+                    if mean > 80:                     # a light picture (a white logo): darker, so the page reads
+                        small = importlib.import_module("PIL.ImageEnhance").Brightness(small).enhance(80 / mean)
                     base = small.resize((cls.W, cls.H), Image.BICUBIC).convert("RGBA")
                 except Exception:                 # noqa: BLE001 - a picture Pillow cannot read: the plain page
                     base = None
@@ -2169,6 +2168,9 @@ class TvImages:
                     pts = [(cx + s * 16 * math.sin(a) ** 3 / 17, cy - s * (13 * math.cos(a) - 5 * math.cos(2 * a) - 2 * math.cos(3 * a) - math.cos(4 * a)) / 17)
                            for a in [i * math.pi / 30 for i in range(61)]]
                     dt.polygon(pts, fill=tuple(colour) if full else None, outline=tuple(colour), width=0 if full else 3)
+                elif kind == "poly":
+                    _, pts, colour, width = sh
+                    dt.line([tuple(p) for p in pts] + [tuple(pts[0])], fill=tuple(colour), width=width)
                 elif kind == "txt":
                     _, x, y, text, size, colour, weight, mono, anchor = sh
                     dt.text((x, y), text, font=cls.font(size, weight, mono), fill=tuple(colour), anchor=anchor)
@@ -2199,7 +2201,7 @@ class TvCanvas:
         if not key:
             return None
         q = "s=%d" % size + ("&f=" + shape if shape else "") + ("&b=" + urllib.parse.quote(badge) if badge else "")
-        name = "c-%s-%d.%s" % (hashlib.md5(("%s?%s" % (key, q)).encode()).hexdigest()[:12], size, "png" if shape == "round" else "jpg")
+        name = "c-%s-%d.jpg" % (hashlib.md5(("%s?%s" % (key, q)).encode()).hexdigest()[:12], size)
         self.gets[name] = "/api/tv/img/cover/%s.jpg?%s" % (key, q)
         return name
 
@@ -2214,15 +2216,23 @@ class TvCanvas:
             self.lines.append("%s %d %d %d %d %d %s" % (kind, self.n["box"], x, y, w, h, colour))
             self.n["box"] += 1
 
+    # The layout names fonts by the pixel size it wants (s0 20, s1 24, s2 30, d0 24, d1 30, d2 36, b0 40, b1 48, b2 60);
+    # the player's own fonts are larger than their names suggest (measured on the TV, as Inter Tight sizes: s0 19, s1 26,
+    # s2 33, d0 36, d1 41, d2 50, b0 28, b1 50, b2 66): each name goes to the player's font closest to the size wanted.
+    FONTS = {"s0": "s0", "s1": "s1", "s2": "s2", "d0": "s1", "d1": "s2", "d2": "d0", "b0": "d1", "b1": "b1", "b2": "b2"}
+
     def txt(self, x, y, w, h, font, colour, text, align="l"):
+        font = self.FONTS.get(font, font)
         text = TvScene.esc(text)
         if self.n["txt"] < 64 and text:
             self.lines.append("txt %d %d %d %d %d %s %s %s %s" % (self.n["txt"], x, y, w, h, font, colour, align, text))
             self.n["txt"] += 1
 
-    def item(self, x, y, w, h, name):
+    def item(self, x, y, w, h, name, style=""):
+        """A place the focus goes. style: "" the white frame (covers), "f" a light fill under the item's texts (rows,
+        buttons, keys: player patch 1.5), "n" nothing (the tabs: the scene draws their focus)."""
         if len(self.items) < 64:
-            self.items.append("item %d %d %d %d %s" % (x, y, w, h, name))
+            self.items.append("item %d %d %d %d %s%s" % (x, y, w, h, name, (" " + style) if style else ""))
 
     # -- the background's shapes (colours as (r, g, b, a))
     def rr(self, x, y, w, h, r, fill, outline=None, width=2):
@@ -2240,7 +2250,7 @@ class TvCanvas:
             self.text(x + (w - tw - 26) // 2 + 26, y + 31, label, 27)
         else:
             self.text(x + w // 2, y + 31, label, 27, anchor="mm")
-        self.item(x, y, w, 62, name)
+        self.item(x + 18, y + 6, w - 36, 50, name, "f")          # the fill inside the pill
 
     def chips(self, x, y, chips, current, prefix):
         """Filter chips drawn in (the current one in a light pill), each an item."""
@@ -2251,7 +2261,7 @@ class TvCanvas:
             self.text(x + 20, y + 23, label, 23, (255, 255, 255, 255 if i == current else 180))
             if count is not None:
                 self.text(x + w - 20, y + 24, str(count), 19, (255, 255, 255, 115), 500, anchor="rm")
-            self.item(x, y, w, 46, "%s-%d" % (prefix, i))
+            self.item(x + 10, y + 4, w - 20, 38, "%s-%d" % (prefix, i), "f")
             x += w + 12
 
     def pills(self, x, y, pills):
@@ -2605,13 +2615,14 @@ class TvScene:
         cv.rr(40, 30, 1840, 100, 50, (255, 255, 255, 20), (255, 255, 255, 34))
         cv.rr(1340, 160, 540, 770, 28, (255, 255, 255, 20), (255, 255, 255, 34))
         cv.text(80, 80, "OPPO Music", 40, cls.WHITE, 800)
+        on_tabs = (s.get("focus") or "").startswith("tab-")   # the tabs show their own focus (no frame there)
         x = 360
         for i, k in enumerate(cls.TABS):
             w = 48 + TvImages.measure(t[k], 32)
             if k == sec:
-                cv.rr(x, 52, w, 56, 28, (255, 255, 255, 36))
-            cv.text(x + w // 2, 80, t[k], 32, cls.WHITE if k == sec else (255, 255, 255, 140), anchor="mm")
-            cv.item(x, 52, w, 56, "tab-%d" % i)
+                cv.rr(x, 52, w, 56, 28, (255, 255, 255, 235) if on_tabs else (255, 255, 255, 36))
+            cv.text(x + w // 2, 80, t[k], 32, (18, 18, 22, 255) if k == sec and on_tabs else cls.WHITE if k == sec else (255, 255, 255, 140), anchor="mm")
+            cv.item(x, 52, w, 56, "tab-%d" % i, "n")
             x += w + 20
 
         # browsing area
@@ -2644,7 +2655,7 @@ class TvScene:
         cls.hints(cv, t, t[hint])
         cv.lines.insert(0, "img 0 0 0 1920 1080 %s" % cv.background(bg_key))
 
-        names = [i.split()[-1] for i in cv.items]
+        names = [i.split()[5] for i in cv.items]          # "item x y w h name [style]"
         focus = s.get("focus")
         if focus not in names:              # an arrow went past the end, or the list changed: the cursor's item
             m = re.fullmatch(r"([ht])\d+-\d+|(g|rad|trk|al)-\d+", focus or "")
@@ -2660,7 +2671,7 @@ class TvScene:
             if s.get("focus") is None:
                 s["focus"] = focus
         back = "server" if s["stack"] or not (focus or "").startswith("tab-") else "close"
-        body = ["section " + sec, "return " + back, "hl ffffffff 5"]
+        body = ["section " + sec, "return " + back, "hl ffffffff 5", "hlfill 40ffffff"]
         body += ["get %s %s" % (n, u) for n, u in cv.gets.items()] + cv.lines + cv.items
         if playing and st.get("elapsed") is not None and st.get("duration"):
             body.append("time %d %d %d" % (st["elapsed"], int(st["duration"]), 1 if st.get("state") == "PLAY" else 0))
@@ -2681,7 +2692,7 @@ class TvScene:
             ri, y = first + j, 152 + j * 252
             c0 = cur["c"][ri] = max(0, min(cur["c"].get(ri, 0), len(cards) - 1))
             start = max(0, min(c0 - 3, len(cards) - 6))
-            cv.txt(80, y - 4, 560, 40, "d2", "ffffffff", "%s  %d" % (title, count))
+            cv.txt(80, y - 4, 560, 40, "d1", "ffffffff", "%s  %d" % (title, count))
             for k, c in enumerate(cards[start:start + 6]):
                 cx = 80 + k * 205
                 cv.cover(cx, y + 42, 172, c)
@@ -2713,7 +2724,7 @@ class TvScene:
             current = cls.letter(items[sel])
             for i, L in enumerate(cls.AZ):
                 cv.text(1278, 196 + i * 27 + 14, L, 19, cls.WHITE if L == current else (255, 255, 255, 128), anchor="mm")
-                cv.item(1258, 196 + i * 27, 40, 27, "az-%d" % i)
+                cv.item(1258, 196 + i * 27, 40, 27, "az-%d" % i, "f")
             cv.box(1258, 196 + cls.AZ.index(current) * 27, 40, 27, "2effffff")
         sort = t["sort_added"] if lb["f"] == 4 else t["sort_name"] if art else t["sort_artist"]
         if items:
@@ -2741,7 +2752,7 @@ class TvScene:
             cv.cover(84, y + 10, 64, c, badge=False)
             cv.txt(166, y + 6, 640, 40, "d1", "ffffffff", c["title"])
             cv.txt(166, y + 44, 640, 32, "s0", "99ffffff", c["sub"])
-            cv.item(72, y, 748, 84, "rad-%d" % (top + k))
+            cv.item(72, y, 748, 84, "rad-%d" % (top + k), "f")
         if len(stations) > 7:
             cv.txt(600, 876, 210, 36, "s1", "70ffffff", "%d–%d / %d" % (top + 1, min(len(stations), top + 7), len(stations)), "r")
         stn = stations[sel]
@@ -2752,7 +2763,7 @@ class TvScene:
         cv.txt(870, 620, 410, 36, "s1", "c0ffffff", " · ".join(x for x in (stn.get("country"), ", ".join((stn.get("tags") or [])[:2])) if x), "c")
         cv.txt(870, 660, 410, 32, "s0", "c0a9d0e8", re.sub(r"^https?://(www\.)?|/$", "", stn.get("homepage") or ""), "c")
         if stn.get("favorite"):
-            cv.txt(870, 840, 410, 36, "s1", "a0ffffff", "♥ " + t["fav_on"], "c")
+            cv.txt(870, 840, 410, 36, "s1", "a0ffffff", t["fav_on"], "c")
         return c.get("img")
 
     @classmethod
@@ -2760,10 +2771,16 @@ class TvScene:
         s = cls.state
         cv.rr(70, 160, 560, 76, 18, (255, 255, 255, 26), (255, 255, 255, 40))
         cv.txt(96, 162, 520, 72, "d2", "ffffffff", s["q"] + "|")
-        cv.gets["kbd-1.png"] = "/api/tv/img/kbd.png"
-        cv.img(70, 258, 5 * 94 + 84, 6 * 84 + 72, "kbd-1.png")
-        for k in range(len(cls.KEYS)):
-            cv.item(70 + (k % 6) * 94, 258 + (k // 6) * 84, 84, 72, "key-%d" % k)
+        for k, c in enumerate(cls.KEYS):                 # drawn into the background: one image less, no PNG
+            x, y = 70 + (k % 6) * 94, 258 + (k // 6) * 84
+            cv.rr(x, y, 84, 72, 12, (255, 255, 255, 30), (255, 255, 255, 40), 2)
+            if c == "␣":
+                cv.shapes.append(("line", x + 26, y + 44, x + 58, y + 44, (255, 255, 255, 255), 3))
+            elif c == "⌫":
+                cv.shapes.append(("poly", [(x + 24, y + 36), (x + 36, y + 24), (x + 60, y + 24), (x + 60, y + 48), (x + 36, y + 48)], (255, 255, 255, 255), 3))
+            else:
+                cv.text(x + 42, y + 36, c, 32, cls.WHITE, anchor="mm")
+            cv.item(x + 3, y + 3, 78, 66, "key-%d" % k, "f")
         hits = cls.search(s["q"], t)
         cv.txt(690, 164, 610, 40, "d1", "b0ffffff", t["results"] if hits else (t["none"] if s["q"] else t["type"]))
         for k, c in enumerate(hits):
@@ -2771,7 +2788,7 @@ class TvScene:
             cv.cover(698, y + 8, 62, c, badge=False)
             cv.txt(778, y + 4, 510, 40, "d1", "ffffffff", c.get("title"))
             cv.txt(778, y + 42, 510, 30, "s0", "99ffffff", c.get("kind_label"))
-            cv.item(686, y, 614, 78, "res-%d" % k)
+            cv.item(686, y, 614, 78, "res-%d" % k, "f")
 
     @classmethod
     def album_page(cls, cv, page, t, st, now_album):
@@ -2792,7 +2809,7 @@ class TvScene:
         if d["fav"] is not None:
             cv.rr(x, 386, 80, 62, 31, (255, 255, 255, 30))
             cv.shapes.append(("heart", x + 40, 418, 15, (255, 255, 255, 255), bool(d["fav"])))
-            cv.item(x, 386, 80, 62, "btn-fav")
+            cv.item(x + 14, 392, 52, 50, "btn-fav", "f")
         for k, line in enumerate(d["info"]):
             if line:
                 cv.text(80, 584 + k * 32, line, 22 - 2 * k, (255, 255, 255, 190 - 50 * k), 600)
@@ -2802,13 +2819,13 @@ class TvScene:
         here = page["kind"] == "lib" and now_album and now_album["id"] == page["id"] and st.get("track")
         for k, (title, sub, dur) in enumerate(tracks[top:top + 7]):
             i, y = top + k, 478 + k * 64
-            mark = "▶" if here and i == int(st["track"]) - 1 else "%d." % (i + 1)
-            cv.txt(512, y, 640, 60, "d1", "ff9fd3ff" if mark == "▶" else "ffffffff", "%s  %s%s" % (mark, title, ("  · " + sub) if sub else ""))
+            mark = "→" if here and i == int(st["track"]) - 1 else "%d." % (i + 1)    # the player's fonts have no ▶
+            cv.txt(512, y, 640, 60, "d1", "ff9fd3ff" if mark == "→" else "ffffffff", "%s  %s%s" % (mark, title, ("  · " + sub) if sub else ""))
             if dur:
                 cv.txt(1160, y, 110, 60, "s1", "a0ffffff", "%d:%02d" % (int(dur) // 60, int(dur) % 60), "r")
-            cv.item(490, y, 800, 60, "trk-%d" % i)
+            cv.item(490, y, 800, 60, "trk-%d" % i, "f")
         if len(tracks) > 7:
-            cv.txt(1130, 432, 160, 36, "s0", "70ffffff", "%d–%d / %d" % (top + 1, min(len(tracks), top + 7), len(tracks)), "r")
+            cv.txt(1130, 452, 160, 24, "s0", "70ffffff", "%d–%d / %d" % (top + 1, min(len(tracks), top + 7), len(tracks)), "r")
         return d["img"] or ""
 
     @classmethod
@@ -2887,7 +2904,7 @@ class TvScene:
         cv.txt(1610, 280, 250, 40, "d1", "e6ffffff", (album or {}).get("artist") or info.get("artist") or "")
         cv.txt(1610, 322, 250, 36, "s1", "a0ffffff", (album or {}).get("title") or info.get("album") or "")
         cv.txt(1610, 366, 250, 36, "s1", "ffcfe6f5", st.get("signal") or "")
-        cv.txt(1610, 404, 250, 40, "d1", "ffffffff", ("▶ " + t["play"]) if st.get("state") == "PLAY" else ("❚❚ " + t["pause"]))
+        cv.txt(1610, 404, 250, 40, "d1", "ffffffff", t["play"] if st.get("state") == "PLAY" else t["pause"])
         if st.get("duration"):
             cv.rr(1370, 470, 480, 8, 4, (255, 255, 255, 56))
             cv.box(1370, 470, 480, 8, "ffffffff", "bar")
@@ -2996,10 +3013,16 @@ class TvScene:
         if key in colours:
             s.update(section=colours[key], stack=[], focus=None)
             return
+        prev = s.get("focus") or ""
         if item:
             s["focus"] = item
             cls.follow(item)
         if key == "focus":
+            if item.startswith("tab-") and cls.TABS[int(item[4:])] != s["section"]:
+                if prev.startswith("tab-"):          # moving along the tabs: that section at once, no OK needed
+                    s.update(section=cls.TABS[int(item[4:])], stack=[])
+                else:                                # up from the page onto the tabs: its own tab, not the one above
+                    s["focus"] = "tab-%d" % cls.TABS.index(s["section"])
             return
         page = s["stack"][-1] if s["stack"] else None
         if key == "back":
