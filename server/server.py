@@ -9892,6 +9892,8 @@ class OppoPatch:
             return cls.refresh()
         return m
 
+    MENU_CONF = b"app=music\n"     # the player patch's Setup menu: installed by OPPO USB Music (its name and rows)
+
     @classmethod
     def stick_zip(cls, server_url):
         """The USB stick's files (AutoScript/… at its root), with server.conf: this server, for the patch's updates."""
@@ -9901,6 +9903,7 @@ class OppoPatch:
             raise RuntimeError("no_player_patch")
         files["oppo-dac71/server.conf"] = ("# OPPO USB Music: the player patch asks it for its updates at every start\n"
                                            "SERVER=%s\n" % server_url).encode()
+        files["oppo-dac71/menu.conf"] = cls.MENU_CONF
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
             for name in sorted(files):
@@ -10012,6 +10015,7 @@ class PatchInstall:
                 conf = "# OPPO USB Music: the player patch asks it for its updates at every start\nSERVER=%s\n" % server_url
                 script = ("set -e; rm -rf /tmp/oum-patch; mkdir /tmp/oum-patch; cd /tmp/oum-patch; "
                           "gunzip -c /tmp/oum-patch.tar.gz | tar -xf -; printf %s > AutoScript/oppo-dac71/server.conf; "
+                          "printf 'app=music\\n' > AutoScript/oppo-dac71/menu.conf; "
                           "DAC71_SRC=/tmp/oum-patch/AutoScript DAC71_LOG=/tmp/oum-patch/install.log "
                           "DAC71_RESULT=/tmp/oum-patch/result.txt DAC71_LOCK=/tmp/oum-patch/lock sh AutoScript/install.sh || true; "
                           "cat /tmp/oum-patch/install.log; echo \"@@result $(cat /tmp/oum-patch/result.txt)\"; "
@@ -10469,6 +10473,7 @@ class Jailbreak:
         if kind == "patch":
             scripts = {"AutoScript/" + k: v for k, v in patch.items()}
             scripts["AutoScript/oppo-dac71/server.conf"] = conf
+            scripts["AutoScript/oppo-dac71/menu.conf"] = OppoPatch.MENU_CONF
             return files, scripts
         rows = cls.table(kind, region)
         for path, name, size, digest in rows:
@@ -10480,6 +10485,7 @@ class Jailbreak:
                 raise RuntimeError("jb_no_allsh")
             scripts = {"AutoScript/" + k: v for k, v in patch.items() if k != "AutoScript.TSS"}
             scripts["AutoScript/oppo-dac71/server.conf"] = conf
+            scripts["AutoScript/oppo-dac71/menu.conf"] = OppoPatch.MENU_CONF
             scripts["AutoScript/AutoScript.TSS"] = JB_TSS
         return files, scripts
 
