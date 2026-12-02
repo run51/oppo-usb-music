@@ -1961,6 +1961,8 @@ class TvImages:
                 return Thumbs.path(album, 600)[0] if album and album.get("cover") else None
             if kind == "t" and TIDAL_ENABLED:
                 return TIDAL_CATALOG.cover_file(ident, "640" if size > 320 else "320")
+            if kind == "T" and TIDAL_ENABLED and ident.isdigit():
+                return TIDAL_CATALOG.album_cover_file(ident, "640" if size > 320 else "320")
             if kind == "r" and RADIO:
                 return RADIO.logo(ident)[0]
         except Exception as ex:                   # noqa: BLE001 - no picture: the slot shows a plain box
@@ -2629,7 +2631,7 @@ class TvScene:
         elif page:
             bg_key, hint = cls.artist_page(cv, page, t), "h_artist"
         else:
-            bg_key = ("a" + now_album["id"]) if now_album and now_album.get("cover") else ""
+            bg_key = cls.now_key(st, now_album)[0]
             hint = {"home": "h_rows", "tidal": "h_rows", "library": "h_library", "radios": "h_radios", "search": "h_search"}[sec]
             if sec == "home":
                 cls.rows(cv, "h", cls.home_rows(t), t)
@@ -2886,6 +2888,24 @@ class TvScene:
         return photo or ""
 
     @classmethod
+    def now_key(cls, st, album):
+        """(picture key, shape) of what plays: the library album's cover, the Tidal album's, or the radio's logo."""
+        if st.get("state") not in ("PLAY", "PAUSE"):
+            return "", ""
+        if album and album.get("cover"):
+            return "a" + album["id"], ""
+        now = st.get("now") or {}
+        if now.get("kind") == "tidal":
+            q = now.get("queue") or []
+            i = now.get("index") or 0
+            album_id = str((q[i] if 0 <= i < len(q) else {}).get("albumId") or "")
+            return ("T" + album_id, "") if album_id.isdigit() else ("", "")
+        if now.get("kind") == "radio":
+            station = now.get("station") or {}
+            return ("r" + station["id"], "logo") if station.get("id") and station.get("logo") else ("", "")
+        return "", ""
+
+    @classmethod
     def now_panel(cls, cv, st, album, t):
         if st.get("state") not in ("PLAY", "PAUSE"):
             cv.txt(1370, 178, 480, 36, "s1", "a0ffffff", t["now"])
@@ -2895,8 +2915,9 @@ class TvScene:
         info = st.get("info") or {}
         kicker = t["now"] + (" · %s %s / %s" % (t["track"], st["track"], st["tracks"]) if st.get("track") and st.get("tracks") else "")
         cv.txt(1370, 178, 480, 36, "s1", "b0ffffff", kicker)
-        if album and album.get("cover"):
-            cv.img(1370, 222, 220, 220, cv.get("a" + album["id"], 220))
+        key, shape = cls.now_key(st, album)
+        if key:
+            cv.img(1370, 222, 220, 220, cv.get(key, 220, shape))
         else:
             cv.box(1370, 222, 220, 220, "30ffffff")
         cv.txt(1610, 226, 250, 50, "d2", "ffffffff", st.get("title") or info.get("title") or "")
