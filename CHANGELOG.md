@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.15-beta — 2026-12-02
+
+- The player's TV page (player patch 1.5): the USB DAC chip shows DSD64, DSD128… as the web page does (it read "DSD2"), and the progress bar has round ends
+- The USB player's agent and the Android app are unchanged
+<!-- fr
+- La page TV de l'OPPO (patch 1.5) : la pastille USB DAC affiche DSD64, DSD128… comme la page web (elle affichait « DSD2 »), et la barre de progression a des bouts arrondis
+- L'agent du lecteur USB et l'application Android ne changent pas
+-->
+
 ## 1.0.14-beta — 2026-12-02
 
 - The player's TV page (player patch 1.5): after a playback started from the page, the page now comes back instead of the player's Setup menu
