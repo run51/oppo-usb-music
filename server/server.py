@@ -1975,6 +1975,44 @@ class TvImages:
         return out
 
     @classmethod
+    def keyboard(cls, keys, cols, kw, kh, step_x, step_y):
+        """The search page's on-screen keyboard (keys and their letters) as one PNG with alpha: the page has fewer
+        boxes and texts than keys."""
+        Thumbs.ready.wait(5)
+        if not Thumbs.PIL:
+            return None
+        sig = hashlib.md5(("|".join(keys) + "%d%d%d%d%d" % (cols, kw, kh, step_x, step_y)).encode()).hexdigest()[:10]
+        out = cls._out("kbd-%s.png" % sig)
+        if os.path.exists(out):
+            return out
+        Image = Thumbs.PIL
+        image_draw = importlib.import_module("PIL.ImageDraw")
+        image_font = importlib.import_module("PIL.ImageFont")
+        rows = (len(keys) + cols - 1) // cols
+        im = Image.new("RGBA", ((cols - 1) * step_x + kw, (rows - 1) * step_y + kh), (0, 0, 0, 0))
+        d = image_draw.Draw(im)
+        try:
+            font = image_font.load_default(size=34)
+        except TypeError:                               # an old Pillow: its small bitmap font
+            font = image_font.load_default()
+        for k, c in enumerate(keys):
+            x, y = (k % cols) * step_x, (k // cols) * step_y
+            d.rounded_rectangle((x, y, x + kw, y + kh), radius=12, fill=(255, 255, 255, 30), outline=(255, 255, 255, 40), width=2)
+            label = {"␣": "⎵", "⌫": "⌫"}.get(c, c)
+            if c == "␣":
+                d.line((x + kw // 2 - 16, y + kh // 2 + 8, x + kw // 2 + 16, y + kh // 2 + 8), fill=(255, 255, 255, 255), width=3)
+                continue
+            if c == "⌫":
+                d.polygon(((x + kw // 2 - 18, y + kh // 2), (x + kw // 2 - 6, y + kh // 2 - 12), (x + kw // 2 + 18, y + kh // 2 - 12),
+                           (x + kw // 2 + 18, y + kh // 2 + 12), (x + kw // 2 - 6, y + kh // 2 + 12)), outline=(255, 255, 255, 255), width=3)
+                continue
+            d.text((x + kw / 2, y + kh / 2), label, font=font, fill=(255, 255, 255, 255), anchor="mm")
+        tmp = out + ".tmp"
+        im.save(tmp, "PNG")
+        os.replace(tmp, out)
+        return out
+
+    @classmethod
     def background(cls, key):
         """Path of the 1920x1080 page background for this cover (or a plain one without a cover)."""
         Thumbs.ready.wait(5)
@@ -2015,6 +2053,429 @@ class TvImages:
             base.save(tmp, "JPEG", quality=86, progressive=False, optimize=False)
             os.replace(tmp, out)
         return out
+
+
+class TvScene:
+    """The player's own TV page (player patch 1.4+, a generic scene renderer): this server lays the whole page out
+    and the page draws it (scene format: player/omenu/scene.md of OPPO DAC 7.1). Left: browsing (home rows of covers,
+    library grid, radios, search with an on-screen keyboard, an album page); right: what plays; bottom: the signal
+    chain. The page moves the focus frame between items itself; every other key comes here (POST /api/tv/key)."""
+    lock = threading.Lock()
+    TABS = ("home", "library", "tidal", "radios", "search")
+    T = {"fr": {"home": "Accueil", "library": "Bibliothèque", "tidal": "Tidal", "radios": "Radios", "search": "Recherche",
+                "recent": "Écoutés récemment", "added": "Ajoutés récemment", "mch": "Multicanal 5.1 / 7.1", "sacd": "SACD",
+                "hires": "Hi-res", "again": "Redécouvrir", "now": "EN COURS", "track": "PISTE", "next": "À suivre",
+                "nothing": "Rien en cours", "start": "Choisis un album à gauche", "play": "Lecture", "pause": "Pause",
+                "stop": "Arrêt", "source": "SOURCE", "usb": "LECTEUR USB", "dac_usb": "USB DAC", "dac": "DAC", "amp": "AMPLI",
+                "native": "● NATIF", "converted": "● CONVERTI", "btn_play": "▶  Lire", "btn_shuffle": "Aléatoire",
+                "btn_queue": "+ À la file", "tracks": "pistes", "all": "Tout", "multi": "Multicanal", "recents": "Récents",
+                "radios_h": "Radios favorites", "no_radio": "Aucune radio favorite (ajoute-les dans OPPO Music)",
+                "type": "Tape quelques lettres", "results": "Résultats", "none": "Aucun résultat",
+                "tidal_soon": "Tidal arrive bientôt sur la télé : en attendant, lance-le depuis OPPO Music",
+                "hints": "▶❚❚ Lecture/Pause · ◀◀ ▶▶ Morceau · ● Rouge Accueil · ● Vert Bibliothèque · ● Jaune Tidal · ● Bleu Radios · Retour"},
+         "en": {"home": "Home", "library": "Library", "tidal": "Tidal", "radios": "Radios", "search": "Search",
+                "recent": "Recently played", "added": "Recently added", "mch": "Multichannel 5.1 / 7.1", "sacd": "SACD",
+                "hires": "Hi-res", "again": "Rediscover", "now": "NOW PLAYING", "track": "TRACK", "next": "Up next",
+                "nothing": "Nothing playing", "start": "Pick an album on the left", "play": "Playing", "pause": "Paused",
+                "stop": "Stopped", "source": "SOURCE", "usb": "USB PLAYER", "dac_usb": "USB DAC", "dac": "DAC", "amp": "AMP",
+                "native": "● NATIVE", "converted": "● CONVERTED", "btn_play": "▶  Play", "btn_shuffle": "Shuffle",
+                "btn_queue": "+ Queue", "tracks": "tracks", "all": "All", "multi": "Multichannel", "recents": "Recent",
+                "radios_h": "Favourite radios", "no_radio": "No favourite radio yet (add them in OPPO Music)",
+                "type": "Type a few letters", "results": "Results", "none": "No result",
+                "tidal_soon": "Tidal comes to the TV soon: meanwhile, start it from OPPO Music",
+                "hints": "▶❚❚ Play/Pause · ◀◀ ▶▶ Track · ● Red Home · ● Green Library · ● Yellow Tidal · ● Blue Radios · Return"}}
+    KEYS = list("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") + ["␣", "⌫"]
+    ROWS_SHOWN, COVERS_SHOWN, GRID_COLS, GRID_ROWS = 3, 6, 5, 2
+    state = {"section": "home", "rowtop": 0, "off": {}, "album": None, "back": "home", "atop": 0, "filter": 0,
+             "gtop": 0, "rtop": 0, "q": "", "focus": None}
+    last = {"version": None}
+    lang = "fr"
+
+    # ---- data ------------------------------------------------------------------------------------------------
+    @staticmethod
+    def esc(text, n=120):
+        text = re.sub(r"\s+", " ", str(text or "")).strip()
+        if len(text) > n:
+            text = text[:n - 1].rstrip() + "…"
+        while len(text.encode("utf-8")) > 190:                 # the page takes 199 bytes at most
+            text = text[:-2].rstrip() + "…"
+        return text
+
+    @staticmethod
+    def badge(a):
+        lay = (a.get("layouts") or [""])[0] or ""
+        return ("%s %s" % (a.get("format") or "", lay)).strip()
+
+    @classmethod
+    def home_rows(cls, t):
+        with LIB.lock:
+            albums = [a for a in LIB.albums.values() if a.get("cover")]
+        by_id = {a["id"]: a for a in albums}
+        recent = [by_id[h["album"]] for h in HISTORY.get() if h.get("album") in by_id]
+        added = sorted(albums, key=lambda a: -(a.get("added") or 0))
+        multi = [a for a in albums if any((x or "").startswith(("5", "6", "7", "4")) for x in a.get("layouts") or [])]
+        sacd = [a for a in albums if a.get("format") == "SACD"]
+        hires = [a for a in albums if a.get("hires")]
+        seen = {a["id"] for a in recent[:30]}
+        again = sorted((a for a in albums if a["id"] not in seen), key=lambda a: hashlib.md5((a["id"] + time.strftime("%Y%m%d")).encode()).hexdigest())
+        rows = [("recent", recent), ("added", added), ("mch", multi), ("sacd", sacd), ("hires", hires), ("again", again)]
+        return [(t[k], items[:60]) for k, items in rows if items]
+
+    @classmethod
+    def library_items(cls, flt):
+        with LIB.lock:
+            albums = [a for a in LIB.albums.values()]
+        if flt == 1:
+            albums = [a for a in albums if a.get("format") == "SACD"]
+        elif flt == 2:
+            albums = [a for a in albums if any((x or "").startswith(("5", "6", "7", "4")) for x in a.get("layouts") or [])]
+        elif flt == 3:
+            albums = [a for a in albums if a.get("hires")]
+        if flt == 4:
+            return sorted(albums, key=lambda a: -(a.get("added") or 0))
+        return sorted(albums, key=lambda a: (fold(a.get("artist") or ""), a.get("year") or 0, fold(a.get("title") or "")))
+
+    @classmethod
+    def search(cls, q):
+        q = fold(q.strip())
+        if not q:
+            return []
+        with LIB.lock:
+            albums = list(LIB.albums.values())
+        hits = [a for a in albums if q in fold((a.get("title") or "") + " " + (a.get("artist") or ""))]
+        return sorted(hits, key=lambda a: (not fold(a.get("artist") or "").startswith(q), fold(a.get("artist") or "")))[:8]
+
+    # ---- the scene ---------------------------------------------------------------------------------------------
+    @classmethod
+    def build(cls, lang):
+        cls.lang = lang
+        t = cls.T.get(lang) or cls.T["en"]
+        s = cls.state
+        lines, gets, slots = [], {}, {"img": 0, "box": 0, "txt": 0}
+
+        def get(key, size=None, bg=False):
+            name = ("bg-%s.jpg" % (key or "none")) if bg else ("c-%s-%d.jpg" % (key, size))
+            gets[name] = "/api/tv/img/%s/%s.jpg%s" % ("bg" if bg else "cover", key or "none", "" if bg else "?s=%d" % size)
+            return name
+
+        def img(x, y, w, h, name):
+            if slots["img"] >= 24:
+                return
+            lines.append("img %d %d %d %d %d %s" % (slots["img"], x, y, w, h, name)); slots["img"] += 1
+
+        def box(x, y, w, h, col, kind="box"):
+            if slots["box"] >= 16:
+                return
+            lines.append("%s %d %d %d %d %d %s" % (kind, slots["box"], x, y, w, h, col)); slots["box"] += 1
+
+        def txt(x, y, w, h, font, col, text, align="l"):
+            if slots["txt"] < 64 and text:
+                lines.append("txt %d %d %d %d %d %s %s %s %s" % (slots["txt"], x, y, w, h, font, col, align, cls.esc(text)))
+                slots["txt"] += 1
+
+        items = []
+
+        def item(x, y, w, h, name):
+            items.append("item %d %d %d %d %s" % (x, y, w, h, name))
+
+        st = PI.status() if PI else {}
+        playing = st.get("state") in ("PLAY", "PAUSE")
+        now_album = LIB.album((st.get("album") or {}).get("id") or "") if playing else None
+        bg_key = "a" + now_album["id"] if now_album else (("a" + s["album"]) if s.get("album") else "")
+        img(0, 0, 1920, 1080, get(bg_key, bg=True))
+
+        # top bar
+        txt(80, 50, 280, 60, "b1", "ffffffff", "OPPO Music")
+        x = 380
+        for i, k in enumerate(cls.TABS):
+            w = 60 + 19 * len(t[k])
+            if k == s["section"]:
+                box(x - 6, 52, w, 56, "26ffffff")
+            txt(x, 50, w - 12, 60, "d1", "ffffffff" if k == s["section"] else "90ffffff", t[k], "c")
+            item(x - 6, 52, w, 56, "tab-%d" % i)
+            x += w + 14
+        txt(1600, 50, 250, 60, "d1", "d0ffffff", time.strftime("%H:%M"), "r")
+
+        # browsing area
+        sec = s["section"]
+        if s.get("album"):
+            cls.album_page(s, t, txt, img, box, item, get)
+        elif sec == "home":
+            rows = cls.home_rows(t)
+            s["rowtop"] = max(0, min(s["rowtop"], len(rows) - cls.ROWS_SHOWN))
+            for j, (title, albums) in enumerate(rows[s["rowtop"]:s["rowtop"] + cls.ROWS_SHOWN]):
+                r = s["rowtop"] + j
+                y = 152 + j * 252
+                off = s["off"].setdefault(str(r), 0)
+                off = s["off"][str(r)] = max(0, min(off, len(albums) - cls.COVERS_SHOWN))
+                txt(80, y - 4, 900, 40, "d2", "ffffffff", "%s  %d" % (title, len(albums)))
+                for c, a in enumerate(albums[off:off + cls.COVERS_SHOWN]):
+                    cx = 80 + c * 205
+                    img(cx, y + 42, 172, 172, get("a" + a["id"], 172))
+                    txt(cx, y + 220, 172, 28, "s0", "e6ffffff", a.get("title"))
+                    item(cx, y + 42, 172, 172, "h%d-%d" % (r, c))
+            if len(rows) > cls.ROWS_SHOWN:
+                txt(1100, 148, 190, 36, "s1", "70ffffff", "%d–%d / %d" % (s["rowtop"] + 1, min(len(rows), s["rowtop"] + 3), len(rows)), "r")
+        elif sec == "library":
+            names = [t["all"], "SACD", t["multi"], "Hi-res", t["recents"]]
+            fx = 80
+            for i, n in enumerate(names):
+                w = 40 + 17 * len(n)
+                if i == s["filter"]:
+                    box(fx, 152, w, 46, "30ffffff")
+                txt(fx, 152, w, 46, "d1", "ffffffff" if i == s["filter"] else "b0ffffff", n, "c")
+                item(fx, 152, w, 46, "flt-%d" % i)
+                fx += w + 16
+            albums = cls.library_items(s["filter"])
+            per = cls.GRID_COLS * cls.GRID_ROWS
+            s["gtop"] = max(0, min(s["gtop"], max(0, len(albums) - per + (-len(albums)) % cls.GRID_COLS)))
+            for k, a in enumerate(albums[s["gtop"]:s["gtop"] + per]):
+                cx, cy = 80 + (k % cls.GRID_COLS) * 250, 222 + (k // cls.GRID_COLS) * 345
+                if a.get("cover"):
+                    img(cx, cy, 230, 230, get("a" + a["id"], 230))
+                else:
+                    box(cx, cy, 230, 230, "30ffffff")
+                txt(cx, cy + 236, 230, 32, "s1", "ffffffff", a.get("title"))
+                txt(cx, cy + 268, 230, 28, "s0", "a0ffffff", a.get("artist"))
+                item(cx, cy, 230, 230, "g-%d" % k)
+            txt(1100, 156, 190, 36, "s1", "70ffffff", "%d–%d / %d" % (min(len(albums), s["gtop"] + 1), min(len(albums), s["gtop"] + per), len(albums)), "r")
+        elif sec == "radios":
+            favs = list(RADIO.favorites) if RADIO else []
+            txt(80, 150, 900, 44, "d2", "ffffffff", t["radios_h"])
+            if not favs:
+                txt(80, 220, 1200, 44, "d1", "b0ffffff", t["no_radio"])
+            s["rtop"] = max(0, min(s["rtop"], max(0, len(favs) - 9)))
+            for k, r in enumerate(favs[s["rtop"]:s["rtop"] + 9]):
+                y = 214 + k * 76
+                box(70, y, 1220, 64, "14ffffff")
+                txt(96, y, 900, 64, "d1", "ffffffff", r.get("name"))
+                txt(1000, y, 270, 64, "s1", "a0ffffff", r.get("label") or r.get("codec") or "", "r")
+                item(70, y, 1220, 64, "rad-%d" % k)
+        elif sec == "search":
+            box(70, 160, 560, 72, "20ffffff")
+            txt(96, 160, 520, 72, "d2", "ffffffff", (s["q"] + "|") if s["q"] else "|")
+            gets["kbd-1.png"] = "/api/tv/img/kbd.png"
+            img(70, 258, 5 * 94 + 84, 6 * 84 + 72, "kbd-1.png")
+            for k, c in enumerate(cls.KEYS):
+                kx, ky = 70 + (k % 6) * 94, 258 + (k // 6) * 84
+                item(kx, ky, 84, 72, "key-%d" % k)
+            hits = cls.search(s["q"])
+            txt(690, 164, 620, 40, "d1", "b0ffffff", t["results"] if hits else (t["none"] if s["q"] else t["type"]))
+            for k, a in enumerate(hits):
+                y = 214 + k * 84
+                if a.get("cover"):
+                    img(700, y, 70, 70, get("a" + a["id"], 70))
+                txt(790, y, 500, 40, "d1", "ffffffff", a.get("title"))
+                txt(790, y + 38, 500, 32, "s1", "a0ffffff", a.get("artist"))
+                item(690, y - 4, 610, 78, "res-%d" % k)
+        else:
+            txt(80, 150, 900, 44, "d2", "ffffffff", "Tidal")
+            txt(80, 220, 1200, 44, "d1", "b0ffffff", t["tidal_soon"])
+
+        # what plays (right panel)
+        cls.now_panel(st, now_album, t, txt, img, box, get)
+        # signal chain
+        cls.chain_chips(st, t, txt, box)
+        txt(80, 1044, 1760, 30, "s0", "a0ffffff", t["hints"])
+
+        focus = s.get("focus")
+        names = [i.split()[-1] for i in items]
+        if focus not in names:
+            focus = next((n for n in names if not n.startswith("tab-")), names[0] if names else None)
+        s["focus"] = focus
+        body = ["section " + sec, "return " + ("server" if s.get("album") or sec != "home" else "close"), "hl ffffffff 5"]
+        body += ["get %s %s" % (n, u) for n, u in gets.items()] + lines + items
+        if st.get("elapsed") is not None and st.get("duration"):
+            body.append("time %d %d %d" % (st["elapsed"], int(st["duration"]), 1 if st.get("state") == "PLAY" else 0))
+        if focus:
+            body.append("focus " + focus)
+        version = hashlib.md5("\n".join(b for b in body if not b.startswith("time ")).encode()).hexdigest()[:12]
+        return "scene %s\n%s\n" % (version, "\n".join(body)), version
+
+    @classmethod
+    def album_page(cls, s, t, txt, img, box, item, get):
+        a = LIB.album(s["album"])
+        if not a:
+            s["album"] = None
+            return
+        img(80, 160, 420, 420, get("a" + a["id"], 420)) if a.get("cover") else box(80, 160, 420, 420, "30ffffff")
+        txt(540, 160, 760, 70, "b1", "ffffffff", a.get("title"))
+        txt(540, 236, 760, 50, "d2", "ffffffff", a.get("artist"))
+        info = [str(a.get("year") or ""), a.get("genre") or "", cls.badge(a), ("DR %s" % a["dr"]) if a.get("dr") else ""]
+        txt(540, 292, 760, 40, "d1", "b0ffffff", " · ".join(x for x in info if x))
+        for k, (name, label) in enumerate((("btn-play", t["btn_play"]), ("btn-shuffle", t["btn_shuffle"]), ("btn-queue", t["btn_queue"]))):
+            box(540 + k * 240, 360, 220, 64, "26ffffff")
+            txt(540 + k * 240, 360, 220, 64, "d1", "ffffffff", label, "c")
+            item(540 + k * 240, 360, 220, 64, name)
+        tracks = disc_tracks(a, 0) if a.get("discs") else a.get("tracks") or []
+        s["atop"] = max(0, min(s["atop"], max(0, len(tracks) - 7)))
+        for k, tr in enumerate(tracks[s["atop"]:s["atop"] + 7]):
+            y = 450 + k * 66
+            txt(560, y, 600, 60, "d1", "ffffffff", "%s.  %s" % (tr.get("n", s["atop"] + k + 1), tr.get("title") or ""))
+            d = tr.get("duration")
+            if d:
+                txt(1160, y, 120, 60, "s1", "a0ffffff", "%d:%02d" % (int(d) // 60, int(d) % 60), "r")
+            item(540, y, 760, 60, "trk-%d" % (s["atop"] + k))
+
+    @classmethod
+    def now_panel(cls, st, album, t, txt, img, box, get):
+        if st.get("state") not in ("PLAY", "PAUSE"):
+            txt(1370, 190, 480, 40, "s1", "a0ffffff", t["now"])
+            txt(1370, 240, 480, 60, "b1", "ffffffff", t["nothing"])
+            txt(1370, 310, 480, 40, "d1", "b0ffffff", t["start"])
+            return
+        info = st.get("info") or {}
+        title = st.get("title") or info.get("title") or ""
+        artist = (album or {}).get("artist") or info.get("artist") or ""
+        alb = (album or {}).get("title") or info.get("album") or ""
+        kicker = t["now"] + (" · %s %s / %s" % (t["track"], st["track"], st["tracks"]) if st.get("track") and st.get("tracks") else "")
+        txt(1370, 178, 480, 36, "s1", "b0ffffff", kicker)
+        if album and album.get("cover"):
+            img(1370, 222, 220, 220, get("a" + album["id"], 220))
+        else:
+            box(1370, 222, 220, 220, "30ffffff")
+        txt(1610, 226, 250, 50, "d2", "ffffffff", title)
+        txt(1610, 280, 250, 40, "d1", "e6ffffff", artist)
+        txt(1610, 322, 250, 36, "s1", "a0ffffff", alb)
+        txt(1610, 366, 250, 36, "s1", "ffcfe6f5", st.get("signal") or "")
+        txt(1610, 404, 250, 40, "d1", "ffffffff", ("▶ " + t["play"]) if st.get("state") == "PLAY" else ("❚❚ " + t["pause"]))
+        if st.get("duration"):
+            box(1370, 470, 480, 8, "38ffffff")
+            box(1370, 470, 480, 8, "ffffffff", "bar")
+            txt(1370, 484, 200, 36, "s1", "ffffffff", "{e}")
+            txt(1650, 484, 200, 36, "s1", "ffffffff", "{r}", "r")
+        txt(1370, 540, 480, 44, "d1", "ffffffff", t["next"])
+        try:
+            q = PI.view(None, 6) if PI else {"items": []}
+        except Exception:                      # noqa: BLE001 - MPD busy: no "up next" this time
+            q = {"items": []}
+        for k, it in enumerate((q.get("items") or [])[1:6]):
+            d = it.get("duration")
+            line = (it.get("title") or "") + ("   %d:%02d" % (int(d) // 60, int(d) % 60) if d else "")
+            txt(1370, 590 + k * 50, 480, 44, "s1", "d0ffffff", line)
+
+    @classmethod
+    def chain_chips(cls, st, t, txt, box):
+        ch = st.get("chain") or {}
+        pi, dac = ch.get("pi") or {}, ch.get("dac") or {}
+
+        def rate(hz, dsd=False):
+            if not hz:
+                return ""
+            if dsd or hz >= 2822400:
+                return "DSD%d" % round(hz / 44100)
+            return ("%g kHz" % (hz / 1000)).replace(".", ",") if TvScene.lang == "fr" else "%g kHz" % (hz / 1000)
+        dsd = (pi.get("codec") or "").upper() == "DSD"
+        src = " ".join(x for x in (pi.get("file") or "", ("%s bits" % pi["bits"]) if pi.get("bits") else "", rate(pi.get("rate"), dsd), pi.get("channels") or "") if x)
+        usb = "MPD · " + (pi.get("codec") or "") if pi else ""
+        dmode = " ".join(x for x in ((dac.get("mode") or "").upper(), rate(dac.get("usbRate") or dac.get("rate"), (dac.get("mode") or "").upper() == "DSD")) if x)
+        dmode = dmode.replace("DSD DSD", "DSD")
+        vol = st.get("volume") or {}
+        amp = ("Denon %s dB" % ("%g" % vol["volume"]).replace("-", "−")) if vol.get("control") == "denon" and vol.get("volume") is not None else ""
+        chips = [(t["source"], src), (t["usb"], usb), (t["dac_usb"], dmode or "3.40"), (t["dac"], "ES9038PRO 7.1"), (t["amp"], amp)]
+        for k, (cap, val) in enumerate(chips):
+            x = 80 + k * 332
+            txt(x + 24, 966, 270, 26, "s0", "a0c8e6ff", cap)
+            txt(x + 24, 992, 270, 32, "d0", "ffffffff", val or "–")
+        verdict = ch.get("verdict")
+        if verdict in ("native", "converted"):
+            txt(1748, 976, 140, 40, "s1", "ff60e080" if verdict == "native" else "ffffb060", t[verdict])
+
+    # ---- keys -------------------------------------------------------------------------------------------------
+    @classmethod
+    def key(cls, key, item):
+        s = cls.state
+        if item:
+            s["focus"] = item
+        if key in ("toggle", "next", "prev", "stop") and PI:
+            PI.key(key)
+            return
+        colours = {"red": "home", "green": "library", "yellow": "tidal", "blue": "radios"}
+        if key in colours:
+            s.update(section=colours[key], album=None, focus=None)
+            return
+        if key == "back":
+            if s.get("album"):
+                s["focus"], s["album"] = s.get("from_item"), None
+            else:
+                s.update(section="home", focus=None)
+            return
+        sec = s["section"]
+        if key == "ok" and item.startswith("tab-"):
+            s.update(section=cls.TABS[int(item[4:])], album=None, focus=item)
+            return
+        if s.get("album"):
+            a = LIB.album(s["album"])
+            if key == "down" and item.startswith("trk-"):
+                s["atop"] += 1
+            elif key == "up" and item.startswith("trk-") and s["atop"] > 0:
+                s["atop"] -= 1
+            elif key == "ok" and a and PI:
+                if item == "btn-play":
+                    PI.play(a, 0 if a.get("discs") else None, None); remember_played(a["id"])
+                elif item == "btn-shuffle":
+                    PI.play(a, 0 if a.get("discs") else None, None); PI.key("shuffle"); remember_played(a["id"])
+                elif item == "btn-queue":
+                    try:
+                        PI.add({"local": {"album": a["id"]}})
+                    except Exception as ex:      # noqa: BLE001 - the page shows nothing; the log says why
+                        log("tv: queue add failed:", repr(ex))
+                elif item.startswith("trk-"):
+                    PI.play(a, 0 if a.get("discs") else None, int(item[4:]) + 1); remember_played(a["id"])
+            return
+        if sec == "home":
+            rows = cls.home_rows(cls.T["fr"])
+            m = re.fullmatch(r"h(\d+)-(\d+)", item or "")
+            if not m:
+                return
+            r, c = int(m.group(1)), int(m.group(2))
+            off = s["off"].get(str(r), 0)
+            if key == "ok" and r < len(rows) and off + c < len(rows[r][1]):
+                s.update(album=rows[r][1][off + c]["id"], atop=0, from_item=item, focus="btn-play")
+            elif key == "right":
+                s["off"][str(r)] = off + 1
+            elif key == "left" and off > 0:
+                s["off"][str(r)] = off - 1
+            elif key == "down" and s["rowtop"] + cls.ROWS_SHOWN < len(rows):
+                s["rowtop"] += 1; s["focus"] = "h%d-%d" % (r + 1, c)
+            elif key == "up" and s["rowtop"] > 0:
+                s["rowtop"] -= 1; s["focus"] = "h%d-%d" % (r - 1, c)
+        elif sec == "library":
+            if key == "ok" and item.startswith("flt-"):
+                s.update(filter=int(item[4:]), gtop=0)
+            elif item.startswith("g-"):
+                k = int(item[2:])
+                albums = cls.library_items(s["filter"])
+                if key == "ok" and s["gtop"] + k < len(albums):
+                    s.update(album=albums[s["gtop"] + k]["id"], atop=0, from_item=item, focus="btn-play")
+                elif key == "down":
+                    s["gtop"] += cls.GRID_COLS
+                elif key == "up" and s["gtop"] > 0:
+                    s["gtop"] -= cls.GRID_COLS
+        elif sec == "radios" and item.startswith("rad-"):
+            k = int(item[4:])
+            favs = list(RADIO.favorites) if RADIO else []
+            if key == "ok" and PI and s["rtop"] + k < len(favs):
+                PI.play_radio(favs[s["rtop"] + k])
+            elif key == "down":
+                s["rtop"] += 1
+            elif key == "up" and s["rtop"] > 0:
+                s["rtop"] -= 1
+        elif sec == "search":
+            if key == "ok" and item.startswith("key-"):
+                c = cls.KEYS[int(item[4:])]
+                s["q"] = s["q"][:-1] if c == "⌫" else (s["q"] + (" " if c == "␣" else c))[:30]
+            elif key == "ok" and item.startswith("res-"):
+                hits = cls.search(s["q"])
+                k = int(item[4:])
+                if k < len(hits):
+                    s.update(album=hits[k]["id"], atop=0, from_item=item, focus="btn-play")
+
+    @classmethod
+    def scene(cls, lang, have):
+        with cls.lock:
+            text, version = cls.build(lang)
+        return None if have and have == version else text
 
 
 class Covers:
@@ -11316,7 +11777,32 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(info)
         if url.path.startswith(("/api/tidal/", "/api/cover/t")):
             return self.tidal_get(url, q)
+        if url.path == "/api/tv/scene":                    # the player's TV page (player patch 1.4+)
+            if not PI:
+                return self.send_json({"error": "not_configured"}, 409)
+            try:
+                text = TvScene.scene((q.get("lang") or ["fr"])[0], (q.get("scene") or [""])[0])
+            except Exception as ex:                      # noqa: BLE001 - the page keeps its last scene
+                log("tv scene failed:", repr(ex))
+                return self.send_json({"error": "scene_failed"}, 500)
+            if text is None:
+                self.send_response(204)
+                self.end_headers()
+                return
+            data = text.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if url.path.startswith("/api/tv/img/"):            # the player's TV page: covers and its background
+            if url.path == "/api/tv/img/kbd.png":
+                path = TvImages.keyboard(TvScene.KEYS, 6, 84, 72, 94, 84)
+                if not path:
+                    return self.send_json({"error": "not_found"}, 404)
+                return self.send_file(path, "image/png", "public, max-age=604800")
             m = re.fullmatch(r"/api/tv/img/(cover|bg)/([A-Za-z0-9_-]{0,40})\.jpg", url.path)
             if not m:
                 return self.send_json({"error": "not_found"}, 404)
@@ -11565,6 +12051,12 @@ class Handler(BaseHTTPRequestHandler):
         if url.path.startswith("/api/radio/"):
             return self.radio_post(url, body)
         try:
+            if url.path == "/api/tv/key":                 # a key of the player's TV page
+                try:
+                    TvScene.key(str(body.get("key") or ""), str(body.get("item") or ""))
+                except Exception as ex:                  # noqa: BLE001 - the page carries on with its scene
+                    log("tv key failed:", body.get("key"), body.get("item"), repr(ex))
+                return self.send_json({"ok": True})
             if url.path == "/api/play":
                 album = LIB.album(str(body.get("album", "")))
                 if not album:
