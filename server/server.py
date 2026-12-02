@@ -71,7 +71,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.0.13-beta"
+VERSION = "1.0.14-beta"
 ENV = os.environ.get
 MUSIC_ROOT = os.path.abspath(ENV("MUSIC_ROOT", "/music"))
 PORT = int(ENV("PORT", "8098"))
@@ -3015,9 +3015,10 @@ class TvScene:
                 before = src.get("id") if isinstance(src, dict) else None
                 fn(*args)
                 if PI and before is not None and before != PI.USB_INPUT:
-                    time.sleep(1.5)                  # the USB input's screen is up
-                    OPPO.remote_key("SET")
-                    cls.reopen_at = time.time()
+                    cls.reopen_at = time.time()      # first the scene's "reopen" (the helper polls every second)...
+                    time.sleep(2.5)
+                    OPPO.remote_key("SET")           # ...then SETUP: its resume finds the page's flag set (seen on the TV:
+                                                     # SETUP first, the flag came too late and Setup's menu showed)
                     log("tv: playback switched the player to its USB input: SETUP, and the page opens again")
             except Exception as ex:              # noqa: BLE001 - the page shows nothing; the log says why
                 log("tv: %s failed:" % what, repr(ex))

@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.14-beta — 2026-12-02
+
+- The player's TV page (player patch 1.5): after a playback started from the page, the page now comes back instead of the player's Setup menu
+- The USB player's agent and the Android app are unchanged
+<!-- fr
+- La page TV de l'OPPO (patch 1.5) : après une lecture lancée depuis la page, c'est bien la page qui revient, et non le menu Setup de l'OPPO
+- L'agent du lecteur USB et l'application Android ne changent pas
+-->
+
 ## 1.0.13-beta — 2026-12-02
 
 - The player's TV page (player patch 1.5): when a playback started from the page switches the player to its USB input, whose own screen used to close the page, the page comes back by itself; the now-playing panel and the background show the Tidal album's cover or the radio's logo too; rounded focus (a capsule on rows and buttons, a ring on covers)
