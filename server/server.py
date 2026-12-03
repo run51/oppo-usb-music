@@ -2629,15 +2629,16 @@ class TvScene:
         for i, k in enumerate(cls.TABS):
             w = 48 + TvImages.measure(t[k], 32)
             spans.append((x, w))
-            cv.item(x, 52, w, 56, "tab-%d" % i, "n")
+            cv.item(x, 52, w, 56, "tab-%d" % i, "f")   # the patch draws the focus capsule itself, at once
             x += w + 20
         cur = cls.TABS.index(sec)
         cv.box(spans[cur][0], 52, spans[cur][1], 56, "24ffffff", "box", 28)          # the current tab, faint
         fi = int(foc[4:]) if on_tabs and foc[4:].isdigit() and int(foc[4:]) < len(cls.TABS) else None
-        if fi is not None:
-            cv.box(spans[fi][0], 52, spans[fi][1], 56, "ebffffff", "box", 28)         # the focused tab, white
+        # the focused tab: the patch's own capsule (style f) moves with the arrow, before any new scene; its label
+        # colour does not depend on the focus either, so a move along the tabs changes nothing in the scene (204, no
+        # redraw) until the section follows (a pill drawn here would follow only once the server answered)
         for i, k in enumerate(cls.TABS):
-            colour = "ff121216" if i == fi else "ffffffff" if i == cur else "8cffffff"
+            colour = "ffffffff" if i == cur else "b4ffffff"
             cv.txt(spans[i][0], 52, spans[i][1], 56, "s2", colour, t[k], "c")
         w = 44 + TvImages.measure(t["oppo_setup"], 24, 600)        # OPPO's own settings (over the USB input too)
         cv.rr(1850 - w, 56, w, 48, 24, (255, 255, 255, 26))
