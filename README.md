@@ -130,6 +130,14 @@ On a phone:
 | ![Home](docs/screenshots/phone-home.jpg) | ![Now playing](docs/screenshots/phone-now-playing.jpg) | ![Signal path](docs/screenshots/phone-signal-chain.jpg) | ![SACD album](docs/screenshots/phone-album-sacd.jpg) |
 | ![Library](docs/screenshots/phone-library.jpg) | ![Radio](docs/screenshots/phone-radio.jpg) | ![Remote](docs/screenshots/phone-remote.jpg) | ![Equalizer](docs/screenshots/phone-equalizer.jpg) |
 
+On the TV, the OPPO's own page (player patch 1.5: the *OPPO Music* tile of the player's Home menu; renderings of the
+scenes the player draws):
+
+| | |
+|---|---|
+| ![TV page: home and now playing](docs/screenshots/tv-home.jpg) | ![TV page: hybrid SACD, multichannel or stereo](docs/screenshots/tv-album-sacd.jpg) |
+| ![TV page: library](docs/screenshots/tv-library.jpg) | ![TV page: Tidal](docs/screenshots/tv-tidal.jpg) |
+
 The first setup: the assistant, the OPPO's player patch installed from the app, its USB DAC firmware written through
 the Pi, the test of the 8 channels:
 
