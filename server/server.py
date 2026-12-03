@@ -3025,7 +3025,8 @@ class TvScene:
             return ("%g kHz" % (hz / 1000)).replace(".", ",") if cls.lang == "fr" else "%g kHz" % (hz / 1000)
         dsd = (pi.get("codec") or "").upper() == "DSD"
         src = " ".join(x for x in (pi.get("file") or "", ("%s bits" % pi["bits"]) if pi.get("bits") else "", rate(pi.get("rate"), dsd), pi.get("channels") or "") if x)
-        usb = "MPD · " + (pi.get("codec") or "") if pi else ""
+        chs = pi.get("channels") or ""                  # the stream the USB player sends carries these channels
+        usb = " ".join(x for x in ("MPD · " + (pi.get("codec") or ""), chs) if x) if pi else ""
         # what the DAC's USB receiver takes: its own DSD name (DSD64, DSD128…), as the web page shows it, else PCM and the rate
         # (seen on the TV: a rate computed from the USB frames read "DSD2")
         if dac.get("usbDsd"):
@@ -3036,6 +3037,8 @@ class TvScene:
             dmode = "PCM " + rate(dac["usbRate"])
         else:
             dmode = (dac.get("mode") or "").upper()
+        if dmode and chs:                               # the receiver reports no channel count: the stream's own
+            dmode += " " + chs
         vol = st.get("volume") or {}
         amp = ("Denon %s dB" % ("%g" % vol["volume"]).replace("-", "−")) if vol.get("control") == "denon" and vol.get("volume") is not None else ""
         chips = [(t["source"], src), (t["usb"], usb), (t["dac_usb"], dmode or "3.40"), (t["dac"], "ES9038PRO 7.1"), (t["amp"], amp)]
