@@ -2,10 +2,10 @@
 
 ## 1.0.18-beta — 2026-12-03
 
-- The player's TV page (player patch 1.5): the top bar's highlight moves at once with the arrow (drawn by the player itself, a light capsule like the buttons')
+- The player's TV page (player patch 1.5): the top bar's highlight moves at once with the arrow (drawn by the player itself, a light capsule like the buttons'); in the library, the A–Z bar jumps to the letter (names starting with punctuation broke it) and DOWN from the last visible row scrolls the albums and artists (the bar is now two columns, so it no longer catches the focus)
 - The USB player's agent and the Android app are unchanged
 <!-- fr
-- La page TV de l'OPPO (patch 1.5) : la sélection du bandeau du haut suit la flèche tout de suite (dessinée par le lecteur lui-même, une pastille claire comme celle des boutons)
+- La page TV de l'OPPO (patch 1.5) : la sélection du bandeau du haut suit la flèche tout de suite (dessinée par le lecteur lui-même, une pastille claire comme celle des boutons) ; dans la bibliothèque, la barre A–Z saute à la lettre (les noms commençant par une ponctuation la bloquaient) et Bas depuis la dernière rangée visible fait défiler les albums et les artistes (la barre est sur deux colonnes et n'attrape plus la sélection)
 - L'agent du lecteur USB et l'application Android ne changent pas
 -->
 
