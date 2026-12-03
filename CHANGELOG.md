@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.18-beta — 2026-12-03
+
+- The player's TV page (player patch 1.5): the top bar's highlight moves at once with the arrow (drawn by the player itself, a light capsule like the buttons')
+- The USB player's agent and the Android app are unchanged
+<!-- fr
+- La page TV de l'OPPO (patch 1.5) : la sélection du bandeau du haut suit la flèche tout de suite (dessinée par le lecteur lui-même, une pastille claire comme celle des boutons)
+- L'agent du lecteur USB et l'application Android ne changent pas
+-->
+
 ## 1.0.17-beta — 2026-12-03
 
 - The player's TV page (player patch 1.5): faster navigation. Moving the focus no longer makes the page redraw everything (the scene only changes when its content does), the top bar's highlight and labels are drawn by the player (the background no longer changes along the tabs), and a section or a radio's background follows the focus once it rests for half a second
