@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.19-beta — 2026-12-03
+
+- The player's TV page (player patch 1.5): the focused tab gets the white frame the covers have, drawn by the player at once with the arrow; LEFT from the first column of the library (albums, artists) and from the radio list no longer jumps up to the filters
+- The USB player's agent and the Android app are unchanged
+<!-- fr
+- La page TV de l'OPPO (patch 1.5) : l'onglet sélectionné a le cadre blanc des pochettes, dessiné par le lecteur tout de suite avec la flèche ; Gauche depuis la première colonne de la bibliothèque (albums, artistes) et depuis la liste des radios ne remonte plus sur les filtres
+- L'agent du lecteur USB et l'application Android ne changent pas
+-->
+
 ## 1.0.18-beta — 2026-12-03
 
 - The player's TV page (player patch 1.5): the top bar's highlight moves at once with the arrow (drawn by the player itself, a light capsule like the buttons'); in the library, the A–Z bar jumps to the letter (names starting with punctuation broke it) and DOWN from the last visible row scrolls the albums and artists (the bar is now two columns, so it no longer catches the focus)
