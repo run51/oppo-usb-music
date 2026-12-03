@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.17-beta — 2026-12-03
+
+- The player's TV page (player patch 1.5): faster navigation. Moving the focus no longer makes the page redraw everything (the scene only changes when its content does), the top bar's highlight and labels are drawn by the player (the background no longer changes along the tabs), and a section or a radio's background follows the focus once it rests for half a second
+- The USB player's agent and the Android app are unchanged
+<!-- fr
+- La page TV de l'OPPO (patch 1.5) : navigation plus rapide. Déplacer la sélection ne fait plus tout redessiner (la scène ne change que si son contenu change), la pastille et les noms des onglets sont dessinés par le lecteur (le fond ne change plus le long des onglets), et une rubrique ou le fond d'une radio suit la sélection après une demi-seconde d'arrêt
+- L'agent du lecteur USB et l'application Android ne changent pas
+-->
+
 ## 1.0.16-beta — 2026-12-02
 
 - The player's TV page (player patch 1.5): RETURN keeps the page while music plays (HOME leaves, and stops the music) and goes back to the OPPO's Home menu when nothing plays; an "OPPO settings" button opens the player's own Setup menu
