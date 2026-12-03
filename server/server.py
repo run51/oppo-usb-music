@@ -1060,7 +1060,7 @@ def sacd_toc(path):
                 layout = (2064, 12)
                 master = sectors(510)
             if master[:8] == b"SACDMTOC":
-                areas, formats = {}, []
+                areas, formats, names = {}, [], []
                 for name, start_at, size_at in (("mch", 72, 86), ("2ch", 64, 84)):
                     start = int.from_bytes(master[start_at:start_at + 4], "big")
                     size = int.from_bytes(master[size_at:size_at + 2], "big")
@@ -1070,12 +1070,13 @@ def sacd_toc(path):
                         if tracks:
                             areas[name] = tracks
                             formats.append(sacd_area_format(data))
+                            names.append(name)
                 area = "mch" if "mch" in areas else ("2ch" if "2ch" in areas else None)
                 if area:
                     genre = SACD_GENRES[master[43]] if master[40] == 1 and master[43] < len(SACD_GENRES) else ""
                     text = sectors(511)
                     catalog = master[24:40].split(b"\0")[0].decode("latin-1", "replace").strip()
-                    result = {"area": area, "areas": formats, "tracks": areas[area], "genre": genre,
+                    result = {"area": area, "areas": formats, "names": names, "tracks": areas[area], "genre": genre,
                               "label": sacd_publisher(text), "catalog": catalog if re.search(r"[0-9A-Za-z]{3}", catalog) else "",
                               "textTitle": sacd_text(text, (16, 32)), "textArtist": sacd_text(text, (18, 34))}
     except (OSError, ValueError, IndexError) as ex:
@@ -2279,6 +2280,7 @@ class TvCanvas:
             self.rr(x, y, w, 38, 8, (18, 22, 30, 150), line, 2)
             self.text(x + w // 2, y + 19, text, 18, colour, mono=True, anchor="mm")
             x += w + 12
+        return x
 
     def background(self, key):
         """The background's image slot (slot 0): this cover and the shapes laid out so far."""
@@ -2305,7 +2307,7 @@ class TvScene:
                 "hires": "Hi-res", "again": "Redécouvrir", "mixes": "Tidal · mes mixes", "now": "EN COURS", "track": "PISTE",
                 "next": "À suivre", "nothing": "Rien en cours", "start": "Choisis un album à gauche", "play": "Lecture",
                 "pause": "Pause", "source": "SOURCE", "usb": "LECTEUR USB", "dac_usb": "USB DAC", "dac": "DAC", "amp": "AMPLI",
-                "native": "● NATIF", "converted": "● CONVERTI", "btn_play": "Lire", "btn_shuffle": "Aléatoire",
+                "native": "● NATIF", "converted": "● CONVERTI", "btn_play": "Lire", "btn_shuffle": "Aléatoire", "area_mch": "Multicanal %s", "area_st": "Stéréo 2.0",
                 "btn_queue": "+ À la file", "btn_all": "Tout lire", "btn_radio": "Radio de l'artiste", "btn_top": "Titres populaires",
                 "tracks": "pistes", "titles": "titres", "albums": "albums", "album": "album", "all": "Tout", "multi": "Multicanal",
                 "added_f": "Ajoutés", "artists": "Artistes", "sort_artist": "Tri : artiste A–Z", "sort_name": "Tri : nom A–Z",
@@ -2328,7 +2330,7 @@ class TvScene:
                 "hires": "Hi-res", "again": "Rediscover", "mixes": "Tidal · my mixes", "now": "NOW PLAYING", "track": "TRACK",
                 "next": "Up next", "nothing": "Nothing playing", "start": "Pick an album on the left", "play": "Playing",
                 "pause": "Paused", "source": "SOURCE", "usb": "USB PLAYER", "dac_usb": "USB DAC", "dac": "DAC", "amp": "AMP",
-                "native": "● NATIVE", "converted": "● CONVERTED", "btn_play": "Play", "btn_shuffle": "Shuffle",
+                "native": "● NATIVE", "converted": "● CONVERTED", "btn_play": "Play", "btn_shuffle": "Shuffle", "area_mch": "Multichannel %s", "area_st": "Stereo 2.0",
                 "btn_queue": "+ Queue", "btn_all": "Play all", "btn_radio": "Artist radio", "btn_top": "Top tracks",
                 "tracks": "tracks", "titles": "tracks", "albums": "albums", "album": "album", "all": "All", "multi": "Multichannel",
                 "added_f": "Added", "artists": "Artists", "sort_artist": "Sorted by artist A–Z", "sort_name": "Sorted by name A–Z",
@@ -2612,6 +2614,16 @@ class TvScene:
                 "info": ["%d %s · %s" % (len(items), t["tracks"], cls.hm(total)), "Tidal"], "fav": bool(d.get("favorite")) if kind != "mix" else None}
 
     @staticmethod
+    def sacd_areas(page):
+        """{"mch": channels, "now": "mch"|"stereo"} for a library disc image with both areas, else None."""
+        a = LIB.album(page["id"]) if page["kind"] == "lib" else None
+        toc = sacd_toc(os.path.join(MUSIC_ROOT, a["dir"], a["discs"][0]["file"])) if a and a.get("discs") else None
+        if not toc or "mch" not in toc.get("names", []) or "2ch" not in toc["names"]:
+            return None
+        fmt = toc["areas"][toc["names"].index("mch")]
+        return {"mch": fmt.get("channels") or "5.1", "now": PI.area if PI and PI.area == "stereo" else "mch"}
+
+    @staticmethod
     def hm(seconds):
         m = int(round((seconds or 0) / 60))
         return "%d h %02d" % (m // 60, m % 60) if m >= 60 else "%d min" % m
@@ -2860,7 +2872,12 @@ class TvScene:
         cv.txt(500, 168, 790, 64, "b1", "ffffffff", d["title"])
         cv.txt(500, 234, 790, 44, "d1", "e6ffffff", d["artist"])
         cv.txt(500, 278, 790, 36, "s1", "b0ffffff", d["meta"])
-        cv.pills(500, 322, d["pills"])
+        end = cv.pills(500, 322, d["pills"])
+        areas = cls.sacd_areas(page)
+        if areas:                                     # a hybrid SACD: which area plays (the web page's "SACD priority", one setting)
+            chips = [(t["area_mch"] % areas["mch"], None), (t["area_st"], None)]
+            total = sum(40 + TvImages.measure(c[0], 23) for c in chips) + 12
+            cv.chips(max(end + 24, 1290 - total), 318, chips, 0 if areas["now"] == "mch" else 1, "area")
         x = 500
         for name, label, w in (("btn-play", t["btn_play"], 190), ("btn-shuffle", t["btn_shuffle"], 190), ("btn-queue", t["btn_queue"], 200)):
             cv.button(x, 386, w, label, name, play=name == "btn-play")
@@ -3302,6 +3319,10 @@ class TvScene:
                 cls.act("tidal favourite", cls.tidal_fav, what, ident, not d.get("favorite"))
             return
         start = int(item[4:]) if item.startswith("trk-") else None
+        if item in ("area-0", "area-1"):
+            if kind == "lib" and cls.sacd_areas(page):
+                cls.act("sacd area", PI.set_sacd_priority, "mch" if item == "area-0" else "stereo")
+            return
         if kind == "lib":
             a = LIB.album(ident)
             if not a:
