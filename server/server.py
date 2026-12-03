@@ -2477,7 +2477,7 @@ class TvScene:
         if flt == 5:
             with LIB.lock:
                 artists = [dict(a) for a in LIB.artists]
-            items = [cls.card("artist", a, t) for a in sorted(artists, key=lambda a: fold(re.sub(r"^(the|les?|la) ", "", (a.get("name") or "").lower())))]
+            items = [cls.card("artist", a, t) for a in sorted(artists, key=lambda a: cls.sort_key(a.get("name")))]
         else:
             albums = cls.albums()
             if flt == 1:
@@ -2489,15 +2489,26 @@ class TvScene:
             if flt == 4:
                 albums.sort(key=lambda a: -(a.get("added") or 0))
             else:
-                albums.sort(key=lambda a: (fold(re.sub(r"^the ", "", (a.get("artist") or "").lower())), a.get("year") or 0, fold(a.get("title") or "")))
+                albums.sort(key=lambda a: (cls.sort_key(a.get("artist")), a.get("year") or 0, fold(a.get("title") or "")))
             items = [cls.lib_card(a) for a in albums]
         cls.lists[flt] = (stamp, items)
         return items
 
     @classmethod
+    def _stripped(cls, text):
+        return fold(re.sub(r"^(the|les?|la) ", "", (text or "").lower())).lstrip("[(\"' .").upper()
+
+    @classmethod
     def letter(cls, card):
-        s = fold(re.sub(r"^(the|les?|la) ", "", (card.get("letter") or "").lower())).lstrip("[(\"' .").upper()
+        s = cls._stripped(card.get("letter"))
         return s[:1] if s[:1].isalpha() and s[:1] in cls.AZ else "#"
+
+    @classmethod
+    def sort_key(cls, name):
+        """Order of the library: the A-Z bar's own (names without a letter first, then by the name minus its article and
+        leading punctuation), so that every letter's cards are together and the bar can jump to the first of them."""
+        s = cls._stripped(name)
+        return (0 if cls.letter({"letter": name}) == "#" else 1, s)
 
     @classmethod
     def radio_list(cls, f):
@@ -2754,10 +2765,14 @@ class TvScene:
             cv.item(cx, cy, size, size, "g-%d" % (top + k))
         if lb["f"] != 4 and items:
             current = cls.letter(items[sel])
+            # Two columns of 14: the lowest letter's centre lies above the grid's bottom row, so the player's nearest-item
+            # rule never takes a letter for "down" from that row (it is then an edge: the server scrolls the grid).
             for i, L in enumerate(cls.AZ):
-                cv.text(1278, 196 + i * 27 + 14, L, 19, cls.WHITE if L == current else (255, 255, 255, 128), anchor="mm")
-                cv.item(1258, 196 + i * 27, 40, 27, "az-%d" % i, "f")
-            cv.box(1258, 196 + cls.AZ.index(current) * 27, 40, 27, "2effffff")
+                lx, ly = 1248 + (i // 14) * 44, 196 + (i % 14) * 28
+                cv.text(lx + 21, ly + 14, L, 19, cls.WHITE if L == current else (255, 255, 255, 128), anchor="mm")
+                cv.item(lx, ly, 42, 28, "az-%d" % i, "f")
+            ci = cls.AZ.index(current)
+            cv.box(1248 + (ci // 14) * 44, 196 + (ci % 14) * 28, 42, 28, "2effffff")
         sort = t["sort_added"] if lb["f"] == 4 else t["sort_name"] if art else t["sort_artist"]
         if items:
             cv.txt(80, 876, 760, 36, "s1", "80ffffff", "%s · %d–%d / %d" % (sort, top + 1, min(len(items), top + 2 * cols), len(items)))
@@ -3167,7 +3182,10 @@ class TvScene:
         elif item.startswith("az-"):
             items = cls.library_items(s["lib"]["f"], t)
             L = cls.AZ[int(item[3:])]
-            sel = next((i for i, c in enumerate(items) if cls.letter(c) >= L and (L != "#" or cls.letter(c) == "#")), len(items) - 1)
+            if L == "#":
+                sel = 0
+            else:                                    # the first card of that letter, else of the next letter that has some
+                sel = next((i for i, c in enumerate(items) if cls.letter(c) != "#" and cls.letter(c) >= L), len(items) - 1)
             s["lib"]["sel"] = max(0, sel)
             s["focus"] = "g-%d" % max(0, sel)
         elif item.startswith("g-"):
