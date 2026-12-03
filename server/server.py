@@ -2607,6 +2607,7 @@ class TvScene:
         cls.lang = lang
         t = cls.T.get(lang) or cls.T["en"]
         s = cls.state
+        cls.settle()
         cv = TvCanvas()
         st = PI.status() if PI else {}
         playing = st.get("state") in ("PLAY", "PAUSE")
@@ -2618,15 +2619,26 @@ class TvScene:
         cv.rr(40, 30, 1840, 100, 50, (255, 255, 255, 20), (255, 255, 255, 34))
         cv.rr(1340, 160, 540, 770, 28, (255, 255, 255, 20), (255, 255, 255, 34))
         cv.text(80, 80, "OPPO Music", 40, cls.WHITE, 800)
-        on_tabs = (s.get("focus") or "").startswith("tab-")   # the tabs show their own focus (no frame there)
+        # The tabs' pill and labels are native boxes / texts (the background must not change while the focus moves along
+        # the tabs: the player would download and decode a full-screen JPEG for each step). The button's drawn shape never
+        # changes (its focus is the item's own capsule).
+        foc = s.get("focus") or ""
+        on_tabs = foc.startswith("tab-")
         x = 360
+        spans = []
         for i, k in enumerate(cls.TABS):
             w = 48 + TvImages.measure(t[k], 32)
-            if k == sec:
-                cv.rr(x, 52, w, 56, 28, (255, 255, 255, 235) if on_tabs else (255, 255, 255, 36))
-            cv.text(x + w // 2, 80, t[k], 32, (18, 18, 22, 255) if k == sec and on_tabs else cls.WHITE if k == sec else (255, 255, 255, 140), anchor="mm")
+            spans.append((x, w))
             cv.item(x, 52, w, 56, "tab-%d" % i, "n")
             x += w + 20
+        cur = cls.TABS.index(sec)
+        cv.box(spans[cur][0], 52, spans[cur][1], 56, "24ffffff", "box", 28)          # the current tab, faint
+        fi = int(foc[4:]) if on_tabs and foc[4:].isdigit() and int(foc[4:]) < len(cls.TABS) else None
+        if fi is not None:
+            cv.box(spans[fi][0], 52, spans[fi][1], 56, "ebffffff", "box", 28)         # the focused tab, white
+        for i, k in enumerate(cls.TABS):
+            colour = "ff121216" if i == fi else "ffffffff" if i == cur else "8cffffff"
+            cv.txt(spans[i][0], 52, spans[i][1], 56, "s2", colour, t[k], "c")
         w = 44 + TvImages.measure(t["oppo_setup"], 24, 600)        # OPPO's own settings (over the USB input too)
         cv.rr(1850 - w, 56, w, 48, 24, (255, 255, 255, 26))
         cv.text(1850 - w // 2, 80, t["oppo_setup"], 24, (255, 255, 255, 190), 600, anchor="mm")
@@ -3043,6 +3055,18 @@ class TvScene:
                 log("tv: %s failed:" % what, repr(ex))
         threading.Thread(target=run, daemon=True).start()
 
+    TAB_REST = 0.45                  # s the focus rests on a tab before that tab's section replaces the page's content
+
+    @classmethod
+    def settle(cls, force=False):
+        """The section of the tab the focus rests on (moving along the tabs only moves the focus and the pill)."""
+        s = cls.state
+        p = s.get("pending")
+        if p and (force or time.time() - p[1] >= cls.TAB_REST):
+            s["pending"] = None
+            if (s.get("focus") or "").startswith("tab-") and p[0] != s["section"]:
+                s.update(section=p[0], stack=[])
+
     @classmethod
     def follow(cls, item):
         """The page moved its focus frame there: the cursors follow (the next scene scrolls to keep it inside)."""
@@ -3074,18 +3098,22 @@ class TvScene:
             return
         colours = {"red": "home", "green": "library", "yellow": "tidal", "blue": "radios"}
         if key in colours:
-            s.update(section=colours[key], stack=[], focus=None)
+            s.update(section=colours[key], stack=[], focus=None, pending=None)
             return
         prev = s.get("focus") or ""
+        if key != "focus":
+            cls.settle(True)                         # any other key: the tab the focus rests on is the section
         if item:
             s["focus"] = item
             cls.follow(item)
         if key == "focus":
-            if item.startswith("tab-") and cls.TABS[int(item[4:])] != s["section"]:
-                if prev.startswith("tab-"):          # moving along the tabs: that section at once, no OK needed
-                    s.update(section=cls.TABS[int(item[4:])], stack=[])
-                else:                                # up from the page onto the tabs: its own tab, not the one above
-                    s["focus"] = "tab-%d" % cls.TABS.index(s["section"])
+            if item.startswith("tab-") and prev.startswith("tab-"):   # moving along the tabs: the content follows once the focus rests
+                n = cls.TABS[int(item[4:])]
+                s["pending"] = (n, time.time()) if n != s["section"] else None
+            elif item.startswith("tab-") and cls.TABS[int(item[4:])] != s["section"]:
+                s["focus"] = "tab-%d" % cls.TABS.index(s["section"])   # up from the page: its own tab, not the one above
+            else:
+                s["pending"] = None
             return
         page = s["stack"][-1] if s["stack"] else None
         if key == "back":
