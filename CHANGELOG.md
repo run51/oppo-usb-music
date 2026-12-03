@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.21-beta — 2026-12-03
+
+- The player's TV page (player patch 1.5, with its capsule focus ring): the frame around the focused tab is rounded from the first moment; a hybrid SACD's album page offers its two areas (Multichannel / Stereo), the same setting as the web page's SACD priority
+- The USB player's agent and the Android app are unchanged
+<!-- fr
+- La page TV de l'OPPO (patch 1.5, avec son cadre en pastille) : le cadre autour de l'onglet sélectionné est arrondi dès le premier instant ; la page d'un SACD hybride propose ses deux zones (Multicanal / Stéréo), le même réglage que la priorité SACD de la page web
+- L'agent du lecteur USB et l'application Android ne changent pas
+-->
+
 ## 1.0.20-beta — 2026-12-03
 
 - The player's TV page (player patch 1.5): the white frame around the focused tab is rounded like the tabs themselves
