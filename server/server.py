@@ -2708,7 +2708,9 @@ class TvScene:
                 cls.kick += 1
         back = "server"                     # RETURN: the server decides (patch 1.5: "exit" back to Home when nothing plays)
         # focus (player patch 1.5): covers a rounded white ring, rows / buttons / chips a light capsule under their texts
-        body = ["section " + sec, "return " + back, "hl ffffffff 5", "hlfill 40ffffff", "hlround 40", "hlring 14"]
+        body = ["section " + sec, "return " + back, "hl ffffffff 5", "hlfill 40ffffff", "hlround 40", "hlring %d" % (33 if on_tabs else 14)]
+        # the ring around a focused tab is a capsule like the tab pills (outer radius 33 = pill radius 28 + width 5);
+        # the covers keep 14. Scene-wide, so it changes once when the focus enters or leaves the tabs, not along them
         body += ["get %s %s" % (n, u) for n, u in cv.gets.items()] + cv.lines + cv.items
         if playing and st.get("elapsed") is not None and st.get("duration"):
             body.append("time %d %d %d" % (st["elapsed"], int(st["duration"]), 1 if st.get("state") == "PLAY" else 0))
