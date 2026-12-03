@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.20-beta — 2026-12-03
+
+- The player's TV page (player patch 1.5): the white frame around the focused tab is rounded like the tabs themselves
+- The USB player's agent and the Android app are unchanged
+<!-- fr
+- La page TV de l'OPPO (patch 1.5) : le cadre blanc autour de l'onglet sélectionné est arrondi comme les onglets eux-mêmes
+- L'agent du lecteur USB et l'application Android ne changent pas
+-->
+
 ## 1.0.19-beta — 2026-12-03
 
 - The player's TV page (player patch 1.5): the focused tab gets the white frame the covers have, drawn by the player at once with the arrow; LEFT from the first column of the library (albums, artists) and from the radio list no longer jumps up to the filters
