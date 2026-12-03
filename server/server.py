@@ -3159,11 +3159,9 @@ class TvScene:
             s["focus"] = item
             cls.follow(item)
         if key == "focus":
-            if item.startswith("tab-") and prev.startswith("tab-"):   # moving along the tabs: the content follows once the focus rests
-                n = cls.TABS[int(item[4:])]
+            if item.startswith("tab-"):              # on a tab (along the tabs, or up from the page onto any tab):
+                n = cls.TABS[int(item[4:])]          # the content follows once the focus rests there, no OK needed
                 s["pending"] = (n, time.time()) if n != s["section"] else None
-            elif item.startswith("tab-") and cls.TABS[int(item[4:])] != s["section"]:
-                s["focus"] = "tab-%d" % cls.TABS.index(s["section"])   # up from the page: its own tab, not the one above
             else:
                 s["pending"] = None
             return
