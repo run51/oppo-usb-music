@@ -2689,6 +2689,7 @@ class TvScene:
             focus = first[0] if first else None
             if s.get("focus") is None:
                 s["focus"] = focus
+                cls.kick += 1
         back = "server"                     # RETURN: the server decides (patch 1.5: "exit" back to Home when nothing plays)
         # focus (player patch 1.5): covers a rounded white ring, rows / buttons / chips a light capsule under their texts
         body = ["section " + sec, "return " + back, "hl ffffffff 5", "hlfill 40ffffff", "hlround 40", "hlring 14"]
@@ -2703,7 +2704,11 @@ class TvScene:
             body.append("setup %d" % int(cls.setup_at))
         if time.time() - cls.reopen_at < 30:          # the helper reads it even with the page closed
             body.append("reopen %d" % int(cls.reopen_at))
-        version = hashlib.md5("\n".join(b for b in body if not b.startswith("time ")).encode()).hexdigest()[:12]
+        # The version ignores "focus" when it is only where the page already put it (every arrow would otherwise be a new
+        # scene: the page redraws everything and the helper rewrites scene.txt, for a frame that is already there).
+        mine = focus == s.get("focus")
+        version = hashlib.md5(("\n".join(b for b in body if not b.startswith("time ") and not (mine and b.startswith("focus ")))
+                               + "\n%d" % cls.kick).encode()).hexdigest()[:12]
         return "scene %s\n%s\n" % (version, "\n".join(body)), version
 
     @classmethod
@@ -2790,7 +2795,13 @@ class TvScene:
         cv.txt(870, 660, 410, 32, "s0", "c0a9d0e8", re.sub(r"^https?://(www\.)?|/$", "", stn.get("homepage") or ""), "c")
         if stn.get("favorite"):
             cv.txt(870, 840, 410, 36, "s1", "a0ffffff", t["fav_on"], "c")
-        return c.get("img")
+        # The background is the station's logo, but a new background is a full-screen JPEG for the player to fetch and
+        # decode: it follows the selection once that rests (the previous one stays while the focus runs down the list).
+        if rd.get("seen") != (rd["f"], sel):
+            rd["seen"], rd["since"] = (rd["f"], sel), time.time()
+        if time.time() - rd.get("since", 0) >= cls.TAB_REST or "bg" not in rd:
+            rd["bg"] = c.get("img")
+        return rd["bg"]
 
     @classmethod
     def search_page(cls, cv, t):
@@ -3022,6 +3033,10 @@ class TvScene:
     def key(cls, key, item):
         with cls.lock:
             cls._key(key, item or "")
+            if cls.state.get("focus") != (item or ""):
+                cls.kick += 1                        # the server put the focus elsewhere than where the page reported it
+
+    kick = 0                         # counts the focus moves the server decided (the version follows them, not the page's own moves)
 
     @classmethod
     def act(cls, what, fn, *args):
