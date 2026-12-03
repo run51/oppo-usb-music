@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.22-beta — 2026-12-03
+
+- The player's TV page (player patch 1.5): going up from the page onto any tab opens that section after half a second, as when moving along the tabs (OK was needed)
+- The USB player's agent and the Android app are unchanged
+<!-- fr
+- La page TV de l'OPPO (patch 1.5) : en remontant de la page sur un onglet, sa rubrique s'ouvre après une demi-seconde, comme en se déplaçant le long des onglets (il fallait appuyer sur OK)
+- L'agent du lecteur USB et l'application Android ne changent pas
+-->
+
 ## 1.0.21-beta — 2026-12-03
 
 - The player's TV page (player patch 1.5, with its capsule focus ring): the frame around the focused tab is rounded from the first moment; a hybrid SACD's album page offers its two areas (Multichannel / Stereo), the same setting as the web page's SACD priority
