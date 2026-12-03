@@ -2253,10 +2253,14 @@ class TvCanvas:
             self.text(x + w // 2, y + 31, label, 27, anchor="mm")
         self.item(x, y, w, 62, name, "f")                         # a capsule over the drawn button
 
-    def chips(self, x, y, chips, current, prefix):
-        """Filter chips drawn in (the current one in a light pill), each an item."""
+    def chips(self, x, y, chips, current, prefix, min_centre=0):
+        """Filter chips drawn in (the current one in a light pill), each an item. The row starts where the first chip's
+        centre is at least min_centre: the player's nearest-item rule would otherwise take that chip for "left" from
+        the first column of the list below (the chips' centres must all lie right of the first column's centres)."""
         for i, (label, count) in enumerate(chips):
             w = 40 + TvImages.measure(label, 23) + (9 + TvImages.measure(str(count), 19, 500) if count is not None else 0)
+            if i == 0:
+                x = max(x, min_centre - w // 2)
             if i == current:
                 self.rr(x, y, w, 46, 23, (255, 255, 255, 40))
             self.text(x + 20, y + 23, label, 23, (255, 255, 255, 255 if i == current else 180))
@@ -2640,12 +2644,12 @@ class TvScene:
         for i, k in enumerate(cls.TABS):
             w = 48 + TvImages.measure(t[k], 32)
             spans.append((x, w))
-            cv.item(x, 52, w, 56, "tab-%d" % i, "f")   # the patch draws the focus capsule itself, at once
+            cv.item(x, 52, w, 56, "tab-%d" % i)        # the patch draws the focus ring itself, at once
             x += w + 20
         cur = cls.TABS.index(sec)
         cv.box(spans[cur][0], 52, spans[cur][1], 56, "24ffffff", "box", 28)          # the current tab, faint
         fi = int(foc[4:]) if on_tabs and foc[4:].isdigit() and int(foc[4:]) < len(cls.TABS) else None
-        # the focused tab: the patch's own capsule (style f) moves with the arrow, before any new scene; its label
+        # the focused tab: the patch's own ring (no style) moves with the arrow, before any new scene; its label
         # colour does not depend on the focus either, so a move along the tabs changes nothing in the scene (204, no
         # redraw) until the section follows (a pill drawn here would follow only once the server answered)
         for i, k in enumerate(cls.TABS):
@@ -2749,7 +2753,7 @@ class TvScene:
         lb = cls.state["lib"]
         counts = [len(cls.library_items(i, t)) for i in range(6)]
         cv.chips(76, 156, [(t["all"], counts[0]), ("SACD", counts[1]), (t["multi"], counts[2]), ("Hi-res", counts[3]),
-                           (t["added_f"], None), (t["artists"], counts[5])], lb["f"], "flt")
+                           (t["added_f"], None), (t["artists"], counts[5])], lb["f"], "flt", 187)
         items = cls.library_items(lb["f"], t)
         art = lb["f"] == 5
         cols, size, step_x, step_y = (6, 172, 196, 300) if art else (5, 210, 236, 318)
@@ -2783,7 +2787,7 @@ class TvScene:
         rd = cls.state["rad"]
         names = [t["r_fav"], t["r_rf"], t["r_lossless"], t["r_jazz"]]
         lists = [cls.radio_list(f) if f in (0, rd["f"]) else cls.slow.get("radio:%d" % f, (0, None))[1] for f in range(4)]
-        cv.chips(76, 156, [(n, len(l) if isinstance(l, list) else None) for n, l in zip(names, lists)], rd["f"], "rf")
+        cv.chips(76, 156, [(n, len(l) if isinstance(l, list) else None) for n, l in zip(names, lists)], rd["f"], "rf", 437)
         cv.rr(850, 228, 450, 690, 24, (255, 255, 255, 20), (255, 255, 255, 34))
         stations = lists[rd["f"]]
         if not isinstance(stations, list):
@@ -2799,7 +2803,7 @@ class TvScene:
             cv.cover(84, y + 10, 64, c, badge=False)
             cv.txt(166, y + 6, 640, 40, "d1", "ffffffff", c["title"])
             cv.txt(166, y + 44, 640, 32, "s0", "99ffffff", c["sub"])
-            cv.item(72, y, 748, 84, "rad-%d" % (top + k), "f")
+            cv.item(72, y, 728, 84, "rad-%d" % (top + k), "f")   # centre 436: left of tab-0 (438)
         if len(stations) > 7:
             cv.txt(600, 876, 210, 36, "s1", "70ffffff", "%d–%d / %d" % (top + 1, min(len(stations), top + 7), len(stations)), "r")
         stn = stations[sel]
