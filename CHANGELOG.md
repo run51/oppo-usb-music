@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- Roon extension (Settings › Roon, off by default): OPPO USB Music connects to the Roon Core as an extension (the community `roonapi` 0.1.6, Apache-2.0, installed once into the data folder; authorise it in Roon › Settings › Extensions). While Roon plays on the USB player, the now playing page, the mini player, the Android notification and the player's TV page show Roon's title, artist, album, cover and position, the source reads "From Roon" (it said "From a phone"), and the transport buttons, the seek bar and the TV remote's play/pause, previous, next and stop keys drive Roon. The Core is discovered on the network or its address is typed (needed from a container); the zone is the "OPPO UDP-205 USB DAC 7.1" output unless chosen. Roon not installed or the Core off: a status line explains, retried with a growing pause. Roon's API gives no file format: the chain's source column still shows the stream the player sends
+- The signal chain's OPPO column and verdict now read the receiver while a renderer (Roon, AirPlay, Spotify, Tidal Connect) plays: they stayed "not read yet" / "Starting"
+- The Denon input follows what a renderer plays, as for the library's own playback: the multichannel input for more than two channels (Roon's 5.1 padded to 8 included), the stereo input for two, chosen when the session starts and when the channel count changes
+- The USB player's agent and the Android app are unchanged
+<!-- fr
+- Extension Roon (Réglages › Roon, désactivée par défaut) : OPPO USB Music se connecte au Core Roon comme une extension (la bibliothèque communautaire `roonapi` 0.1.6, Apache-2.0, installée une fois dans le dossier de données ; l'autoriser dans Roon › Réglages › Extensions). Quand Roon joue sur le lecteur USB, la page En cours, le mini-lecteur, la notification Android et la page TV de l'OPPO montrent le titre, l'artiste, l'album, la pochette et la position de Roon, la source indique « Depuis Roon » (c'était « Depuis un téléphone »), et les boutons, la barre de position et les touches lecture/pause, précédent, suivant et stop de la télécommande TV pilotent Roon. Le Core est découvert sur le réseau ou son adresse saisie (nécessaire depuis un conteneur) ; la zone est la sortie « OPPO UDP-205 USB DAC 7.1 » sauf choix contraire. Roon absent ou Core éteint : une ligne d'état l'explique, nouvel essai avec une pause croissante. L'API de Roon ne donne pas le format du fichier : la colonne source de la chaîne montre toujours le flux envoyé par le lecteur
+- La colonne OPPO de la chaîne du signal et son verdict lisent maintenant le récepteur pendant qu'un moteur (Roon, AirPlay, Spotify, Tidal Connect) joue : ils restaient « pas encore lu » / « Démarrage »
+- L'entrée du Denon suit ce que joue un moteur, comme pour la lecture de la bibliothèque : l'entrée multicanal au-dessus de deux canaux (le 5.1 de Roon complété à 8 compris), l'entrée stéréo pour deux, choisie au démarrage de la session et quand le nombre de canaux change
+- L'agent du lecteur USB et l'application Android ne changent pas
+-->
+
 ## 1.0.24-beta — 2026-12-04
 
 - USB player: a Roon Bridge of the 1.8 generation (for a Roon server that cannot update to the current Bridge) is recognised as Roon: OPPO USB Music shows Roon as the source, its signal chain, and switches the OPPO to its USB input

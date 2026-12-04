@@ -1966,6 +1966,9 @@ class TvImages:
                 return TIDAL_CATALOG.album_cover_file(ident, "640" if size > 320 else "320")
             if kind == "r" and RADIO:
                 return RADIO.logo(ident)[0]
+            if kind == "o" and re.fullmatch(r"[0-9a-f]{16}", ident):          # Roon's cover (cached by RoonLink)
+                path = ROON.cover_file(ident)
+                return path if os.path.isfile(path) else None
         except Exception as ex:                   # noqa: BLE001 - no picture: the slot shows a plain box
             log("tv: no picture for", key, type(ex).__name__)
         return None
@@ -2968,6 +2971,8 @@ class TvScene:
         if album and album.get("cover"):
             return "a" + album["id"], ""
         now = st.get("now") or {}
+        if now.get("kind") == "renderer" and now.get("roonArt"):
+            return "o" + now["roonArt"], ""
         if now.get("kind") == "tidal":
             q = now.get("queue") or []
             i = now.get("index") or 0
@@ -3003,6 +3008,8 @@ class TvScene:
             cv.box(1370, 469, 480, 10, "ffffffff", "bar", 5)
             cv.txt(1370, 484, 200, 36, "s1", "ffffffff", "{e}")
             cv.txt(1650, 484, 200, 36, "s1", "ffffffff", "{r}", "r")
+        if (st.get("now") or {}).get("kind") == "renderer":
+            return                                 # a renderer (Roon…): no MPD queue to list
         cv.text(1370, 562, t["next"], 26, cls.WHITE, 800)
         try:
             q = PI.view(None, 6) if PI else {"items": []}
@@ -6433,6 +6440,8 @@ class PiPlayer:
         if now and (not before or before[0] != now[0]):
             log("Pi: %s takes the DAC" % (now[1].get("name") or now[0]))
             threading.Thread(target=self.renderer_chain, daemon=True).start()
+        elif now and self.renderer_channels(now) != self.renderer_channels(before):
+            threading.Thread(target=self.denon_follow_renderer, daemon=True).start()   # the stream's channels changed
         elif before and not now:
             log("Pi: %s left the DAC" % (before[1].get("name") or before[0]))
 
@@ -6460,15 +6469,63 @@ class PiPlayer:
                        "dop": file == "DoP"},
                 "dac": dac, "verdict": "native" if mode else "pending"}
 
+    @staticmethod
+    def roon_overlay(out, rn):
+        """What Roon says it plays on the OPPO's zone (title, artist, album, cover, position, transport) over the
+        renderer's bare status. None (Roon not linked, zone not found): the bare status stays."""
+        if not rn:
+            return
+        playing, paused = rn["state"] in ("playing", "loading"), rn["state"] == "paused"
+        out["state"] = "PLAY" if playing else "PAUSE"
+        now = out["now"]
+        art = "/api/roon/cover/%s.jpg" % rn["art"] if rn.get("art") else None
+        if rn.get("title"):
+            out["title"] = rn["title"]
+            out["info"] = {"title": rn["title"], "artist": rn.get("artist") or now.get("name"), "album": rn.get("album")}
+        now.update(title=rn.get("title"), artist=rn.get("artist"), songAlbum=rn.get("album"), art=art, roonArt=rn.get("art"),
+                   device=rn.get("zone"), control=True, seekable=bool(rn.get("seek")))
+        pos, length = rn.get("position"), rn.get("length")
+        if pos is not None and length:
+            out["elapsed"], out["remaining"] = int(pos), max(0, int(length - pos))
+            out["position"], out["duration"] = round(pos, 2), round(float(length), 2)
+        out["paused"] = paused
+
+    @staticmethod
+    def renderer_channels(ren):
+        """Channels of the stream a renderer sends (the agent reads them from ALSA's hw_params; 2 when it does not say).
+        Roon pads a 5.1 file to the output's 8 channels: still multichannel, which is all the Denon's choice needs."""
+        try:
+            return int(((ren[1].get("meta") or {}).get("channels")) or 2)
+        except (TypeError, ValueError):
+            return 2
+
+    def denon_follow_renderer(self):
+        """The Denon on the input of what a renderer plays, as for MPD: the multichannel analog input for more than two
+        channels, the stereo one for two. Asked at the start of a session and when its channel count changes, not on every
+        status (an input chosen by hand stays while the stream does not change)."""
+        ren = self.renderer()
+        if not ren or not DENON or not DENON.state.get("connected") or DENON.state.get("power") != "ON":
+            return
+        channels = self.renderer_channels(ren)
+        output = "multich" if channels > 2 and DENON.multich_input else "analog"
+        sent = getattr(self, "denon_sent", None)
+        if sent and sent[0] == output and time.time() - sent[1] < 5:
+            return
+        if DENON.view().get("output") != output:
+            self.denon_sent = (output, time.time())
+            log("Pi: Denon on its %s input (%s, %d channels)" % ("multichannel" if output == "multich" else "stereo", ren[0], channels))
+            try:
+                DENON.set_output(output)
+            except ValueError:
+                pass
+
     def renderer_chain(self):
         """A phone plays through a renderer: the OPPO on, on its USB input; the Denon on, on its stereo input."""
         try:
             with self.chain_lock:
                 self.oppo_on_usb()
                 self.denon_on()
-            if DENON and DENON.state.get("connected") and DENON.state.get("power") == "ON" and DENON.view().get("output") != "analog":
-                log("Pi: Denon on its stereo input (a phone plays)")
-                DENON.set_output("analog")
+            self.denon_follow_renderer()
         except (RuntimeError, ValueError, OSError) as ex:
             log("Pi: could not prepare the chain for the phone:", ex)
 
@@ -6684,7 +6741,7 @@ class PiPlayer:
         """What the OPPO's DAC is given (vidinfo), every 3.5 s while something plays: the signal chain's last steps."""
         while True:
             time.sleep(3.5)
-            if self.st.get("state") != "play" or not VIDINFO_PORT:
+            if (self.st.get("state") != "play" and not self.renderer()) or not VIDINFO_PORT:   # MPD plays, or a renderer holds the DAC
                 continue
             try:
                 self.dac_state, self.dac_at = self.dac.poll(), time.time()
@@ -6833,7 +6890,10 @@ class PiPlayer:
         self.refresh()
 
     def key(self, name):
-        if self.renderer() and name in ("stop", "pause", "toggle"):
+        ren = self.renderer()
+        if ren and ren[0] == "roon" and ROON.control(name):
+            return "OK"                       # Roon drives its own transport (the key goes to its zone)
+        if ren and name in ("stop", "pause", "toggle"):
             self.release()                    # a phone plays: it cannot be paused from here, its session is ended
             return "OK"
         st, _, _ = self.fresh(0)
@@ -6854,6 +6914,9 @@ class PiPlayer:
         return "OK"
 
     def seek(self, position):
+        ren = self.renderer()
+        if ren and ren[0] == "roon" and ROON.seek(position):
+            return
         self.mpd.command("seekcur", "%.1f" % max(0.0, float(position)))
         self.refresh()
 
@@ -7593,6 +7656,7 @@ class PiPlayer:
                             "dac": dac, "verdict": ("native" if mode == "PCM" else "converted") if mode else "pending"}
             if src == "roon":
                 out["chain"] = self.roon_chain(meta, dac, name)
+                self.roon_overlay(out, ROON.now())
         elif radio:
             name = radio.get("name") or song.get("Name") or song.get("file")
             raw = (song.get("Title") or "").strip()
@@ -7677,6 +7741,375 @@ class PiPlayer:
 
 
 PI = PiPlayer(SETTINGS["pi_host"]) if SETTINGS["pi_host"] else None
+
+
+# ------------------------------------------------------------------------------------ Roon (extension of the Core)
+
+ROONAPI_VERSION = "0.1.6"            # roonapi (pyroon), Apache-2.0; its dependencies (requests, websocket-client, six, ifaddr) come with it
+
+
+class RoonLink:
+    """Roon's Extension API (the Core's websocket, MOO protocol) through the community `roonapi` package, installed once
+    into DATA_DIR/pylib-roon (like paramiko). The Roon Bridge on the USB player is the zone's output; this extension
+    gives the page what Roon plays there (title, artist, album, cover, position) and drives its transport. Nothing here
+    is needed for the sound. The user enables the extension once in Roon > Settings > Extensions; the token is kept in
+    DATA_DIR/roon.json. One background thread owns the connection (discovery or the Core address set by hand,
+    reconnection with a growing pause); the web handlers only read a snapshot kept up to date by the Core's events."""
+    OUTPUT = "OPPO UDP-205 USB DAC 7.1"      # the Pi's Roon Bridge output (auto zone choice)
+    PORTS = (9330, 9332, 9100, 9101, 9102, 9103, 9104, 9105)   # 9330: Roon 2.x; 91xx: older Cores
+    lib_lock = threading.Lock()
+    lib_failed = 0.0
+    module = None
+
+    def __init__(self, path=None):
+        self.path = path or os.path.join(DATA_DIR, "roon.json")
+        self.dir = os.path.join(DATA_DIR, "roon")
+        self.lock = threading.Lock()
+        self.wake = threading.Event()
+        self.cfg = {"enabled": False, "core": "", "zone": "", "token": ""}
+        try:
+            with open(self.path, encoding="utf-8") as f:
+                got = json.load(f)
+            for k in self.cfg:
+                if k in got and isinstance(got[k], type(self.cfg[k])):
+                    self.cfg[k] = got[k]
+        except (OSError, ValueError, AttributeError):
+            pass
+        self.status = "off"                  # off, installing, unavailable, searching, waiting, connected
+        self.core = {}                       # name, version, host, port
+        self.zones = {}                      # zone id -> summary (see _summary)
+        self.api = None
+        self.thread = None
+        self.fetching = set()
+
+    # ------------------------------------------------------------------ settings
+    def save(self):
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        tmp = self.path + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(self.cfg, f)
+        os.replace(tmp, self.path)
+
+    def configure(self, body):
+        """enabled, core ("host" or "host:port", "" = discovery), zone (an output's name, "" = automatic)."""
+        with self.lock:
+            if "enabled" in body:
+                self.cfg["enabled"] = bool(body["enabled"])
+            if "core" in body:
+                core = str(body["core"] or "").strip()
+                if core and not re.fullmatch(r"[A-Za-z0-9._-]+(:\d{1,5})?", core):
+                    raise ValueError("bad_address")
+                self.cfg["core"] = core
+            if "zone" in body:
+                self.cfg["zone"] = str(body["zone"] or "").strip()[:120]
+            self.save()
+        self.wake.set()
+        if self.cfg["enabled"]:
+            self.start()
+
+    def start(self):
+        with self.lock:
+            if self.thread and self.thread.is_alive():
+                return
+            self.thread = threading.Thread(target=self._run, daemon=True, name="roon")
+            self.thread.start()
+
+    # ------------------------------------------------------------------ library
+    @classmethod
+    def lib(cls):
+        with cls.lib_lock:
+            if cls.module:
+                return cls.module
+            if time.time() - cls.lib_failed < 300:
+                raise RuntimeError("roon_unavailable")
+            target = os.path.join(DATA_DIR, "pylib-roon")
+            if target not in sys.path:
+                sys.path.insert(0, target)
+            metadata = importlib.import_module("importlib.metadata")
+            try:
+                try:
+                    have = metadata.version("roonapi")
+                except metadata.PackageNotFoundError:
+                    have = None
+                if have != ROONAPI_VERSION:
+                    log("installing roonapi %s into %s (once) for Roon…" % (ROONAPI_VERSION, target))
+                    subprocess.run([sys.executable, "-m", "pip", "install", "--quiet", "--disable-pip-version-check",
+                                    "--target", target, "--root-user-action", "ignore", "--upgrade", "--only-binary=:all:",
+                                    "roonapi==" + ROONAPI_VERSION], check=True, timeout=600)
+                    importlib.invalidate_caches()
+                cls.module = importlib.import_module("roonapi")
+                logging_module = importlib.import_module("logging")
+                cls.module.LOGGER.handlers.clear()
+                cls.module.LOGGER.setLevel(logging_module.CRITICAL)
+            except Exception as ex:          # noqa: BLE001
+                cls.lib_failed = time.time()
+                log("roonapi unavailable:", repr(ex))
+                raise RuntimeError("roon_unavailable")
+            return cls.module
+
+    def _make_api(self, module, host, port):
+        """roonapi's client, its state kept per instance (the package keeps it on the class) and the registration's
+        answer (token, Core name and version) caught."""
+        link = self
+
+        class Client(module.RoonApi):
+            def __init__(self, *a, **kw):
+                self._zones, self._outputs, self._state_callbacks = {}, {}, []
+                super().__init__(*a, **kw)
+
+            def _server_registered(self, reginfo):
+                try:
+                    link._registered(reginfo)
+                finally:
+                    super()._server_registered(reginfo)
+
+        appinfo = {"extension_id": "oppo-usb-music", "display_name": "OPPO USB Music", "display_version": VERSION,
+                   "publisher": "OPPO USB Music", "email": "noreply@users.noreply.github.com",
+                   "website": "https://github.com/run51/oppo-usb-music"}
+        api = Client(appinfo, self.cfg.get("token") or None, host, port, blocking_init=False)
+        api.register_state_callback(self._event)
+        return api
+
+    def _registered(self, reginfo):
+        with self.lock:
+            self.core = dict(self.core, name=reginfo.get("display_name"), version=reginfo.get("display_version"))
+            if reginfo.get("token") and reginfo["token"] != self.cfg.get("token"):
+                self.cfg["token"] = reginfo["token"]
+                try:
+                    self.save()
+                except OSError as ex:
+                    log("Roon: token not saved:", ex)
+        log("Roon: connected to %s %s" % (self.core.get("name"), self.core.get("version") or ""))
+
+    # ------------------------------------------------------------------ connection loop
+    def _find(self):
+        """(host, port) of the Core: the address set by hand (the first open port when none is given), else SOOD
+        discovery (multicast: it may not reach a container on a bridge network)."""
+        core = self.cfg.get("core")
+        if core:
+            host, sep, port = core.rpartition(":")
+            if sep and port.isdigit():
+                return host, int(port)
+            for p in self.PORTS:
+                try:
+                    socket.create_connection((core, p), timeout=1.5).close()
+                    return core, p
+                except OSError:
+                    continue
+            return None
+        module = self.lib()
+        found = module.RoonDiscovery().first()
+        return found if found and found[0] else None
+
+    def _run(self):
+        pause = 5
+        while True:
+            self.wake.clear()
+            if not self.cfg["enabled"]:
+                self._drop("off")
+                self.wake.wait(3600)
+                continue
+            try:
+                self._set("installing" if not self.module else "searching")
+                module = self.lib()
+                self._set("searching")
+                where = self._find()
+                if not where:
+                    self.wake.wait(pause)
+                    pause = min(60, pause * 2)
+                    continue
+                with self.lock:
+                    self.core = {"host": where[0], "port": where[1]}
+                self.api = self._make_api(module, *where)
+                self._set("waiting")
+                since = time.time()
+                while self.cfg["enabled"] and not self.wake.is_set():
+                    sock = getattr(self.api, "_roonsocket", None)
+                    if getattr(self.api, "ready", False):
+                        pause = 5
+                        self._set("connected")
+                    elif sock is not None and getattr(sock, "failed_state", False):
+                        break
+                    elif time.time() - since > 20 and not getattr(sock, "connected", False):
+                        break
+                    self.wake.wait(1)
+                if not self.wake.is_set():
+                    self.wake.wait(pause)         # the Core went away: a new try after a growing pause
+                    pause = min(60, pause * 2)
+            except RuntimeError:
+                self._set("unavailable")
+                self.wake.wait(300)
+            except Exception as ex:               # noqa: BLE001 - the link is a convenience: tried again
+                log("Roon:", repr(ex))
+                self.wake.wait(pause)
+                pause = min(60, pause * 2)
+            finally:
+                if self.api:
+                    self._drop(None)
+
+    def _set(self, status):
+        with self.lock:
+            self.status = status
+
+    def _drop(self, status):
+        api, self.api = self.api, None
+        if api:
+            try:
+                api.stop()
+            except Exception:                    # noqa: BLE001
+                pass
+        with self.lock:
+            self.zones = {}
+            if status:
+                self.status = status
+                self.core = {}
+
+    # ------------------------------------------------------------------ the Core's events
+    @staticmethod
+    def _summary(z):
+        np_ = z.get("now_playing") or {}
+        lines = np_.get("three_line") or {}
+        return {"id": z.get("zone_id"), "name": z.get("display_name"), "state": z.get("state"),
+                "outputs": [{"id": o.get("output_id"), "name": o.get("display_name"), "volume": bool(o.get("volume"))}
+                            for o in z.get("outputs") or []],
+                "title": lines.get("line1") or (np_.get("one_line") or {}).get("line1"), "artist": lines.get("line2"),
+                "album": lines.get("line3"), "image": np_.get("image_key"), "length": np_.get("length"),
+                "seek": z.get("seek_position") if z.get("seek_position") is not None else np_.get("seek_position"),   # seek events update the zone's own
+                "at": time.time(),
+                "allow": {k: bool(z.get("is_%s_allowed" % k)) for k in ("play", "pause", "next_track", "previous_track", "seek")}}
+
+    def _event(self, event, ids):
+        api = self.api
+        if not api:
+            return
+        for _ in range(3):
+            try:
+                zones = {k: self._summary(dict(v)) for k, v in list(api.zones.items())}
+                break
+            except (RuntimeError, AttributeError):
+                time.sleep(0.05)
+        else:
+            return
+        with self.lock:
+            self.zones = zones
+        z = self.zone()
+        if z and z.get("image"):
+            self._fetch_cover(z["image"])
+
+    # ------------------------------------------------------------------ the zone of the OPPO
+    def zone(self):
+        """Summary of the zone that is the OPPO: the output chosen in the settings, else the one named like the Pi's
+        output, else any output with OPPO in its name. None when there is none."""
+        with self.lock:
+            zones, want = list(self.zones.values()), (self.cfg.get("zone") or "").strip().lower()
+        for pick in ([want] if want else []) + [self.OUTPUT.lower()]:
+            for z in zones:
+                if any((o["name"] or "").lower() == pick for o in z["outputs"]) or (z["name"] or "").lower() == pick:
+                    return z
+        if not want:
+            for z in zones:
+                if any("oppo" in (o["name"] or "").lower() for o in z["outputs"]):
+                    return z
+        return None
+
+    def usable(self):
+        return self.status == "connected" and self.zone() is not None
+
+    def view(self):
+        with self.lock:
+            zones = list(self.zones.values())
+            out = {"enabled": self.cfg["enabled"], "core": self.cfg["core"], "zone": self.cfg["zone"], "status": self.status,
+                   "coreName": self.core.get("name"), "coreVersion": self.core.get("version"), "paired": bool(self.cfg["token"])}
+        z = self.zone()
+        out["active"] = z and z["name"]
+        out["outputs"] = [o["name"] for x in zones for o in x["outputs"] if o["name"]]
+        return out
+
+    def now(self):
+        """What the OPPO's zone plays, for the status, or None (the zone is unknown)."""
+        z = self.zone()
+        if not z:
+            return None
+        pos, length = z.get("seek"), z.get("length")
+        if pos is not None and z.get("state") == "playing":
+            pos = pos + max(0.0, min(2.0, time.time() - z["at"]))
+            pos = min(pos, length) if length else pos
+        art = None
+        if z.get("image"):
+            h = self.cover_hash(z["image"])
+            if os.path.isfile(self.cover_file(h)):
+                art = h
+        return {"zone": z["name"], "state": z.get("state"), "title": z.get("title"), "artist": z.get("artist"),
+                "album": z.get("album"), "art": art, "position": pos, "length": length,
+                "seek": z["allow"].get("seek"), "volume": any(o["volume"] for o in z["outputs"])}
+
+    # ------------------------------------------------------------------ covers
+    @staticmethod
+    def cover_hash(image_key):
+        return hashlib.md5(str(image_key).encode()).hexdigest()[:16]
+
+    def cover_file(self, h):
+        return os.path.join(self.dir, "c-%s.jpg" % h)
+
+    def _fetch_cover(self, image_key):
+        """The cover from the Core, once, in the background (the status never waits for it)."""
+        h = self.cover_hash(image_key)
+        with self.lock:
+            if h in self.fetching or os.path.isfile(self.cover_file(h)) or not self.api:
+                return
+            self.fetching.add(h)
+            url = self.api.get_image(image_key, "fit", 600, 600)
+        threading.Thread(target=self._fetch, args=(h, url), daemon=True).start()
+
+    def _fetch(self, h, url):
+        try:
+            with urllib.request.urlopen(url, timeout=10) as r:
+                data = r.read(8 << 20)
+            if data[:2] == b"\xff\xd8" or data[:4] == b"\x89PNG":
+                os.makedirs(self.dir, exist_ok=True)
+                tmp = self.cover_file(h) + ".tmp"
+                with open(tmp, "wb") as f:
+                    f.write(data)
+                os.replace(tmp, self.cover_file(h))
+                files = sorted((os.path.join(self.dir, x) for x in os.listdir(self.dir) if x.startswith("c-")), key=os.path.getmtime)
+                for old in files[:-60]:
+                    os.remove(old)
+        except (OSError, ValueError) as ex:
+            log("Roon: cover not fetched:", type(ex).__name__)
+        finally:
+            with self.lock:
+                self.fetching.discard(h)
+
+    # ------------------------------------------------------------------ transport (always in the background)
+    CONTROLS = {"toggle": "playpause", "play": "play", "pause": "pause", "stop": "stop", "next": "next", "prev": "previous"}
+
+    def control(self, key):
+        """True when Roon takes the key (its zone is known), done in the background."""
+        z, api = self.zone(), self.api
+        what = self.CONTROLS.get(key)
+        if not z or not api or self.status != "connected":
+            return False
+        if what:
+            threading.Thread(target=self._call, args=(api.playback_control, z["id"], what), daemon=True).start()
+        return True
+
+    def seek(self, seconds):
+        z, api = self.zone(), self.api
+        if not z or not api or self.status != "connected":
+            return False
+        threading.Thread(target=self._call, args=(api.seek, z["id"], max(0, int(seconds)), "absolute"), daemon=True).start()
+        return True
+
+    @staticmethod
+    def _call(fn, *args):
+        try:
+            fn(*args)
+        except Exception as ex:                  # noqa: BLE001
+            log("Roon: command failed:", repr(ex))
+
+
+ROON = RoonLink()
 
 
 # ------------------------------------------------------------------------------------ Internet radio (Radio Browser)
@@ -12806,6 +13239,16 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(PI.view((q.get("from") or [None])[0], (q.get("limit") or [None])[0]))
             except ValueError as ex:
                 return self.send_json({"error": str(ex)}, 400)
+        if url.path == "/api/roon":
+            return self.send_json(ROON.view())
+        if url.path.startswith("/api/roon/cover/"):
+            m = re.fullmatch(r"/api/roon/cover/([0-9a-f]{16})\.jpg", url.path)
+            path = ROON.cover_file(m.group(1)) if m else None
+            if not path or not os.path.isfile(path):
+                return self.send_json({"error": "not_found"}, 404)
+            with open(path, "rb") as f:
+                png = f.read(4) == b"\x89PNG"
+            return self.send_file(path, "image/png" if png else "image/jpeg", "public, max-age=86400")
         if url.path == "/api/settings":
             return self.send_json(settings_view())
         if url.path == "/api/player/setup":
@@ -13164,6 +13607,12 @@ class Handler(BaseHTTPRequestHandler):
                 if not host:
                     return self.send_json({"error": "oppo_host:required"}, 400)
                 return self.send_json(probe_ip_control(host, str(body.get("oppo_ip_control") or "").strip()))
+            if url.path == "/api/roon":
+                try:
+                    ROON.configure(body if isinstance(body, dict) else {})
+                except ValueError as ex:
+                    return self.send_json({"error": str(ex)}, 400)
+                return self.send_json(ROON.view())
             if url.path == "/api/denon":
                 if not DENON:
                     return self.send_json({"error": "denon_not_configured"}, 400)
@@ -13327,6 +13776,8 @@ def main():
         log("Pi: MPD at %s:%d plays everything (the OPPO is its DAC)" % (PI.host, PI.port))
         PI.start()
         threading.Thread(target=RADIO.warm, daemon=True).start()
+    if ROON.cfg["enabled"]:
+        ROON.start()
     if TIDAL_ENABLED:
         log("Tidal: on | quality:", SETTINGS["tidal_quality"], "| cache:", SETTINGS["tidal_cache_dir"],
             "(share: %s, %d GB)" % (SETTINGS["tidal_cache_nfs"], SETTINGS["tidal_cache_gb"]))

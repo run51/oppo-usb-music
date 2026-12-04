@@ -29,6 +29,13 @@ path down to the OPPO's DAC, and drives the OPPO, the amplifier and the volume.
   Connect and UPnP renderers on the USB player play through the same chain.
 - **Roon**: optionally, the USB player also runs Roon Labs' Roon Bridge (downloaded from Roon at install time): it
   appears in Roon as an audio device, and what Roon plays shows up here as the source "Roon" in the signal chain.
+  Add the **Roon extension** (Settings › Roon, switch it on) and the page also shows what Roon plays (title, artist,
+  album, cover, position, "From Roon") and its buttons (play/pause, previous, next, stop, seek) drive Roon. The first
+  time, open Roon › Settings › Extensions and click **Enable** next to "OPPO USB Music"; the authorisation is kept.
+  The Core is found automatically on the network; when the server runs in a container (discovery does not cross a
+  bridge network), type the Core's address (`host` or `host:port`, 9330 on Roon 2) in Settings › Roon. The zone is the
+  output called "OPPO UDP-205 USB DAC 7.1" unless you pick another one. The first activation installs the community
+  `roonapi` library into the data folder (needs pip once).
 - **Installs itself.** On first opening, an assistant goes through the whole setup:
   - it finds the OPPO and the amplifier on your network and checks the OPPO's IP control;
   - it installs the OPPO's player patch, over the network when the player has SSH, or with a USB stick;
@@ -158,6 +165,7 @@ Installing the USB player from the app, and updates:
 - [MPD](https://www.musicpd.org/) and Maxim Anisiutkin's [SACD build](https://github.com/manisiutkin/MPD) (SACD
   and DVD-Audio disc images, DST), with this project's channel-layout patches.
 - [CamillaDSP](https://github.com/HEnquist/camilladsp) and its ALSA plugin.
+- [roonapi](https://github.com/pavoni/pyroon) (Apache-2.0), the Roon extension client.
 - [tidalapi](https://github.com/tamland/python-tidal), [Radio Browser](https://www.radio-browser.info/),
   [MusicBrainz](https://musicbrainz.org/), [ListenBrainz](https://listenbrainz.org/),
   [TheAudioDB](https://www.theaudiodb.com/), [LRCLIB](https://lrclib.net/).

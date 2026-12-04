@@ -3279,9 +3279,9 @@ details.su-dbg .su-copy { margin: 6px 12px 12px; height: 30px; padding: 0 12px; 
       NP.endless.hidden = !canEndless;
       NP.endless.setAttribute('aria-pressed', String(!!s.endless));
     }
-    var phone = !!(s.now && s.now.kind === 'renderer');
+    var phone = !!(s.now && s.now.kind === 'renderer' && !s.now.control);
     Array.prototype.forEach.call(NP.transport.children, function (b, i) { b.hidden = phone && i > 0 && i < 4; });   // a phone: stop only
-    NP.range.parentNode.hidden = phone;                          // live: no position
+    NP.range.parentNode.hidden = phone || !!(s.now && s.now.kind === 'renderer' && !s.now.duration);   // live: no position
     if (phone) return renderRendererNow(s);
     if (s.now && s.now.kind === 'tidal') return renderTidalNow(s);
     if (s.now && s.now.kind === 'radio') return renderRadioNow(s);
@@ -3797,6 +3797,18 @@ details.su-dbg .su-copy { margin: 6px 12px 12px; height: 30px; padding: 0 12px; 
   Object.assign(I18N.fr, { rmix_title: 'Radios et lecture infinie', rmix_help: 'Ce qui suit une radio à partir d’un titre, d’un album ou d’un artiste, et la lecture infinie (∞). Tidal continue d’enrichir le graphe de similarité quel que soit le choix.',
     rmix_label: 'Titres ajoutés', rmix_library: 'Bibliothèque seule', rmix_mix: 'Mélange : moitié bibliothèque, moitié Tidal', rmix_discover: 'Découverte : surtout Tidal, un peu de bibliothèque',
     rmix_no_tidal: 'Tidal n’est pas connecté : seuls des titres de la bibliothèque sont ajoutés pour l’instant.', rmix_saved: 'Enregistré.' });
+  Object.assign(I18N.en, { np_roon: 'From Roon', roon_title: 'Roon', roon_help: 'Shows what Roon plays on the USB player (title, cover, position) and drives its buttons. Needs the Roon Bridge on the USB player (set up above); after enabling, authorise “OPPO USB Music” in Roon › Settings › Extensions.',
+    roon_enable: 'Roon extension', roon_enable_help: 'Connect to the Roon Core as an extension.', roon_core: 'Roon Core address (optional)', roon_core_help: 'host or host:port (9330 on Roon 2). Empty: found automatically on the network; set it when the server runs in a container (discovery does not cross it).',
+    roon_zone: 'Zone of the OPPO', roon_zone_auto: 'Automatic (the “OPPO UDP-205 USB DAC 7.1” output)', roon_zone_help: 'The Roon output that plays on the USB player.',
+    roon_save: 'Save', roon_st_off: 'Off.', roon_st_installing: 'Installing the Roon library (once)…', roon_st_unavailable: 'The Roon library could not be installed (is pip available? see the log). Tried again every few minutes.',
+    roon_st_searching: 'Roon Core not found. Check the address, or that the Core is on.', roon_st_waiting: 'Waiting for authorisation: in Roon › Settings › Extensions, click Enable next to OPPO USB Music.',
+    roon_st_connected: 'Connected to $1 $2.', roon_st_nozone: 'No zone for the OPPO yet (the Roon Bridge output is not seen).' });
+  Object.assign(I18N.fr, { np_roon: 'Depuis Roon', roon_title: 'Roon', roon_help: 'Affiche ce que Roon joue sur le lecteur USB (titre, pochette, position) et pilote ses boutons. Demande le Roon Bridge sur le lecteur USB (installé plus haut) ; après l’activation, autoriser « OPPO USB Music » dans Roon › Réglages › Extensions.',
+    roon_enable: 'Extension Roon', roon_enable_help: 'Se connecter au Core Roon comme une extension.', roon_core: 'Adresse du Core Roon (facultatif)', roon_core_help: 'hôte ou hôte:port (9330 sur Roon 2). Vide : trouvé automatiquement sur le réseau ; à renseigner si le serveur tourne dans un conteneur (la découverte n’y passe pas).',
+    roon_zone: 'Zone de l’OPPO', roon_zone_auto: 'Automatique (la sortie « OPPO UDP-205 USB DAC 7.1 »)', roon_zone_help: 'La sortie Roon qui joue sur le lecteur USB.',
+    roon_save: 'Enregistrer', roon_st_off: 'Désactivé.', roon_st_installing: 'Installation de la bibliothèque Roon (une fois)…', roon_st_unavailable: 'La bibliothèque Roon n’a pas pu être installée (pip est-il disponible ? voir le journal). Nouvel essai toutes les quelques minutes.',
+    roon_st_searching: 'Core Roon introuvable. Vérifier l’adresse, ou que le Core est allumé.', roon_st_waiting: 'En attente d’autorisation : dans Roon › Réglages › Extensions, cliquer sur Activer à côté de OPPO USB Music.',
+    roon_st_connected: 'Connecté à $1 $2.', roon_st_nozone: 'Pas encore de zone pour l’OPPO (la sortie du Roon Bridge n’est pas vue).' });
   function artistRadio(artistId) {
     toast(t('starting_pi'));
     api('pi/radio', { artist: artistId }).then(function () { setTimeout(poll, 1500); setTimeout(poll, 6000); }).catch(function (e) { toast(errText(e), true); });
@@ -5238,6 +5250,37 @@ details.su-dbg .su-copy { margin: 6px 12px 12px; height: 30px; padding: 0 12px; 
           api('pi/radio-mix', { mix: rmixSel.value }).then(function (r) { rmixShow({ mix: r.mix, tidal: rmixTidal }); toast(t('rmix_saved')); })
             .catch(function (e) { toast(errText(e), true); });
         });
+      }
+
+      if (st.pi_host) {
+        // Roon (an extension of the Core: now playing and transport; saved at once, no restart)
+        box.appendChild(el('h2', { text: t('roon_title') }));
+        box.appendChild(el('div', { 'class': 'help', style: 'margin: -4px 0 12px', text: t('roon_help') }));
+        var roonOn = checkbox('s-roon-on', t('roon_enable'), t('roon_enable_help'), false);
+        var roonCore = field('s-roon-core', t('roon_core'), t('roon_core_help'), '', { inputmode: 'url', placeholder: '192.168.1.20:9330' });
+        var roonSel = el('select', { id: 's-roon-zone', 'class': 'select', style: 'max-width:none;height:44px;border-radius:12px' }, [el('option', { value: '', text: t('roon_zone_auto') })]);
+        var roonStatus = el('div', { 'class': 'result' });
+        box.append(roonOn, roonCore, el('div', { 'class': 'field' }, [el('label', { 'for': 's-roon-zone', text: t('roon_zone') }), roonSel, el('div', { 'class': 'help', text: t('roon_zone_help') })]));
+        box.appendChild(actions([btn(t('roon_save'), function () {
+          api('roon', { enabled: $('s-roon-on').checked, core: val('s-roon-core'), zone: roonSel.value }).then(function (r) { roonShow(r, true); toast(t('rmix_saved')); })
+            .catch(function (e) { toast(errText(e), true); });
+        })]));
+        box.appendChild(roonStatus);
+        function roonShow(r, form) {
+          if (form) { $('s-roon-on').checked = !!r.enabled; $('s-roon-core').value = r.core || ''; }
+          var keep = form ? r.zone : roonSel.value;
+          roonSel.textContent = '';
+          roonSel.appendChild(el('option', { value: '', text: t('roon_zone_auto') }));
+          (r.outputs || []).concat(keep && (r.outputs || []).indexOf(keep) < 0 ? [keep] : []).forEach(function (n) { roonSel.appendChild(el('option', { value: n, text: n })); });
+          roonSel.value = keep || '';
+          var key = 'roon_st_' + (r.status === 'connected' && !r.active ? 'nozone' : r.status);
+          result(roonStatus, r.status === 'connected' && !!r.active, I18N.en[key] ? t(key, r.coreName || '', r.coreVersion || '') : r.status);
+        }
+        function roonPoll(form) {
+          api('roon').then(function (r) { roonShow(r, form); }).catch(function () { /* the next try */ });
+        }
+        roonPoll(true);
+        var roonTimer = setInterval(function () { if (!document.body.contains(roonStatus)) clearInterval(roonTimer); else roonPoll(false); }, 3000);
       }
 
       // 2. The OPPO (the Pi's DAC, or the player)
@@ -7235,17 +7278,18 @@ details.su-dbg .su-copy { margin: 6px 12px 12px; height: 30px; padding: 0 12px; 
     NP.cover.hidden = false; NP.lyrics.hidden = true;
     NP.repeat.hidden = NP.shuffle.hidden = NP.lyricsBtn.hidden = true;
     NP.title.textContent = now.title || now.name || '';
-    var subKey = ['phone', now.artist, now.songAlbum].join('|');
-    if (NP.subKey !== subKey) { NP.subKey = subKey; NP.sub.textContent = [now.artist, now.songAlbum].filter(Boolean).join(' — ') || t('np_phone'); }
+    var subKey = ['phone', now.source, now.artist, now.songAlbum].join('|');
+    if (NP.subKey !== subKey) { NP.subKey = subKey; NP.sub.textContent = [now.artist, now.songAlbum].filter(Boolean).join(' — ') || t(now.source === 'roon' ? 'np_roon' : 'np_phone'); }
     var chips = [[now.name, 'acc'], now.device ? [now.device, ''] : null].filter(Boolean);
     var specsKey = chips.map(function (c) { return c[0]; }).join('|');
     if (NP.specsKey !== specsKey) { NP.specsKey = specsKey; NP.specs.replaceChildren.apply(NP.specs, chips.map(function (c) { return el('span', { 'class': 'chip' + (c[1] ? ' ' + c[1] : ''), text: c[0] }); })); }
     renderChain(s, { kind: 'renderer' });
     NP.specs.hidden = false;
     fitNow();
-    setProgress(s, 0);
-    NP.range.disabled = true;
-    NP.total.textContent = '';
+    var total = now.control && s.duration ? +s.duration : 0;     // Roon: its position and length (the seek works through the extension)
+    setProgress(s, total);
+    NP.range.disabled = !(total && now.seekable);
+    if (!total) NP.total.textContent = '';
     if (NP.sacd.firstChild) NP.sacd.textContent = '';
     NP.list.hidden = true; NP.listFor = null;
   }
@@ -7814,9 +7858,10 @@ details.su-dbg .su-copy { margin: 6px 12px 12px; height: 30px; padding: 0 12px; 
     if (!active) return;
     var a = s.now && ALBUMS[s.now.album], ext = s.info || null;
     var ta = !a && s.now && s.now.kind === 'tidal' ? (s.album || { title: s.now.title, artist: s.now.artist }) : null;
-    var phone = !!(s.now && s.now.kind === 'renderer');
+    var rend = !!(s.now && s.now.kind === 'renderer');
+    var phone = rend && !s.now.control;
     var mvol = volCtl(s);
-    var key = [a ? a.id : ta ? 'tidal:' + (ta.id || '') : s.now && (s.now.kind === 'radio' || phone) ? s.now.kind + ':' + (s.now.art || '') : '', s.title, s.signal, s.track, mvol ? mvol.control + (mvol.available ? '+' : '-') + mvol.max : ''].join('|');
+    var key = [a ? a.id : ta ? 'tidal:' + (ta.id || '') : s.now && (s.now.kind === 'radio' || rend) ? s.now.kind + ':' + (s.now.art || '') : '', s.title, s.signal, s.track, mvol ? mvol.control + (mvol.available ? '+' : '-') + mvol.max : ''].join('|');
     if (m.getAttribute('data-key') !== key) {
       m.setAttribute('data-key', key);
       m.textContent = '';
@@ -7843,7 +7888,7 @@ details.su-dbg .su-copy { margin: 6px 12px 12px; height: 30px; padding: 0 12px; 
       m.append(
         el('div', { onclick: open }, [a ? coverEl(a.id, a.title, 300) : ta ? tcover(null, ta.title || title, { src: tsrc ? tsrc + '?s=300' : null })
           : s.now && s.now.kind === 'radio' ? tcover(null, title, { src: s.now.art || (s.now.station || {}).logo || null })
-          : phone ? tcover(null, title, { src: s.now.art || null }) : el('div', { 'class': 'cv' }, [el('span', { 'class': 'ini', text: '♪' })])]),
+          : rend ? tcover(null, title, { src: s.now.art || null }) : el('div', { 'class': 'cv' }, [el('span', { 'class': 'ini', text: '♪' })])]),
         el('div', { 'class': 'm-text', onclick: open }, [el('div', { 'class': 'm-title', text: title }), el('div', { 'class': 'm-sub', text: sub })]),
         el('div', { 'class': 'm-wide m-center' }, [
           el('div', { 'class': 'm-transport' }, phone ? [toggleBtn('big')] : [btn('stop', t('stop'), function () { if (NP) NP.stopAsked = Date.now(); sendKey('stop'); }, 'stop'),
