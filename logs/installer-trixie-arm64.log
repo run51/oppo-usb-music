@@ -1,0 +1,46 @@
+Unable to find image 'debian:trixie' locally
+trixie: Pulling from library/debian
+6bf9dd8e528e: Pulling fs layer
+6bf9dd8e528e: Verifying Checksum
+6bf9dd8e528e: Download complete
+6bf9dd8e528e: Pull complete
+Digest: sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2
+Status: Downloaded newer image for debian:trixie
+
+[1m== Checking this computer[0m
+   Debian GNU/Linux 13 (trixie), arm64
+[33m   ! the OPPO's USB DAC (card O71) is not seen now: switch the OPPO on, on its USB DAC input; the install goes on[0m
+
+[1m== Installing the packages[0m
+   done
+[33m   ! OPPO USB Music does not answer at http://127.0.0.1:9 (the install goes on)[0m
+
+[1m== Mounting the music share (nfs://127.0.0.1/music), read only[0m
+[33m   ! the share could not be mounted now (see /var/log/oppo-usb-music-install.log); it is in /etc/fstab and mounted on first use[0m
+
+[1m== MPD with SACD disc images[0m
+   installed: Music Player Daemon 0.25 (4dd6e883d+), package 0.25+oppo.11bb8bf685~trixie
+
+[1m== The agent (port 8095)[0m
+
+[1m== CamillaDSP 4.1.3 and its ALSA plugin[0m
+   CamillaDSP 4.1.3 (05e9cfc)
+   plugin in /usr/lib/aarch64-linux-gnu/alsa-lib, ALSA device "camilladsp"
+
+[1m== AirPlay (shairport-sync)[0m
+
+[1m== Spotify Connect (raspotify)[0m
+
+[1m== UPnP renderer (upmpdcli)[0m
+
+[1m== Starting[0m
+   MPD: running (?)
+[33m   ! the agent does not answer: journalctl -u oppo-pi-agent[0m
+
+[1m== Done[0m
+   OPPO USB Music finds this player by itself (Settings > USB player); its address: 6f001b729647.local or 172.17.0.2.
+   The libraries you tick there are linked into MPD's music folder by the agent and indexed by themselves.
+[33m   ! something did not start: see above and /var/log/oppo-usb-music-install.log[0m
+   USB player 1.0.23-beta
+mpd-sacd-oppo 0.25+oppo.11bb8bf685~trixie
+INSTALLER-OK
