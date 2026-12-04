@@ -2,10 +2,14 @@
 """oppo-pi-agent: who plays on the OPPO's USB DAC input from the Pi, and handing it over.
 
 The USB link to the OPPO takes one player at a time (bit-perfect: nothing is mixed): MPD (OPPO USB Music), AirPlay
-(shairport-sync), Spotify Connect (librespot / raspotify) and Tidal Connect. The last one started takes the DAC:
+(shairport-sync), Spotify Connect (librespot / raspotify), Tidal Connect and Roon (Roon Bridge's RAATServer). The last one
+started takes the DAC:
   - a renderer about to play (its hook calls POST /event {source, event: "start"}): MPD is stopped, or the renderer
     holding the DAC is restarted (its session drops), then the hook returns and the renderer opens the DAC;
-  - OPPO USB Music about to play with MPD: POST /release {for: "mpd"} frees the DAC the same way.
+  - OPPO USB Music about to play with MPD: POST /release {for: "mpd"} frees the DAC the same way;
+  - Roon has no hook: RAATServer opens the DAC when a Roon zone plays, and the agent sees it as the owner (source
+    "roon", with the stream's format from hw_params). Roon Bridge is stopped ("parked") whenever anything else takes the
+    DAC, so that Roon can never hit a busy device, and started again once the DAC has been idle for a few seconds.
 OPPO USB Music is told of every change (POST <OPPO_MUSIC_URL>/api/pi/source) so it wakes the OPPO, sets its USB input
 and the amplifier's, and shows what plays; it can also ask GET /status. AirPlay's titles and cover come from
 shairport-sync's metadata pipe, Spotify's from librespot's events; Tidal Connect taken when a phone connects to it.
@@ -34,11 +38,15 @@ try:
 except OSError:
     VERSION = None
 UNITS = {"airplay": "shairport-sync", "spotify": "raspotify", "tidal": "tidal-connect"}
-COMMS = {"mpd": "mpd", "shairport-sync": "airplay", "librespot": "spotify", "tidal_connect_a": "tidal"}
-NAMES = {"mpd": "MPD", "airplay": "AirPlay", "spotify": "Spotify Connect", "tidal": "Tidal Connect", "upnp": "UPnP"}
+COMMS = {"mpd": "mpd", "shairport-sync": "airplay", "librespot": "spotify", "tidal_connect_a": "tidal", "RAATServer": "roon"}
+NAMES = {"mpd": "MPD", "airplay": "AirPlay", "spotify": "Spotify Connect", "tidal": "Tidal Connect", "upnp": "UPnP", "roon": "Roon"}
+ROON_DIR = "/opt/RoonBridge"                 # Roon Labs' installer puts Roon Bridge here (service: roonbridge)
+ROON_PARKED = "/run/oppo-pi-agent-roon-parked"   # present while we keep Roon Bridge stopped (survives an agent restart)
+ROON_IDLE = 8                                # seconds the DAC stays free before Roon Bridge is started again
+HW_PARAMS = "/proc/asound/%s/pcm0p/sub0/hw_params" % CONF["CARD"]
 
 lock = threading.Lock()
-state = {"source": None, "since": 0, "renderers": {k: {"active": False, "meta": {}} for k in ("airplay", "spotify", "tidal")}}
+state = {"source": None, "since": 0, "renderers": {k: {"active": False, "meta": {}} for k in ("airplay", "spotify", "tidal", "roon")}}
 covers = {}                                  # source -> (content type, bytes)
 
 
@@ -47,7 +55,7 @@ def log(*a):
 
 
 def owner():
-    """Who has the DAC open: "mpd", "airplay", "spotify", "tidal", "other", or None."""
+    """Who has the DAC open: "mpd", "airplay", "spotify", "tidal", "roon", "other", or None."""
     try:
         text = open(STATUS).read()
     except OSError:
@@ -105,12 +113,16 @@ def ensure_libraries(names):
 
 def free_for(newcomer):
     """Frees the DAC for newcomer: stops MPD, or restarts the renderer holding it; waits until it is closed."""
+    if newcomer != "roon":
+        roon_park()                          # Roon Bridge steps aside whoever comes (it also drops a Roon session playing)
     holder = owner()
     if holder in (None, newcomer):
         return holder
     log("DAC held by", holder, "-> freed for", newcomer)
     try:
-        if holder == "mpd":
+        if holder == "roon":
+            pass                             # parked just above: RAATServer is gone, the DAC closes
+        elif holder == "mpd":
             mpd("stop")
         elif holder in UNITS:
             subprocess.run(["systemctl", "restart", UNITS[holder]], timeout=15, check=False)
@@ -123,6 +135,85 @@ def free_for(newcomer):
             break
         time.sleep(0.1)
     return holder
+
+
+def roon_present():
+    return os.path.exists(ROON_DIR + "/start.sh")
+
+
+def roon_park():
+    """Stops Roon Bridge (a Roon zone playing on it ends; the device leaves Roon's list until it is back) so that nobody
+    meets a DAC Roon holds, and Roon never finds it busy. Started again by roon_watch once the DAC has been idle."""
+    if not roon_present() or os.path.exists(ROON_PARKED):
+        return False
+    try:
+        if subprocess.run(["systemctl", "is-active", "--quiet", "roonbridge"], timeout=5).returncode != 0:
+            return False
+        log("Roon Bridge stopped: the DAC is wanted by another player")
+        open(ROON_PARKED, "w").close()
+        subprocess.run(["systemctl", "stop", "roonbridge"], timeout=30, check=False)
+    except (OSError, subprocess.SubprocessError) as ex:
+        log("Roon Bridge not stopped:", ex)
+        return False
+    with lock:
+        state["renderers"]["roon"]["active"] = False
+        if state["source"] == "roon":
+            state["source"] = None
+    return True
+
+
+def roon_unpark():
+    try:
+        os.remove(ROON_PARKED)
+    except OSError:
+        pass
+    log("DAC idle: Roon Bridge started again")
+    subprocess.run(["systemctl", "start", "roonbridge"], timeout=30, check=False)
+
+
+def roon_params():
+    """The stream Roon plays, as ALSA opened it: {format, rate, channels} (hw_params of the DAC's playback substream)."""
+    try:
+        text = open(HW_PARAMS).read()
+    except OSError:
+        return {}
+    got = dict(re.findall(r"^(\w+):\s*(\S+)", text, re.M))
+    try:
+        return {"format": got["format"], "rate": int(got["rate"].split()[0]), "channels": int(got["channels"])}
+    except (KeyError, ValueError):
+        return {}
+
+
+def roon_watch():
+    """Roon has no hook: RAATServer owning the DAC is a Roon zone playing (its stream's format is read from ALSA); it
+    leaving (debounced: a format change between two tracks reopens the device) is the end. After a parking, Roon Bridge
+    starts again once the DAC has been idle ROON_IDLE seconds."""
+    away = idle = 0
+    seen = {}
+    while True:
+        time.sleep(1)
+        try:
+            o = owner()
+            if o == "roon":
+                away = 0
+                params = roon_params()
+                if not state["renderers"]["roon"]["active"]:
+                    event("roon", "start", params or None)
+                    seen = params
+                elif params and params != seen:
+                    seen = params
+                    event("roon", "meta", params)
+            elif state["renderers"]["roon"]["active"]:
+                away += 1
+                if away >= 3:
+                    event("roon", "stop")
+                    away = 0
+            idle = idle + 1 if (o is None and os.path.exists(ROON_PARKED)) else 0
+            if idle >= ROON_IDLE:
+                idle = 0
+                roon_unpark()
+        except Exception as ex:              # noqa: BLE001 - the watch goes on
+            log("roon watch:", ex)
 
 
 def notify():
@@ -868,6 +959,7 @@ if __name__ == "__main__":
     threading.Thread(target=airplay_metadata, daemon=True).start()
     threading.Thread(target=tidal_watch, daemon=True).start()
     threading.Thread(target=owner_watch, daemon=True).start()
+    threading.Thread(target=roon_watch, daemon=True).start()
     threading.Thread(target=hello, daemon=True).start()
     log("oppo-pi-agent on port", CONF["PORT"], "DAC", CONF["CARD"], "OPPO USB Music", CONF.get("OPPO_MUSIC_URL") or "-")
     ThreadingHTTPServer(("0.0.0.0", int(CONF["PORT"])), Handler).serve_forever()

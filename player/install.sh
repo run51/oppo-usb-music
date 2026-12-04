@@ -9,7 +9,8 @@
 #   - the music share, read only, where OPPO USB Music's libraries are (NFS or SMB);
 #   - the agent (port 8095), which hands the DAC over between MPD and the renderers and tells the server;
 #   - CamillaDSP and its ALSA plugin (parametric EQ, upsampling), unless --no-dsp;
-#   - optional renderers: AirPlay (--airplay), Spotify Connect (--spotify), UPnP (--upnp).
+#   - optional renderers: AirPlay (--airplay), Spotify Connect (--spotify), UPnP (--upnp);
+#   - optional Roon output: Roon Labs' Roon Bridge (--roon), downloaded from Roon's own server (never bundled).
 # Run it again to update or to add a renderer: what is already there is kept or refreshed.
 #
 # Options:
@@ -19,6 +20,8 @@
 #   --name NAME        the name AirPlay, Spotify and UPnP show (default: OPPO UDP-205)
 #   --airplay --spotify --upnp   the renderers to install
 #   --no-airplay --no-spotify --no-upnp   a renderer off (with --reuse: switched off and left installed)
+#   --roon             Roon Bridge: the player becomes a Roon audio device (its name is set in Roon)
+#   --no-roon          Roon Bridge off: removed again if this installer put it there
 #   --no-dsp           no CamillaDSP
 #   --mpd-deb FILE     install this MPD package (made by mpd-deb.sh) instead of downloading it
 #   --reuse            the options of the last install (an update); the options given replace them
@@ -29,7 +32,7 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 ARGS="$*"                       # for the log (the options are read below)
 LOG=/var/log/oppo-usb-music-install.log
-SERVER="" MUSIC="" SMB_USER="" NAME="OPPO UDP-205" AIRPLAY=0 SPOTIFY=0 UPNP=0 DSP=1 YES=0 MPD_DEB=""
+SERVER="" MUSIC="" SMB_USER="" NAME="OPPO UDP-205" AIRPLAY=0 SPOTIFY=0 UPNP=0 ROON=0 DSP=1 YES=0 MPD_DEB=""
 MOUNT=/mnt/music MPD_USER=mpd CARD=O71
 CAMILLA_VERSION=4.1.3
 ALSA_CDSP_REV=1a1b0a3e452f87372881ffaa9391a11d0ff6d541
@@ -38,6 +41,9 @@ CONF_DIR=/etc/oppo-usb-music
 # this player's version: VERSION in the bundle the app sends, else the server's, next to it in the repository
 PLAYER_VERSION=$(cat "$HERE/VERSION" 2>/dev/null || sed -n 's/^VERSION = "\(.*\)"$/\1/p' "$HERE/../server/server.py" 2>/dev/null)
 PLAYER_VERSION=${PLAYER_VERSION:-unknown}
+# Roon Bridge as the last install left it (a --no-roon removes it only when this installer had put it there)
+PREV_ROON=$(sed -n 's/^ROON=//p' "$CONF_DIR/install.conf" 2>/dev/null | tail -1) || true
+ROON_URL=${ROON_URL:-https://download.roonlabs.net/builds}   # Roon Labs' own download server
 
 # say STEP TITLE: a step; with OUM_STEPS=1 (the app runs the install) also a line the app reads
 say()  { local id=$1; shift; [ "${OUM_STEPS:-}" = 1 ] && echo "@@step $id"
@@ -63,13 +69,15 @@ while [ $# -gt 0 ]; do
     --airplay) AIRPLAY=1 ;;
     --spotify) SPOTIFY=1 ;;
     --upnp) UPNP=1 ;;
+    --roon) ROON=1 ;;
     --no-airplay) AIRPLAY=0 ;;
     --no-spotify) SPOTIFY=0 ;;
     --no-upnp) UPNP=0 ;;
+    --no-roon) ROON=0 ;;
     --no-dsp) DSP=0 ;;
     --mpd-deb) MPD_DEB=${2:-}; shift ;;
     --yes) YES=1 ;;
-    -h|--help) sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown option $1 (see --help)" ;;
   esac
   shift
@@ -347,6 +355,38 @@ if [ "$UPNP" = 1 ]; then
   sed -i "s|^#\?\s*friendlyname\s*=.*|friendlyname = $SED_NAME|; s/^#\?\s*mpdhost\s*=.*/mpdhost = localhost/; s/^#\?\s*mpdport\s*=.*/mpdport = 6600/; s/^#\?\s*checkcontentformat\s*=.*/checkcontentformat = 0/" /etc/upmpdcli.conf
   systemctl enable upmpdcli >/dev/null 2>&1
 fi
+# Roon Bridge (RAATServer): Roon Labs' own installer, downloaded here, never bundled. It installs /opt/RoonBridge and a
+# systemd service "roonbridge" (as root; its identity and settings in /var/roon, kept when it is removed).
+if [ "$ROON" = 1 ]; then
+  say roon "Roon Bridge (Roon audio device)"
+  case "$DEB_ARCH" in arm64) ROON_ARCH=armv8 ;; amd64) ROON_ARCH=x64 ;; esac
+  if [ -x /opt/RoonBridge/start.sh ] && systemctl cat roonbridge.service >/dev/null 2>&1; then
+    info "already installed: Roon Bridge $(cat /opt/RoonBridge/VERSION 2>/dev/null | tr '\n' ' ')"
+  else
+    # what Roon's check.sh asks for: bzip2 (unpacking), libasound2, libstdc++, ICU (the name of its package follows the release)
+    ICU=$(apt-cache search --names-only '^libicu[0-9]+$' 2>/dev/null | awk '{print $1}' | sort -V | tail -1) || true
+    ASND=$(apt-cache search --names-only '^libasound2t64$' 2>/dev/null | awk '{print $1}')
+    apt-get install -y -qq --no-install-recommends bzip2 libstdc++6 "${ASND:-libasound2}" ${ICU:-libicu-dev} >>"$LOG" 2>&1 \
+      || die "the packages Roon Bridge needs did not install (see $LOG)"
+    TMP=$(mktemp -d)
+    curl -fsSL -o "$TMP/roonbridge-installer.sh" "$ROON_URL/roonbridge-installer-linux$ROON_ARCH.sh" \
+      || { rm -rf "$TMP"; die "Roon Bridge's installer could not be downloaded from $ROON_URL"; }
+    # the installer asks "install?" (and "delete /opt/RoonBridge?" if a broken one is there): yes to both
+    (cd "$TMP" && printf 'y\ny\n' | bash ./roonbridge-installer.sh >>"$LOG" 2>&1) \
+      || { rm -rf "$TMP"; die "Roon Bridge's installer failed (see $LOG)"; }
+    rm -rf "$TMP"
+    info "installed: Roon Bridge $(cat /opt/RoonBridge/VERSION 2>/dev/null | tr '\n' ' ')"
+  fi
+  systemctl is-active --quiet roonbridge && info "roonbridge: running; in Roon: Settings > Audio, enable the device named after this computer" \
+    || warn "roonbridge is not running: journalctl -u roonbridge"
+elif [ "$PREV_ROON" = 1 ] && [ -d /opt/RoonBridge ]; then
+  # turned off since: removed as Roon's own uninstaller does (service and /opt/RoonBridge), /var/roon kept for a return
+  systemctl disable --now roonbridge >/dev/null 2>&1 || true
+  rm -f /etc/systemd/system/roonbridge.service
+  rm -rf /opt/RoonBridge
+  systemctl daemon-reload
+  info "roonbridge: removed (/var/roon kept)"
+fi
 # a renderer turned off since (Settings › USB player): its service stopped, its package left in place
 for pair in "AIRPLAY shairport-sync" "SPOTIFY raspotify" "UPNP upmpdcli"; do
   set -- $pair
@@ -361,7 +401,7 @@ say start "Starting"
 install -d "$CONF_DIR"
 {
   echo "# OPPO USB Music: the options of the last install (install.sh --reuse)"
-  for v in SERVER MUSIC SMB_USER NAME AIRPLAY SPOTIFY UPNP DSP; do printf '%s=%q\n' "$v" "${!v}"; done
+  for v in SERVER MUSIC SMB_USER NAME AIRPLAY SPOTIFY UPNP ROON DSP; do printf '%s=%q\n' "$v" "${!v}"; done
 } >"$CONF_DIR/install.conf"
 echo "$PLAYER_VERSION" >"$CONF_DIR/version"
 systemctl daemon-reload

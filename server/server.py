@@ -3026,7 +3026,7 @@ class TvScene:
         dsd = (pi.get("codec") or "").upper() == "DSD"
         src = " ".join(x for x in (pi.get("file") or "", ("%s bits" % pi["bits"]) if pi.get("bits") else "", rate(pi.get("rate"), dsd), pi.get("channels") or "") if x)
         chs = pi.get("channels") or ""                  # the stream the USB player sends carries these channels
-        usb = " ".join(x for x in ("MPD · " + (pi.get("codec") or ""), chs) if x) if pi else ""
+        usb = " ".join(x for x in ((pi.get("via") or "MPD") + " · " + (pi.get("codec") or ""), chs) if x) if pi else ""   # via: a renderer (AirPlay, Roon…)
         # what the DAC's USB receiver takes: its own DSD name (DSD64, DSD128…), as the web page shows it, else PCM and the rate
         # (seen on the TV: a rate computed from the USB frames read "DSD2")
         if dac.get("usbDsd"):
@@ -6246,11 +6246,12 @@ class PiPlayer:
     follows what plays: its multichannel analog input for more than two channels, its stereo (XLR) input for two; its
     volume is never touched. MPD's database is only updated while nothing plays (an update can stop the current song).
     Phones play through the Pi too: AirPlay, Spotify Connect, Tidal Connect (renderers next to MPD; Android casts over
-    UPnP to upmpdcli, which drives MPD). oppo-pi-agent on the Pi (port 8095) hands the DAC over between them and MPD and
+    UPnP to upmpdcli, which drives MPD), and Roon (Roon Bridge on the Pi: the agent sees RAATServer open the DAC and
+    reports source "roon", with the stream's format). oppo-pi-agent on the Pi (port 8095) hands the DAC over between them and MPD and
     tells this service (POST /api/pi/source); a renderer taking it wakes the OPPO (USB input) and the Denon (stereo
     input); MPD about to play has the agent free the DAC first."""
     USB_INPUT = 5
-    RENDERERS = ("airplay", "spotify", "tidal")
+    RENDERERS = ("airplay", "spotify", "tidal", "roon")
     ISO_TRACK = re.compile(r"^(?P<image>.+)/(?P<area>MC|2C)_AUDIO__TRACK(?P<n>\d{3})\.iso$")
     STATES = {"play": "PLAY", "pause": "PAUSE", "stop": "STOP"}
 
@@ -6434,6 +6435,30 @@ class PiPlayer:
             threading.Thread(target=self.renderer_chain, daemon=True).start()
         elif before and not now:
             log("Pi: %s left the DAC" % (before[1].get("name") or before[0]))
+
+    @staticmethod
+    def roon_chain(meta, dac, name):
+        """The signal chain of a Roon zone playing on the Pi: the stream as ALSA opened it (the agent reads hw_params:
+        {format, rate, channels}), the OPPO's USB receiver as usual. A raw DSD format (DSD_U32_BE...) is native DSD; PCM
+        while the receiver reports DSD is DoP. Roon's own processing (DSP, upsampling) is not visible from here: the
+        verdict says the USB link carries what the receiver got, not that Roon did not change the file."""
+        fmt, hz = str(meta.get("format") or ""), meta.get("rate")
+        ch = meta.get("channels")
+        mode = ((dac or {}).get("mode") or "").upper()
+        raw = re.match(r"^DSD_U(8|16|32)", fmt)
+        word = int(raw.group(1)) if raw else None
+        bits = None
+        if word and hz:                       # raw DSD: one sample word carries 8, 16 or 32 DSD bits per channel
+            codec, rate, file = "DSD", hz * word, None
+        elif mode == "DSD" and hz:            # PCM frames while the receiver reads DSD: DoP (16 DSD bits per PCM frame)
+            codec, rate, file = "DSD", hz * 16, "DoP"
+        else:
+            codec, rate, file = "PCM", hz or (dac or {}).get("usbRate"), "PCM"
+            m = re.match(r"^S(\d+)", fmt)
+            bits = int(m.group(1)) if m else None
+        return {"pi": {"codec": codec, "rate": rate, "bits": bits, "channels": channel_label(ch) or "2.0", "file": file, "via": name,
+                       "dop": file == "DoP"},
+                "dac": dac, "verdict": "native" if mode else "pending"}
 
     def renderer_chain(self):
         """A phone plays through a renderer: the OPPO on, on its USB input; the Denon on, on its stereo input."""
@@ -7566,6 +7591,8 @@ class PiPlayer:
             out["chain"] = {"pi": {"codec": "PCM", "rate": rate, "bits": 16 if src in ("airplay", "spotify") else None, "channels": "2.0",
                                    "file": {"airplay": "ALAC", "spotify": "Ogg Vorbis", "tidal": "FLAC"}.get(src, "PCM"), "via": name},
                             "dac": dac, "verdict": ("native" if mode == "PCM" else "converted") if mode else "pending"}
+            if src == "roon":
+                out["chain"] = self.roon_chain(meta, dac, name)
         elif radio:
             name = radio.get("name") or song.get("Name") or song.get("file")
             raw = (song.get("Title") or "").strip()
@@ -10656,6 +10683,9 @@ def scan_host(ip):
             "system": system, "banner": banner[:80]}
 
 
+PLAYER_RENDERERS = ("airplay", "spotify", "upnp", "roon")   # the USB player's optional services (install.sh --<name>)
+
+
 class PlayerSetup:
     """The settings page's assistant that installs a USB player: finds the computers that answer SSH, logs in with the
     user and password chosen in Raspberry Pi Imager, checks the computer, finds the music share (the player itself
@@ -10667,7 +10697,7 @@ class PlayerSetup:
     password = None
     log_lines = collections.deque(maxlen=400)
 
-    STEP_IDS = ["check", "packages", "share", "mpd", "agent", "dsp", "airplay", "spotify", "upnp", "start", "done"]
+    STEP_IDS = ["check", "packages", "share", "mpd", "agent", "dsp", "airplay", "spotify", "upnp", "roon", "start", "done"]
 
     @classmethod
     def view(cls):
@@ -10878,7 +10908,7 @@ rmdir "$d"
         if not PLAYER_DIR:
             return cls.set(phase="failed", error="no_player_files", at="install")
         steps = ["check", "packages", "share", "mpd", "agent"] + (["dsp"] if opts.get("dsp", True) else []) + \
-                [x for x in ("airplay", "spotify", "upnp") if opts.get(x)] + ["start", "done"]
+                [x for x in PLAYER_RENDERERS if opts.get(x)] + ["start", "done"]
         cls.log_lines.clear()
         cls.set(phase="installing", error=None, steps=steps, step=None, done_steps=[], started=time.time(), step_times={})
         threading.Thread(target=cls._install, args=(client, password, host, opts, False), daemon=True).start()
@@ -10919,12 +10949,12 @@ rmdir "$d"
             sftp.close()
             changes = opts.get("changes") or {}
             args = ["--reuse"] + (["--name", str(changes["name"])] if changes.get("name") else []) + \
-                ["--%s%s" % ("" if changes[x] else "no-", x) for x in ("airplay", "spotify", "upnp") if x in changes] if update else [
+                ["--%s%s" % ("" if changes[x] else "no-", x) for x in PLAYER_RENDERERS if x in changes] if update else [
                 "--server", opts["server"], "--music", opts["music"], "--name", opts.get("name") or "OPPO UDP-205"]
             if not update:
                 if opts.get("smb_user"):
                     args += ["--smb-user", opts["smb_user"]]
-                args += ["--" + x for x in ("airplay", "spotify", "upnp") if opts.get(x)]
+                args += ["--" + x for x in PLAYER_RENDERERS if opts.get(x)]
                 if not opts.get("dsp", True):
                     args.append("--no-dsp")
             script = (secret + "set -e; D=/usr/local/src/oppo-usb-music; rm -rf \"$D\"; mkdir -p \"$D\"; "
@@ -10945,7 +10975,7 @@ rmdir "$d"
                     saved["name"] = changes["name"]
             if not update:
                 saved.update({"user": cls.state.get("user"), "updates": False,
-                              "options": {k: opts.get(k) for k in ("music", "name", "airplay", "spotify", "upnp", "dsp")}})
+                              "options": {k: opts.get(k) for k in ("music", "name") + PLAYER_RENDERERS + ("dsp",)}})
                 if opts.get("updates"):
                     try:
                         pub = Ssh.app_key()
@@ -10992,7 +11022,7 @@ rmdir "$d"
     # -- updates of an installed player
     @classmethod
     def update_player(cls, bundle=None, version=None, password=None, wait=False, changes=None):
-        """changes: {airplay, spotify, upnp: bool, name: str} (Settings › USB player): the same install again with
+        """changes: {airplay, spotify, upnp, roon: bool, name: str} (Settings › USB player): the same install again with
         them (a renderer switched off is stopped, its package left)."""
         saved = read_json_file(PLAYER_FILE, {}) or {}
         if not saved.get("host"):
@@ -11007,7 +11037,7 @@ rmdir "$d"
             raise RuntimeError("password_needed")
         o = dict(saved.get("options") or {}, **(changes or {}))
         steps = ["check", "packages", "share", "mpd", "agent"] + (["dsp"] if o.get("dsp", True) is not False else []) + \
-                [x for x in ("airplay", "spotify", "upnp") if o.get(x)] + ["start", "done"]
+                [x for x in PLAYER_RENDERERS if o.get(x)] + ["start", "done"]
         cls.log_lines.clear()
         cls.set(phase="updating", error=None, steps=steps, step=None, done_steps=[], started=time.time(), step_times={},
                 host=saved["host"])
@@ -11130,7 +11160,7 @@ class Updates:
                 "player": {"version": pv, "host": saved.get("host") or SETTINGS["pi_host"] or None,
                            "installed_by_app": bool(saved.get("host")), "key": bool(saved.get("updates")),
                            "behind": player_behind,
-                           "options": {k: (saved.get("options") or {}).get(k) for k in ("airplay", "spotify", "upnp")} | {
+                           "options": {k: (saved.get("options") or {}).get(k) for k in PLAYER_RENDERERS} | {
                                "name": saved.get("name") or (saved.get("options") or {}).get("name") or "OPPO UDP-205"}},
                 "job": dict(cls.job), "setup": {k: PlayerSetup.state.get(k) for k in ("phase", "step", "steps", "done_steps", "error")},
                 "oppo_patch": dict(OppoPatch.view(), oppo=bool(OPPO_HOST))}
@@ -12905,7 +12935,7 @@ class Handler(BaseHTTPRequestHandler):
             PlayerSetup.install({"server": server, "music": music, "name": name,
                                  "smb_user": str(body.get("smb_user") or ""), "smb_password": str(body.get("smb_password") or ""),
                                  "airplay": bool(body.get("airplay")), "spotify": bool(body.get("spotify")),
-                                 "upnp": bool(body.get("upnp")), "dsp": body.get("dsp", True) is not False,
+                                 "upnp": bool(body.get("upnp")), "roon": bool(body.get("roon")), "dsp": body.get("dsp", True) is not False,
                                  "updates": bool(body.get("updates"))})
             return self.send_json(PlayerSetup.view())
         if action == "reset":
@@ -12922,7 +12952,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"error": "playing"}, 409)
             changes = None
             if action == "options":               # Settings › USB player: its renderers and its name, without reinstalling
-                changes = {x: bool(body.get(x)) for x in ("airplay", "spotify", "upnp") if x in body}
+                changes = {x: bool(body.get(x)) for x in PLAYER_RENDERERS if x in body}
                 if "name" in body:
                     name = re.sub(r"[\x00-\x1f\"`$\\]", "", str(body.get("name") or "")).strip()[:40]
                     if name:

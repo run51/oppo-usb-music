@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- The USB player can be a Roon output: a new option Roon (Roon Bridge), in the assistant and in Settings › USB player, installs Roon Labs' own Roon Bridge on the player (downloaded from Roon at install time, never bundled; removed when the option is turned off). The player then appears in Roon › Settings › Audio. The player's agent sees Roon open the DAC and reports the source "Roon": the app stops its own queue, switches the OPPO to its USB input, and shows "Roon" with the stream's format (PCM rate and channels, native DSD or DoP) in the signal chain and on the TV page. The newest player wins: Roon Bridge is stopped when MPD, AirPlay, Spotify or Tidal take the DAC, and started again when it is idle. The USB player needs an update (agent and installer); the Android app is unchanged
+<!-- fr
+- Le lecteur USB peut être une sortie Roon : une nouvelle option Roon (Roon Bridge), dans l'assistant et dans Réglages › Lecteur USB, installe sur le lecteur le Roon Bridge officiel de Roon Labs (téléchargé chez Roon à l'installation, jamais inclus ; retiré quand l'option est désactivée). Le lecteur apparaît alors dans Roon › Réglages › Audio. L'agent du lecteur voit Roon ouvrir le DAC et signale la source « Roon » : l'app arrête sa propre file, bascule l'OPPO sur son entrée USB, et affiche « Roon » avec le format du flux (fréquence et canaux PCM, DSD natif ou DoP) dans la chaîne du signal et sur la page TV. Le dernier arrivé gagne : Roon Bridge est arrêté quand MPD, AirPlay, Spotify ou Tidal prennent le DAC, et redémarré quand il est libre. Le lecteur USB doit être mis à jour (agent et installateur) ; l'application Android ne change pas
+-->
+
 ## 1.0.22-beta — 2026-12-03
 
 - The player's TV page (player patch 1.5): going up from the page onto any tab opens that section after half a second, as when moving along the tabs (OK was needed); the USB player and USB DAC chips show the number of channels

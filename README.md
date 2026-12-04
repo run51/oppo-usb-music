@@ -27,6 +27,8 @@ path down to the OPPO's DAC, and drives the OPPO, the amplifier and the volume.
   or off in one tap; Pure Audio; the OPPO's remote.
 - **Phones**: the Android app adds lock-screen controls and the phone's **volume keys**. Optional AirPlay, Spotify
   Connect and UPnP renderers on the USB player play through the same chain.
+- **Roon**: optionally, the USB player also runs Roon Labs' Roon Bridge (downloaded from Roon at install time): it
+  appears in Roon as an audio device, and what Roon plays shows up here as the source "Roon" in the signal chain.
 - **Installs itself.** On first opening, an assistant goes through the whole setup:
   - it finds the OPPO and the amplifier on your network and checks the OPPO's IP control;
   - it installs the OPPO's player patch, over the network when the player has SSH, or with a USB stick;
