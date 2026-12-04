@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.26-beta — 2026-12-04
+
+- Roon: the full-screen player shows the cover (only the mini player did); the signal chain's DAC column tells the number of channels (DAC ES9038 · 7.1 ch), and with Roon the source column reads "Roon" (its API gives the stream, not the file)
+- The USB player's agent and the Android app are unchanged
+<!-- fr
+- Roon : le lecteur plein écran affiche la pochette (seul le mini-lecteur le faisait) ; la colonne DAC de la chaîne du signal indique le nombre de canaux (DAC ES9038 · 7.1 ch), et avec Roon la colonne source indique « Roon » (son API donne le flux, pas le fichier)
+- L'agent du lecteur USB et l'application Android ne changent pas
+-->
+
 ## 1.0.25-beta — 2026-12-04
 
 - Roon extension (Settings › Roon, off by default): OPPO USB Music connects to the Roon Core as an extension (the community `roonapi` 0.1.6, Apache-2.0, installed once into the data folder; authorise it in Roon › Settings › Extensions). While Roon plays on the USB player, the now playing page, the mini player, the Android notification and the player's TV page show Roon's title, artist, album, cover and position, the source reads "From Roon" (it said "From a phone"), and the transport buttons, the seek bar and the TV remote's play/pause, previous, next and stop keys drive Roon. The Core is discovered on the network or its address is typed (needed from a container); the zone is the "OPPO UDP-205 USB DAC 7.1" output unless chosen. Roon not installed or the Core off: a status line explains, retried with a growing pause. Roon's API gives no file format: the chain's source column still shows the stream the player sends
