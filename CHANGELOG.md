@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.24-beta — 2026-12-04
+
+- USB player: a Roon Bridge of the 1.8 generation (for a Roon server that cannot update to the current Bridge) is recognised as Roon: OPPO USB Music shows Roon as the source, its signal chain, and switches the OPPO to its USB input
+- The Android app is unchanged
+<!-- fr
+- Lecteur USB : un Roon Bridge de génération 1.8 (pour un serveur Roon qui ne peut pas passer au Bridge actuel) est reconnu comme Roon : OPPO USB Music affiche Roon comme source, sa chaîne du signal, et passe l'OPPO sur son entrée USB
+- L'application Android ne change pas
+-->
+
 ## 1.0.23-beta — 2026-12-04
 
 - The USB player can be a Roon output: a new option Roon (Roon Bridge), in the assistant and in Settings › USB player, installs Roon Labs' own Roon Bridge on the player (downloaded from Roon at install time, never bundled; removed when the option is turned off). The player then appears in Roon › Settings › Audio. The player's agent sees Roon open the DAC and reports the source "Roon": the app stops its own queue, switches the OPPO to its USB input, and shows "Roon" with the stream's format (PCM rate and channels, native DSD or DoP) in the signal chain and on the TV page. The newest player wins: Roon Bridge is stopped when MPD, AirPlay, Spotify or Tidal take the DAC, and started again when it is idle. The USB player needs an update (agent and installer); the Android app is unchanged
