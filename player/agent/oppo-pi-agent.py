@@ -68,6 +68,8 @@ def owner():
         with open("/proc/%s/status" % pid) as f:     # owner_pid is the thread that opened it (MPD: "output:…")
             pid = next((line.split()[1] for line in f if line.startswith("Tgid:")), pid)
         comm = open("/proc/%s/comm" % pid).read().strip()
+        if comm.startswith("mono"):                  # Roon Bridge 1.8 (Mono): "mono-sgen", argv[0] "RAATServer"
+            comm = open("/proc/%s/cmdline" % pid, "rb").read().split(b"\0")[0].decode("utf-8", "replace").rsplit("/", 1)[-1]
     except OSError:
         return "other"
     return COMMS.get(comm, "other")
