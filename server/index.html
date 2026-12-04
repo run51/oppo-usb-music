@@ -3282,7 +3282,7 @@ details.su-dbg .su-copy { margin: 6px 12px 12px; height: 30px; padding: 0 12px; 
     var phone = !!(s.now && s.now.kind === 'renderer' && !s.now.control);
     Array.prototype.forEach.call(NP.transport.children, function (b, i) { b.hidden = phone && i > 0 && i < 4; });   // a phone: stop only
     NP.range.parentNode.hidden = phone || !!(s.now && s.now.kind === 'renderer' && !s.now.duration);   // live: no position
-    if (phone) return renderRendererNow(s);
+    if (phone || (s.now && s.now.kind === 'renderer')) return renderRendererNow(s);   // Roon (controllable) too: its cover is now.art
     if (s.now && s.now.kind === 'tidal') return renderTidalNow(s);
     if (s.now && s.now.kind === 'radio') return renderRadioNow(s);
     NP.subKey = null; NP.repeat.hidden = NP.shuffle.hidden = NP.lyricsBtn.hidden = false;
@@ -3376,9 +3376,9 @@ details.su-dbg .su-copy { margin: 6px 12px 12px; height: 30px; padding: 0 12px; 
     f.pi = { v: dsd ? (p.dop ? 'DoP' : t('ch_dsd_native')) : 'PCM ' + (p.rate ? chainRate(p.rate) + ' kHz' : ''), s: (p.via || 'MPD') + ' · USB' + (p.channels ? ' · ' + t('ch_channels', p.channels) : '') };
     if (dac && dac.mode) {
       var dm = String(dac.mode).toUpperCase() === 'DSD';
-      f.oppo = { v: dm ? 'DSD' : 'PCM' + (dac.usbRate && !dac.usbDsd ? ' ' + chainRate(dac.usbRate) + ' kHz' : ''), s: 'DAC ES9038' + (dac.muted && playing ? ' · ' + t('ch_muted') : '') };
+      f.oppo = { v: dm ? 'DSD' : 'PCM' + (dac.usbRate && !dac.usbDsd ? ' ' + chainRate(dac.usbRate) + ' kHz' : ''), s: 'DAC ES9038' + (p.channels ? ' · ' + t('ch_channels', p.channels) : '') + (dac.muted && playing ? ' · ' + t('ch_muted') : '') };   // the receiver reports no channel count: the stream's
       if (dac.muted && playing) f.oppo.sc = 'bad';
-    } else f.oppo = { v: dsd ? 'DSD' : 'PCM', s: 'DAC ES9038 · ' + t('ch_dac_wait') };
+    } else f.oppo = { v: dsd ? 'DSD' : 'PCM', s: 'DAC ES9038' + (p.channels ? ' · ' + t('ch_channels', p.channels) : '') + ' · ' + t('ch_dac_wait') };
     f.badge = c.verdict === 'native' ? ['ok', t('ch_b_native')] : c.verdict === 'converted' ? ['warn', t('ch_b_converted')] : c.verdict === 'muted' ? ['bad', t('ch_b_muted')] : ['wait', t('ch_b_wait')];
     if (dn) {
       if (!dn.connected) f.denon = { v: t('ch_dn_offline'), s: '', off: true };
