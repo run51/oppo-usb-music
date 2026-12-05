@@ -33,6 +33,8 @@ import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import org.json.JSONObject;
+
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -54,10 +56,15 @@ public class MainActivity extends Activity {
 
     private WebView web;
     private boolean errorShown;
+    private volatile boolean revokedNow, revokedHome, revokedDismissed, revokedShown;    // the server refused this phone (and the plain service answers at home)
     private volatile boolean pairedNow;                     // from the last mode check: paired and usable
     private volatile String mode = "";                       // "home" (the service on the local network), "remote" (the paired server, away), "" before the first check
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final AtomicBoolean checking = new AtomicBoolean();
+    private volatile long checkStartedAt;                  // when the running mode check began (a check that never ends must not block the next one for ever)
+    private volatile long askedAt, shownAt;                // the last time a page was asked for / the last time one was on the screen (SystemClock.elapsedRealtime)
+    private static final long WATCHDOG_MS = 20000;         // nothing shown this long after a decision: a native page says so
+    private final Runnable watchdog = new Runnable() { @Override public void run() { watchdogFired(); } };
     private ConnectivityManager.NetworkCallback networkCallback;
     private final LocalPlayer.Listener localListener = new LocalPlayer.Listener() { public void onState(String json) { push("onLocalState", json); } };
     private final Runnable recheck = new Runnable() { @Override public void run() { checkMode(false, null); } };
@@ -65,6 +72,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        try { Downloads.resume(this); } catch (Throwable e) { Diag.error("downloads resume", e); }
         Window w = getWindow();
         w.setStatusBarColor(Color.rgb(14, 15, 18));
         w.setNavigationBarColor(Color.rgb(24, 26, 32));
@@ -105,7 +113,14 @@ public class MainActivity extends Activity {
                 Uri u = request.getUrl();
                 if (RemoteProxy.HOST.equals(u.getHost())) {
                     if (!"remote".equals(mode)) return new WebResourceResponse("text/plain", "utf-8", 404, "Not Found", new java.util.HashMap<String, String>(), new java.io.ByteArrayInputStream(new byte[0]));
-                    return RemoteProxy.handle(MainActivity.this, request.getMethod(), u, request.getRequestHeaders());
+                    try {
+                        return RemoteProxy.handle(MainActivity.this, request.getMethod(), u, request.getRequestHeaders());
+                    } catch (Throwable e) {                     // never an exception out of here: the page would stay blank
+                        Diag.error("proxy " + u.getPath(), e);
+                        if (request.isForMainFrame()) return new WebResourceResponse("text/html", "utf-8", 200, "OK", new java.util.HashMap<String, String>(),
+                                new java.io.ByteArrayInputStream(RemoteProxy.errorHtml(MainActivity.this, "proxy: " + e).getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+                        return new WebResourceResponse("application/json", "utf-8", 503, "Service Unavailable", new java.util.HashMap<String, String>(), new java.io.ByteArrayInputStream("{\"error\":\"internal\"}".getBytes()));
+                    }
                 }
                 String scheme = u.getScheme();
                 if ("remote".equals(mode) && ("http".equals(scheme) || "https".equals(scheme)))
@@ -117,9 +132,12 @@ public class MainActivity extends Activity {
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 if (request.isForMainFrame() && !errorShown) {
                     errorShown = true;
+                    shownAt = android.os.SystemClock.elapsedRealtime();       // an error page or the address dialog follows: the watchdog stands down
                     Diag.record("page load failed (" + mode + "): " + error.getDescription());
                     // paired (at home or away) the home-address dialog never shows: the server is the paired one, whatever the address
-                    if ("remote".equals(mode) || pairedNow) showUnreachable();
+                    int screen = PairingState.screen(RemoteClient.neverPaired(MainActivity.this) ? PairingState.NONE : pairedNow ? PairingState.PAIRED : PairingState.INCOMPLETE, false, false);
+                    if (screen == PairingState.SCREEN_NOT_PAIRED && !"remote".equals(mode)) showNative(RemoteProxy.notPairedHtml(MainActivity.this));
+                    else if ("remote".equals(mode) || pairedNow) showUnreachable();
                     else askServer(getString(R.string.server_error, error.getDescription()));
                 }
             }
@@ -127,6 +145,12 @@ public class MainActivity extends Activity {
             @Override
             public void onPageFinished(WebView view, String url) {
                 errorShown = false;
+                shownAt = android.os.SystemClock.elapsedRealtime();
+            }
+
+            @Override
+            public void onPageCommitVisible(WebView view, String url) {
+                shownAt = android.os.SystemClock.elapsedRealtime();
             }
         });
 
@@ -152,12 +176,29 @@ public class MainActivity extends Activity {
      * connection, at whichever address wins the race). At home a hello lost once does not switch: a second try is made first. The mode changes live, on a network change or when the app comes back.
      */
     private void checkMode(final boolean first, final String path) {
-        if (!getSharedPreferences(PREFS, MODE_PRIVATE).contains(KEY_SERVER)) return;
-        if (!checking.compareAndSet(false, true)) return;
+        if (!getSharedPreferences(PREFS, MODE_PRIVATE).contains(KEY_SERVER)) {
+            // paired but the home address of the app is missing (an older state): taken from the pairing; nothing at all: the search, never a blank page
+            String lan = null;
+            try { lan = RemoteClient.paired(getApplicationContext()) ? RemoteClient.endpoint(getApplicationContext()) : null; } catch (Throwable ignored) { /* none */ }
+            if (lan != null && lan.contains(":")) {
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(KEY_SERVER, normalize(lan.substring(0, lan.lastIndexOf(':')))).apply();
+                Diag.record("configured address restored from the pairing: " + lan);
+            } else {
+                Diag.record("no configured address and no pairing: searching");
+                if (first || mode.isEmpty()) findServer();
+                return;
+            }
+        }
+        if (!checking.compareAndSet(false, true)) {
+            if (android.os.SystemClock.elapsedRealtime() - checkStartedAt < WATCHDOG_MS) return;
+            Diag.record("a mode check ran for more than " + WATCHDOG_MS / 1000 + " s: another one starts");      // the old one is abandoned (its answer is still applied if it comes)
+        }
+        checkStartedAt = android.os.SystemClock.elapsedRealtime();
+        armWatchdog();
         final String was = mode;
         new Thread(() -> {
             String target = "home", reason = "";
-            boolean paired = false;
+            boolean paired = false, revoked = false, revokedHomeOk = false;
             try {
                 Context ac = getApplicationContext();
                 paired = RemoteClient.paired(ac);
@@ -169,6 +210,12 @@ public class MainActivity extends Activity {
                     if (!home && "home".equals(was)) home = RemoteClient.lanHello(ac, 1500);
                     target = home ? "home" : "remote";
                     reason = home ? "maison : hello chiffré OK" : "distant : maison injoignable";
+                    revoked = !home && RemoteClient.revoked(ac);
+                    if (revoked) {                          // refused by the server: at home the plain page lets the person pair again
+                        revokedHomeOk = ServerFinder.reachable(server(), 1500, 1500);
+                        target = revokedHomeOk ? "home" : "remote";
+                        reason = "révoqué par le serveur" + (revokedHomeOk ? " : page d'accueil (appairage possible)" : " : maison injoignable");
+                    }
                 } else {
                     boolean ok = ServerFinder.reachable(server(), 1500, 1500);
                     reason = (RemoteClient.incomplete(ac) ? "appairage incomplet" : "non appairé") + (ok ? " : le service local répond" : " : le service local ne répond pas");
@@ -181,14 +228,18 @@ public class MainActivity extends Activity {
                 checking.set(false);                       // whatever happened above, the next change of network can decide again
             }
             final String t = target, why = reason;
+            final boolean rev = revoked, revHome = revokedHomeOk;
             try {
                 runOnUiThread(() -> {
                     try {
                         if (isFinishing() || isDestroyed()) return;
+                        if (!rev) revokedDismissed = false;
+                        revokedNow = rev; revokedHome = revHome;
                         Diag.setMode(t, why);
                         applyMode(t, first, path);
                     } catch (Throwable e) {
                         Diag.error("apply-mode", e);
+                        showProblem("apply-mode: " + e);
                     }
                 });
             } catch (Throwable e) { /* gone */ }
@@ -197,11 +248,21 @@ public class MainActivity extends Activity {
 
     /** The native "Server unreachable / Try again" page (with the hint when no Internet address is known). */
     private void showUnreachable() {
-        if (web != null) web.loadDataWithBaseURL(null, RemoteProxy.unreachableHtml(this, true), "text/html", "utf-8", null);
+        showNative(RemoteProxy.unreachableHtml(this, true));
     }
 
     private void applyMode(String target, boolean first, String path) {
-        if (!first && target.equals(mode)) return;
+        if (revokedNow && !revokedDismissed) {                  // the message stays until the person acts: a network change does not reload over it
+            if (!revokedShown || first || !target.equals(mode)) {
+                mode = target;
+                revokedShown = true;
+                showNative(RemoteProxy.revokedHtml(this, revokedHome, true));
+            }
+            return;
+        }
+        boolean wasShown = revokedShown;
+        revokedShown = false;
+        if (!wasShown && !first && target.equals(mode)) return;
         mode = target;
         errorShown = false;
         load(path);
@@ -240,7 +301,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        if (!mode.isEmpty()) checkMode(false, null);
+        checkMode(mode.isEmpty(), null);
     }
 
     private void push(String function, String json) {
@@ -274,8 +335,41 @@ public class MainActivity extends Activity {
         load(null);
     }
 
+    /** A page is being asked for (or a decision is being made): if nothing is on the screen WATCHDOG_MS later, the screen says why. */
+    private void armWatchdog() {
+        askedAt = android.os.SystemClock.elapsedRealtime();
+        ui.removeCallbacks(watchdog);
+        ui.postDelayed(watchdog, WATCHDOG_MS + 500);
+    }
+
+    private void watchdogFired() {
+        if (isFinishing() || isDestroyed() || web == null) return;
+        if (!Startup.overdue(askedAt, shownAt, android.os.SystemClock.elapsedRealtime(), WATCHDOG_MS)) return;
+        showProblem("nothing shown " + WATCHDOG_MS / 1000 + " s after the decision (mode '" + mode + "', "
+                + (checking.get() ? "the mode check is still running" : "the page did not come") + ")");
+    }
+
+    /** A native page (already complete): it is on the screen now. */
+    private void showNative(String html) {
+        if (web == null) return;
+        web.loadDataWithBaseURL(null, html, "text/html", "utf-8", null);
+        shownAt = android.os.SystemClock.elapsedRealtime();
+    }
+
+    /** Never a blank screen: the reason, "Try again" and the diagnostic. */
+    private void showProblem(String why) {
+        try {
+            Diag.record("problem page: " + why);
+            ui.removeCallbacks(watchdog);
+            showNative(RemoteProxy.errorHtml(this, why));
+        } catch (Throwable e) {
+            try { web.loadDataWithBaseURL(null, "<body style='background:#0e0f12;color:#fff;font:16px sans-serif;padding:24px'>" + android.text.TextUtils.htmlEncode(why) + "</body>", "text/html", "utf-8", null); } catch (Throwable ignored) { /* nothing more to do */ }
+        }
+    }
+
     private void load(String path) {
         String base = "remote".equals(mode) ? REMOTE_BASE : server().replaceAll("/+$", "");
+        armWatchdog();
         web.loadUrl(base + "/" + (path == null ? "" : path));
     }
 
@@ -554,7 +648,7 @@ public class MainActivity extends Activity {
             return json == null ? Playback.json(MainActivity.this) : Playback.save(MainActivity.this, json);
         }
 
-        /** play, pause, toggle, next, prev, stop, seek (arg: seconds). */
+        /** play, pause, toggle, next, prev, stop, radio (endless radio from the playing track), seek (arg: seconds). */
         @JavascriptInterface
         public void localControl(final String cmd, final double arg) {
             if (cmd == null || !"remote".equals(mode)) return;
@@ -563,8 +657,21 @@ public class MainActivity extends Activity {
                     LocalPlayer p = LocalPlayer.get(MainActivity.this);
                     if ("seek".equals(cmd)) p.seekTo(Math.round(arg * 1000));
                     else if ("toggle".equals(cmd)) p.toggle();
+                    else if ("radio".equals(cmd)) p.radioHere();
                     else p.command(cmd);
                 } catch (Throwable e) { Diag.error("localControl " + cmd, e); }
+            });
+        }
+
+        /** The "Pair again" button of the revoked page: the home page, at the settings where the phone can be paired again. */
+        @JavascriptInterface
+        public void pairAgain() {
+            runOnUiThread(() -> {
+                if (!revokedNow) return;
+                revokedDismissed = true; revokedShown = false;
+                mode = "home";
+                errorShown = false;
+                load("#/settings");
             });
         }
 
@@ -572,6 +679,18 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void retry() {
             runOnUiThread(() -> { errorShown = false; checkMode(true, null); });
+        }
+
+        /** The "Copy diagnostic" button of the native pages: the report goes to the clipboard. */
+        @JavascriptInterface
+        public void copyDiag() {
+            final String text = Diag.report(MainActivity.this, "copied by the person (mode '" + mode + "')");
+            runOnUiThread(() -> {
+                try {
+                    ((android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(android.content.ClipData.newPlainText("diagnostic", text));
+                    Toast.makeText(MainActivity.this, R.string.diag_copied, Toast.LENGTH_SHORT).show();
+                } catch (Throwable e) { Diag.error("copy diag", e); }
+            });
         }
 
         /** The connection diagnostic as JSON (see Diag.info). */
@@ -584,6 +703,97 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void diagSend() {
             new Thread(() -> callPage("onDiagSent", Diag.sendLog(MainActivity.this)), "diag-send").start();
+        }
+
+        /** Remote mode: downloads an album (key empty) or one track for offline listening, at the download quality. */
+        @JavascriptInterface
+        public void download(String album, String key) {
+            if (!"remote".equals(mode) || !RemotePaths.validId(album)) return;
+            try {
+                Downloads.enqueue(MainActivity.this, album, key == null || key.isEmpty() ? null : key, OfflinePolicy.MANUAL);
+                runOnUiThread(() -> askNotificationsOnce());          // the progress notification needs the permission on Android 13+
+            } catch (Throwable e) { Diag.error("download", e); }
+        }
+
+        /** Removes a downloaded album (key empty) or track from the phone. */
+        @JavascriptInterface
+        public void downloadRemove(final String album, final String key) {
+            if (!RemotePaths.validId(album)) return;
+            new Thread(() -> {
+                try {
+                    if (key == null || key.isEmpty()) Downloads.removeAlbum(getApplicationContext(), album); else Downloads.removeTrack(getApplicationContext(), album, key);
+                } catch (Throwable e) { Diag.error("downloadRemove", e); }
+            }, "download-remove").start();
+        }
+
+        /** A smart download becomes a manual one (kept). */
+        @JavascriptInterface
+        public void downloadKeep(String album) {
+            if (RemotePaths.validId(album)) OfflineStore.keep(MainActivity.this, album);
+        }
+
+        /** {quality, limit, used, free, running, error, active, queue, albums:{id:{origin,n,bytes}}}, or with an album id its tracks:{key:origin}. Works with no server. */
+        @JavascriptInterface
+        public String downloadState(String album) {
+            return Downloads.stateJson(MainActivity.this, album);
+        }
+
+        /** {albums:{id:{origin,n,bytes}}, keys:{id:["f:1","d0:2"]}}: every downloaded album and track in one call, to badge tiles and rows. Works with no server. */
+        @JavascriptInterface
+        public String downloadedMap() {
+            try { return OfflineStore.downloadedMap(MainActivity.this).toString(); } catch (Throwable e) { return "{}"; }
+        }
+
+        /** This phone's id on the server (empty when not paired): the page marks "this phone" in its list of paired phones. */
+        @JavascriptInterface
+        public String deviceId() {
+            try { return new org.json.JSONObject(RemoteClient.state(MainActivity.this)).optString("deviceId", ""); } catch (Throwable e) { return ""; }
+        }
+
+        /** Opens the downloads manager (a native screen that needs no server). */
+        @JavascriptInterface
+        public void openDownloads() {
+            runOnUiThread(() -> startActivity(new android.content.Intent(MainActivity.this, DownloadsActivity.class)));
+        }
+
+        /** The phone queue: {"items":[...]} like playLocal; where = "next" or "end". */
+        @JavascriptInterface
+        public void queueAdd(final String json, final String where) {
+            if (!"remote".equals(mode) || json == null) return;
+            runOnUiThread(() -> {
+                try { LocalPlayer.get(MainActivity.this).queueAdd(json, "next".equals(where)); askNotificationsOnce(); } catch (Throwable e) { Diag.error("queueAdd", e); }
+            });
+        }
+
+        /** {"index","repeat","qv","items":[{album,key,title,artist,albumTitle,duration}]}. */
+        @JavascriptInterface
+        public String localQueue() {
+            return LocalPlayer.queueNow(MainActivity.this);
+        }
+
+        /** remove (a = position), move (a -> b), jump (a), shuffle (the rest of the queue), repeat (a: 0 off, 1 all, 2 one). */
+        @JavascriptInterface
+        public void queueEdit(final String op, final int a, final int b) {
+            if (op == null || !"remote".equals(mode)) return;
+            runOnUiThread(() -> {
+                try {
+                    LocalPlayer p = LocalPlayer.get(MainActivity.this);
+                    if ("remove".equals(op)) p.queueRemove(a);
+                    else if ("move".equals(op)) p.queueMove(a, b);
+                    else if ("jump".equals(op)) p.queueJump(a);
+                    else if ("shuffle".equals(op)) p.shuffleRest();
+                    else if ("repeat".equals(op)) p.setRepeat(a);
+                } catch (Throwable e) { Diag.error("queueEdit " + op, e); }
+            });
+        }
+
+        /** The app's version: {"name":"1.0.4-beta","code":8}. */
+        @JavascriptInterface
+        public String appInfo() {
+            try {
+                android.content.pm.PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
+                return new JSONObject().put("name", pi.versionName).put("code", pi.versionCode).toString();
+            } catch (Exception e) { return "{}"; }
         }
 
         @JavascriptInterface

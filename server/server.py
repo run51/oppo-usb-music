@@ -81,7 +81,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.0.27-beta"
+VERSION = "1.0.28-beta"
 ENV = os.environ.get
 MUSIC_ROOT = os.path.abspath(ENV("MUSIC_ROOT", "/music"))
 PORT = int(ENV("PORT", "8098"))
@@ -251,6 +251,13 @@ class TagCache:
         with cls.lock:
             hit = cls._load().get(path)
         return hit[2] if hit and hit[0] == st.st_mtime and hit[1] == st.st_size else None
+
+    @classmethod
+    def peek(cls, path):
+        """What is kept for a path, without a stat (a file changed since may be described by its old entry: for estimates only)."""
+        with cls.lock:
+            hit = cls._load().get(path)
+        return hit[2] if hit else None
 
     @classmethod
     def put(cls, path, st, info):
@@ -4619,11 +4626,11 @@ class Lyrics:
         try:
             with open(path, encoding="utf-8") as f:
                 cached = json.load(f)
-            if cached.get("title") == track["title"] and cached.get("found"):
-                return cached
+            if cached.get("title") == track["title"]:
+                return cached if cached.get("found") else {"found": False}            # looked up at home: nothing found
         except (OSError, ValueError):
             pass
-        return {"found": False}
+        return {"found": False, "notCached": True}                                    # never looked up (the remote port does not look anything up)
 
     @classmethod
     def get(cls, album, disc, n):
@@ -4670,6 +4677,93 @@ class Lyrics:
         except OSError as ex:
             log("cannot keep the lyrics", path, repr(ex))
         return info
+
+
+class RemoteLookup:
+    """The online lookups a phone asks for through the remote port (lyrics, album information, artist biography). The phone
+    only ever talks to this server: the lookup is the one the home page runs (LRCLIB, MusicBrainz...), done here by one
+    worker thread, one at a time, from a short queue. Each device has a token bucket and the whole port has one: a request
+    that finds none gets the cached-only answer. A lookup that failed is not tried again for a few minutes."""
+    lock = threading.Lock()
+    queue = collections.deque()                 # (key, function)
+    known = set()                               # keys queued or running
+    failed = {}                                 # key -> time of the failure
+    buckets = {}                                # device id (or None: the whole port) -> [tokens, time]
+    worker = None
+    now = staticmethod(time.time)
+    MAX_QUEUE = 24
+    FAIL_TTL = 300
+    DEVICE = (8, 1 / 15.0)                      # burst, tokens per second (a burst of 8, then one every 15 s)
+    GLOBAL = (24, 1 / 4.0)
+
+    @classmethod
+    def _take(cls, bucket_id, burst, rate, now):
+        b = cls.buckets.setdefault(bucket_id, [float(burst), now])
+        b[0] = min(float(burst), b[0] + (now - b[1]) * rate)
+        b[1] = now
+        if b[0] < 1:
+            return False
+        b[0] -= 1
+        return True
+
+    @classmethod
+    def submit(cls, key, device, fn):
+        """"pending" (queued or running: the page asks again in a few seconds), "failed" (tried a moment ago) or "limited"
+        (no token, or the queue is full: the page gets the cached-only answer)."""
+        now = cls.now()
+        with cls.lock:
+            if key in cls.known:
+                return "pending"
+            if now - cls.failed.get(key, -1e9) < cls.FAIL_TTL:
+                return "failed"
+            for k in [k for k, t in cls.failed.items() if now - t >= cls.FAIL_TTL]:
+                del cls.failed[k]
+            if len(cls.queue) >= cls.MAX_QUEUE:
+                return "limited"
+            # both buckets must have a token: look at them before taking from either
+            dev_b, all_b = cls.buckets.get(device), cls.buckets.get(None)
+            for bid, (burst, rate) in ((device, cls.DEVICE), (None, cls.GLOBAL)):
+                b = cls.buckets.get(bid)
+                if b and min(float(burst), b[0] + (now - b[1]) * rate) < 1:
+                    return "limited"
+            cls._take(device, *cls.DEVICE, now)
+            cls._take(None, *cls.GLOBAL, now)
+            cls.known.add(key)
+            cls.queue.append((key, fn))
+            if cls.worker is None or not cls.worker.is_alive():
+                cls.worker = threading.Thread(target=cls._run, name="remote-lookup", daemon=True)
+                cls.worker.start()
+        return "pending"
+
+    @classmethod
+    def _run(cls):
+        while True:
+            with cls.lock:
+                if not cls.queue:
+                    cls.worker = None
+                    return
+                key, fn = cls.queue.popleft()
+            ok = False
+            try:
+                res = fn()
+                ok = not (isinstance(res, dict) and res.get("error"))
+            except Exception as ex:
+                log("remote lookup failed:", key[0], repr(ex))
+            with cls.lock:
+                cls.known.discard(key)
+                if not ok:
+                    cls.failed[key] = cls.now()
+
+    @classmethod
+    def idle(cls, timeout=5.0):
+        """For the tests: wait until nothing is queued or running."""
+        end = time.time() + timeout
+        while time.time() < end:
+            with cls.lock:
+                if not cls.known:
+                    return True
+            time.sleep(0.01)
+        return False
 
 
 # ------------------------------------------------------------------------------------ enrichment in the background
@@ -6396,6 +6490,64 @@ class MpdClient:
         threading.Thread(target=run, name="mpd-idle", daemon=True).start()
 
 
+def library_by_key():
+    """sim_key(artist) -> the library's artist."""
+    with LIB.lock:
+        return {k: ar for ar in LIB.artists for k in sim_keys(ar["name"])}
+
+
+def radio_picks(artist, queued, want, tracks_of):
+    """The endless radio's selection, library only (shared by the Pi player and the remote listener): albums of the
+    artists the graph says are like `artist` (best first, with some chance), then of the same genre family. One track
+    per artist, none already in `queued`. `tracks_of(album)` lists the playable items of an album (MPD URIs for the Pi,
+    (album id, key) pairs remotely) or raises. Returns (items, number of similar artists the graph knew)."""
+    by_key = library_by_key()
+    mine = sim_keys(artist)
+    me = next((k for k in mine if k in by_key), mine[0] if mine else "")
+    seen_ids = {by_key[k]["id"] for k in mine if k in by_key}
+    keys = []
+    for k, _ in SimGraph.similar(artist, 80):
+        if k in by_key and by_key[k]["id"] not in seen_ids:
+            seen_ids.add(by_key[k]["id"])
+            keys.append(k)
+    learnt = len(keys)
+    top, rest = keys[:12], keys[12:]
+    random.shuffle(top)
+    random.shuffle(rest)
+    keys = top + rest
+    fam = None
+    if me in by_key:
+        with LIB.lock:
+            fams = collections.Counter(genre_family(LIB.albums[i].get("genre")) for i in by_key[me]["albums"] if i in LIB.albums)
+        fams.pop(None, None)
+        fam = fams.most_common(1)[0][0] if fams else None
+    if fam and fam != "other" and len(keys) < want * 2:      # the graph knows too little yet: the genre family
+        with LIB.lock:
+            same = [k for k, ar in by_key.items() if ar["id"] not in seen_ids and not seen_ids.add(ar["id"])
+                    and any(genre_family((LIB.albums.get(i) or {}).get("genre")) == fam for i in ar["albums"])]
+        random.shuffle(same)
+        keys += same
+    uris = []
+    for k in keys:
+        ids = list(by_key[k]["albums"])
+        random.shuffle(ids)
+        for album_id in ids[:2]:
+            album = LIB.album(album_id)
+            if not album or (not album["discs"] and len(album["tracks"]) < 2):
+                continue                  # one file for a whole album (or a single): not a track to slip in
+            try:
+                all_uris = tracks_of(album)
+            except Exception:                 # noqa: BLE001 - a track list that cannot be made: another album
+                continue
+            free = [u for u in all_uris if u not in queued]
+            if free:
+                uris.append(random.choice(free))
+                break
+        if len(uris) >= want:
+            break
+    return uris, learnt
+
+
 class PiPlayer:
     """MPD (its SACD build, github.com/manisiutkin/MPD, with our channel-layout patches) on a Raspberry Pi wired by USB
     to the OPPO's USB DAC input (multichannel XMOS firmware 3.x): it plays everything, the library's files and its SACD
@@ -7212,8 +7364,14 @@ class PiPlayer:
     # ------------------------------------------------------------------ internet radio
     def play_radio(self, st):
         url = RADIO.clicked(st)
+        try:
+            chosen = radio_home_url(st, url)          # a mirror when the main address refuses (a 3 s probe), else the same address
+        except Exception as ex:                       # whatever the probe did, the station starts on its main address
+            log("Pi: radio probe failed (%s), main address kept" % repr(ex)[:100])
+            chosen = url
         self.ensure_chain()
         self.radio[url] = st
+        self.radio[chosen] = st
         self.last_radio = dict(st, url=url)
         try:
             with open(os.path.join(DATA_DIR, "pi-radio.json"), "w", encoding="utf-8") as f:
@@ -7221,9 +7379,9 @@ class PiPlayer:
         except OSError:
             pass
         self.started_radio_at = time.time()           # the bitrate MPD gives settles after a few seconds
-        self.dsp_follow(url)
-        self.mpd.commands([("clear",), ("add", url), ("play", 0)])
-        log("Pi: radio %s (%s): %s" % (st["name"], st.get("label") or "?", url))
+        self.dsp_follow(chosen)
+        self.mpd.commands([("clear",), ("add", chosen), ("play", 0)])
+        log("Pi: radio %s (%s): %s" % (st["name"], st.get("label") or "?", chosen))
         self.refresh()
         return {"ok": True, "player": "pi"}
 
@@ -7514,57 +7672,13 @@ class PiPlayer:
 
     def _library_by_key(self):
         """sim_key(artist) -> the library's artist, and the albums' genre family per artist key."""
-        with LIB.lock:
-            return {k: ar for ar in LIB.artists for k in sim_keys(ar["name"])}
+        return library_by_key()
 
     def _local_picks(self, artist, queued, want):
-        """Library tracks for the endless play: albums of the artists the graph says are like this one (best first,
-        with some chance), then of the same genre family. One track per artist, none already queued."""
-        by_key = self._library_by_key()
-        mine = sim_keys(artist)
-        me = next((k for k in mine if k in by_key), mine[0] if mine else "")
-        seen_ids = {by_key[k]["id"] for k in mine if k in by_key}
-        keys = []
-        for k, _ in SimGraph.similar(artist, 80):
-            if k in by_key and by_key[k]["id"] not in seen_ids:
-                seen_ids.add(by_key[k]["id"])
-                keys.append(k)
-        learnt = len(keys)
-        top, rest = keys[:12], keys[12:]
-        random.shuffle(top)
-        random.shuffle(rest)
-        keys = top + rest
-        fam = None
-        if me in by_key:
-            with LIB.lock:
-                fams = collections.Counter(genre_family(LIB.albums[i].get("genre")) for i in by_key[me]["albums"] if i in LIB.albums)
-            fams.pop(None, None)
-            fam = fams.most_common(1)[0][0] if fams else None
-        if fam and fam != "other" and len(keys) < want * 2:      # the graph knows too little yet: the genre family
-            with LIB.lock:
-                same = [k for k, ar in by_key.items() if ar["id"] not in seen_ids and not seen_ids.add(ar["id"])
-                        and any(genre_family((LIB.albums.get(i) or {}).get("genre")) == fam for i in ar["albums"])]
-            random.shuffle(same)
-            keys += same
-        uris = []
-        for k in keys:
-            ids = list(by_key[k]["albums"])
-            random.shuffle(ids)
-            for album_id in ids[:2]:
-                album = LIB.album(album_id)
-                if not album or (not album["discs"] and len(album["tracks"]) < 2):
-                    continue                  # one file for a whole album (or a single): not a track to slip in
-                try:
-                    all_uris, _ = self.album_uris(album)
-                except Exception:                 # noqa: BLE001 - an image MPD does not know yet: another album
-                    continue
-                free = [u for u in all_uris if u not in queued]
-                if free:
-                    uris.append(random.choice(free))
-                    break
-            if len(uris) >= want:
-                break
-        return uris, learnt
+        """Library tracks (MPD URIs) for the endless play: see radio_picks()."""
+        def uris_of(album):
+            return self.album_uris(album)[0]
+        return radio_picks(artist, queued, want, uris_of)
 
     def radio_from(self, album, disc=None, track=None):
         """Radio from a library track: it plays alone, then tracks like it follow (library first, Tidal's radio mixed
@@ -8267,6 +8381,46 @@ ROON = RoonLink()
 
 # ------------------------------------------------------------------------------------ Internet radio (Radio Browser)
 
+def public_url(url):
+    """Is this an http(s) address whose host resolves only to public addresses? A station's logo or website is somebody else's
+    word: it must never make the server fetch from the home network (loopback, private, link-local, multicast, reserved...).
+    Every address the name resolves to is checked."""
+    try:
+        parts = urllib.parse.urlsplit(url.strip())
+        host = parts.hostname
+        if parts.scheme not in ("http", "https") or not host:
+            return False
+        infos = socket.getaddrinfo(host, parts.port or (443 if parts.scheme == "https" else 80), proto=socket.IPPROTO_TCP)
+        if not infos:
+            return False
+        for info in infos:
+            ip = ipaddress.ip_address(info[4][0].split("%")[0])
+            if getattr(ip, "ipv4_mapped", None):
+                ip = ip.ipv4_mapped
+            if not ip.is_global or ip.is_multicast or ip.is_loopback or ip.is_link_local or ip.is_private or ip.is_reserved or ip.is_unspecified:
+                return False
+        return True
+    except (ValueError, OSError, UnicodeError):
+        return False
+
+
+class PublicRedirects(urllib.request.HTTPRedirectHandler):
+    """A redirect is followed only to a public address (checked again at each hop)."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not public_url(urllib.parse.urljoin(req.full_url, newurl)):
+            raise urllib.error.URLError("not_public")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def open_public(url, headers=None, timeout=6):
+    """urlopen for an address that came from outside: refused unless public, redirects checked too."""
+    url = url.replace(" ", "%20")
+    if not public_url(url):
+        raise urllib.error.URLError("not_public")
+    opener = urllib.request.build_opener(PublicRedirects)
+    return opener.open(urllib.request.Request(url, headers=headers or {}), timeout=timeout)
+
+
 class RadioDirectory:
     """Internet radio stations from Radio Browser (radio-browser.info: an open, community database of about 50 000
     stations, no account), played by MPD on the Pi. Answers are cached (6 h); a station seen in an answer is kept by its
@@ -8277,6 +8431,8 @@ class RadioDirectory:
     SERVERS = ["de1.api.radio-browser.info", "de2.api.radio-browser.info", "fi1.api.radio-browser.info",
                "at1.api.radio-browser.info", "nl1.api.radio-browser.info"]
     TTL = 6 * 3600
+    CACHE_MAX = 300                       # answers kept
+    KNOWN_MAX = 5000                      # stations seen in answers kept besides the favourites, the extra and Radio France ones (which never go)
     # Genres: Radio Browser's tags are free and in every language; a genre gathers the usual ones
     GENRES = [
         ("jazz", "Jazz", "Jazz", ["jazz", "smooth jazz", "jazz & blues", "big band", "swing", "bebop"]),
@@ -8337,6 +8493,7 @@ class RadioDirectory:
         self.logo_dir = os.path.join(data_dir, "radio-logos")
         self.lock = threading.Lock()
         self.cache, self.known, self.server = {}, {}, 0
+        self.cache_lock = threading.Lock()
         RadioDirectory._known_ref = self.known
         self.favorites = self._load()
         self.extra = []
@@ -8374,7 +8531,10 @@ class RadioDirectory:
     # ---------------------------------------------------------------- Radio Browser
     def api(self, path, params=None, ttl=None):
         key = path + "?" + urllib.parse.urlencode(sorted((params or {}).items()))
-        hit = self.cache.get(key)
+        with self.cache_lock:
+            hit = self.cache.get(key)
+            if hit:
+                self.cache[key] = self.cache.pop(key)           # most recently used last
         if hit and time.time() - hit[0] < (self.TTL if ttl is None else ttl):
             return hit[1]
         last = None
@@ -8386,7 +8546,11 @@ class RadioDirectory:
                 with urllib.request.urlopen(req, timeout=8) as r:
                     data = json.loads(r.read().decode("utf-8", "replace"))
                 self.server = (self.server + i) % len(self.SERVERS)
-                self.cache[key] = (time.time(), data)
+                with self.cache_lock:
+                    self.cache.pop(key, None)
+                    self.cache[key] = (time.time(), data)
+                    while len(self.cache) > self.CACHE_MAX:
+                        self.cache.pop(next(iter(self.cache)), None)       # the least recently used goes
                 return data
             except (OSError, ValueError) as ex:
                 last = ex
@@ -8418,8 +8582,19 @@ class RadioDirectory:
               "tags": [x for x in (s.get("tags") or "").split(",") if x][:6], "homepage": s.get("homepage") or "",
               "votes": int(s.get("votes") or 0)}
         if st["id"]:
-            self.known[st["id"]] = st
+            self._remember(st)
         return st
+
+    def _remember(self, st):
+        """A station seen in an answer is kept by its id, the most recently seen last; the oldest go beyond KNOWN_MAX."""
+        with self.cache_lock:
+            self.known.pop(st["id"], None)
+            self.known[st["id"]] = st
+            keep = {x["id"] for x in self.favorites} | {x["id"] for x in self.extra} | {x["id"] for x in self.rf}
+            if len(self.known) > self.KNOWN_MAX + len(keep):
+                loose = [k for k in self.known if k not in keep]
+                for k in loose[:max(0, len(loose) - self.KNOWN_MAX)]:
+                    self.known.pop(k, None)
 
     def stations(self, params, limit=60, hq=False, ttl=None):
         p = dict({"hidebroken": "true", "order": "votes", "reverse": "true", "limit": str(limit * 3 if hq else limit)}, **params)
@@ -9021,8 +9196,7 @@ class RadioDirectory:
         tries = [homepage] + (["https://" + homepage[7:]] if homepage.startswith("http://") else [])
         for url in tries:
             try:
-                req = urllib.request.Request(url.replace(" ", "%20"), headers={"User-Agent": "OPPOMusic/%s" % VERSION})
-                with urllib.request.urlopen(req, timeout=6) as r:
+                with open_public(url, {"User-Agent": "OPPOMusic/%s" % VERSION}) as r:
                     if "html" not in (r.headers.get("Content-Type") or ""):
                         return []
                     page = r.read(400000).decode("utf-8", "replace")
@@ -9052,8 +9226,7 @@ class RadioDirectory:
     @staticmethod
     def _image(url, min_px):
         try:
-            req = urllib.request.Request(url.replace(" ", "%20"), headers={"User-Agent": "OPPOMusic/%s" % VERSION})
-            with urllib.request.urlopen(req, timeout=6) as r:
+            with open_public(url, {"User-Agent": "OPPOMusic/%s" % VERSION}) as r:
                 ctype = (r.headers.get("Content-Type") or "").split(";")[0].strip().lower()
                 data = r.read((1 << 20) + 1)
         except Exception:                        # noqa: BLE001 - any bad address or answer: the next candidate
@@ -13089,9 +13262,12 @@ def album_detail(album, remote=False):
 def artist_detail(artist, cached=False):
     """GET /api/artist/<id>. cached: only what is already known (the remote port never looks anything up online)."""
     info = (Artists.cached(artist["id"]) if cached else Artists.get(artist)) or {}
-    return info | {"id": artist["id"], "name": artist["name"], "albums": artist["albums"],
-                   "composed": artist.get("composed") or [], "composer": bool(artist.get("composer")),
-                   "custom": os.path.isfile(Artists.path(artist["id"], "custom.jpg"))}
+    out = info | {"id": artist["id"], "name": artist["name"], "albums": artist["albums"],
+                  "composed": artist.get("composed") or [], "composer": bool(artist.get("composer")),
+                  "custom": os.path.isfile(Artists.path(artist["id"], "custom.jpg"))}
+    if cached and not info:
+        out["notCached"] = True
+    return out
 
 
 def artist_image_file(artist, kind):
@@ -13104,7 +13280,10 @@ def artist_image_file(artist, kind):
 def album_info_view(album, cached=False):
     """GET /api/album/<id>/info. cached: no MusicBrainz lookup."""
     info = (AlbumInfo.cached(album["id"]) if cached else AlbumInfo.get(album)) or {}
-    return info | {"tagLabel": album.get("label") or "", "tagged": bool(album.get("mbRelease"))}
+    out = info | {"tagLabel": album.get("label") or "", "tagged": bool(album.get("mbRelease"))}
+    if cached and not info:
+        out["notCached"] = True                    # never looked up at home: the page says so instead of "not found"
+    return out
 
 
 def album_cover_file(album, size_arg):
@@ -13266,6 +13445,16 @@ def remote_source_view(plan):
     return {"format": plan["format"], "rate": plan["rate"], "bits": plan["bits"], "channels": plan["channels"]}
 
 
+def remote_track_playable(album, key, can_convert, caps):
+    """Can this server stream the track to a phone (the rule of remote_album_view, for one track)?"""
+    plan = remote_plan(album, key)
+    if not plan:
+        return False
+    if plan["mode"] == "sacd":
+        return bool(can_convert and caps.get("dsd") and (caps.get("dst") or not plan["dst"]))
+    return plan["mode"] == "orig" or bool(can_convert)
+
+
 def remote_album_view(album, info):
     """The phone's flavour of an album page (in place): the edit flags, the folders and the file names are gone, each
     track gets its stream key and what it is made of, and says whether this server can stream it and how."""
@@ -13334,7 +13523,7 @@ def remote_level(q):
 
 
 class RemoteCaps:
-    """What the installed ffmpeg can do, asked once per binary: {"libopus", "soxr", "dst", "dsd", "flac"}. A missing or
+    """What the installed ffmpeg can do, asked once per binary: {"libopus", "libmp3lame", "aac", "soxr", "dst", "dsd", "flac"}. A missing or
     unrunnable ffmpeg gives all False."""
     memo, lock = {}, threading.Lock()
 
@@ -13345,12 +13534,14 @@ class RemoteCaps:
         with cls.lock:
             if ffmpeg in cls.memo:
                 return cls.memo[ffmpeg]
-        caps = {"libopus": False, "soxr": False, "dst": False, "dsd": False, "flac": False}
+        caps = {"libopus": False, "libmp3lame": False, "aac": False, "soxr": False, "dst": False, "dsd": False, "flac": False}
         try:
             def run(*a):
                 return subprocess.run([ffmpeg, "-hide_banner", *a], capture_output=True, text=True, timeout=15, errors="replace").stdout
             enc, dec, conf = run("-encoders"), run("-decoders"), run("-buildconf")
             caps = {"libopus": bool(re.search(r"^\s*A\S*\s+libopus\b", enc, re.M)),
+                    "libmp3lame": bool(re.search(r"^\s*A\S*\s+libmp3lame\b", enc, re.M)),
+                    "aac": bool(re.search(r"^\s*A\S*\s+aac\b", enc, re.M)),
                     "flac": bool(re.search(r"^\s*A\S*\s+flac\b", enc, re.M)),
                     "dst": bool(re.search(r"^\s*A\S*\s+dst\b", dec, re.M)),
                     "dsd": bool(re.search(r"^\s*A\S*\s+dsd_lsbf_planar\b", dec, re.M)),
@@ -13447,6 +13638,285 @@ def remote_delivery(plan, level):
     return dict(base, kind="flac", rate=target, bits=out_bits, channels=2, downmix=downmix, steps=steps, ctype="audio/flac")
 
 
+def remote_oum_source(plan):
+    """The source half of the signal path as the compact JSON of X-OUM-Source (and of prepare's `source`):
+    {"fmt": "dst"|"dsd"|"flac"|..., "ch", "rate", "bits", "area"?}."""
+    fmt = ("dst" if plan.get("dst") else "dsd") if plan["format"] == "SACD" else str(plan["format"]).lower()
+    out = {"fmt": fmt, "ch": plan["channels"], "rate": plan["rate"], "bits": plan["bits"]}
+    if plan.get("area"):
+        out["area"] = plan["area"]
+    return {k: v for k, v in out.items() if v is not None}
+
+
+def remote_oum_delivered(spec, plan=None, cached=None):
+    """What the server hands over, compact (X-OUM-Delivered): {"codec": "opus"|"flac"|<source format>, "br"?, "rate",
+    "bits"?, "ch", "steps": [...], "cached"?}."""
+    codec = spec["kind"] if spec["kind"] != "orig" else str((plan or {}).get("format") or "orig").lower()
+    out = {"codec": codec, "br": spec.get("bitrate"), "rate": spec["rate"], "bits": spec["bits"], "ch": spec["channels"],
+           "steps": list(spec["steps"])}
+    if cached is not None:
+        out["cached"] = bool(cached)
+    return {k: v for k, v in out.items() if v is not None}
+
+
+def remote_size_estimate(plan, spec, cached_size=None):
+    """Bytes a track will take at a level: the real size when it is known (an original, or a finished conversion in the
+    cache), else about duration x bytes per second of the delivered sound (REMOTE_PIPELINE's FLAC runs ~60 % of PCM)."""
+    if cached_size:
+        return int(cached_size)
+    if spec["kind"] == "orig":
+        try:
+            return os.path.getsize(plan["path"])
+        except OSError:
+            return 0
+    duration = float(plan.get("duration") or 0)
+    if duration <= 0:
+        try:
+            return int(os.path.getsize(plan["path"]) * 0.6)          # nothing better is known (a format the index does not describe)
+        except OSError:
+            return 0
+    return int(duration * remote_bytes_per_second(spec))
+
+
+REMOTE_SHA_MEMO = {}
+REMOTE_SHA_LOCK = threading.Lock()
+REMOTE_SHA_BUSY = {}                     # (path, size, mtime) -> {"err": bool, "at": time}: one background hash per file
+REMOTE_SHA_INLINE = 16 << 20             # a file this small is hashed in the request itself
+
+
+def remote_sha256(path, wait=True, written_once=False):
+    """Hex SHA-256 of a file, remembered for its size and date (a resumed download asks again for the same file).
+    `written_once`: a transcode cache file, written once and renamed into place, whose date the cache moves at every use
+    (its LRU): it is remembered by its inode instead of its date, or every poll would start a new hash.
+    `wait` False: a file bigger than REMOTE_SHA_INLINE is hashed once, in the background, however many requests ask
+    (single flight per path, size and date) and None is returned while it runs. Raises OSError when the file cannot be read."""
+    st = os.stat(path)
+    k = (path, st.st_size, ("ino", st.st_ino) if written_once else st.st_mtime_ns)
+    with REMOTE_SHA_LOCK:
+        hit = REMOTE_SHA_MEMO.get(k)
+        if hit:
+            return hit
+        if not wait and st.st_size > REMOTE_SHA_INLINE:
+            state = REMOTE_SHA_BUSY.get(k)
+            if state and state["err"] and time.time() - state["at"] < 60:
+                raise OSError("unreadable")
+            if state and not state["err"]:
+                return None
+            state = REMOTE_SHA_BUSY[k] = {"err": False, "at": time.time()}
+            threading.Thread(target=remote_sha256_job, args=(k, state), daemon=True, name="remote-sha").start()
+            return None
+    return remote_sha256_compute(k)
+
+
+def remote_sha256_compute(k):
+    h = hashlib.sha256()
+    with open(k[0], "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    with REMOTE_SHA_LOCK:
+        if len(REMOTE_SHA_MEMO) >= 2000:
+            REMOTE_SHA_MEMO.pop(next(iter(REMOTE_SHA_MEMO)), None)
+        REMOTE_SHA_MEMO[k] = h.hexdigest()
+    return REMOTE_SHA_MEMO[k]
+
+
+def remote_sha256_job(k, state):
+    try:
+        remote_sha256_compute(k)
+    except OSError:
+        state["err"], state["at"] = True, time.time()
+        return
+    with REMOTE_SHA_LOCK:
+        REMOTE_SHA_BUSY.pop(k, None)
+
+
+def remote_album_keys(album):
+    """[(key, plan)] of every track of an album a phone can be sent: the files, then the tracks of each disc image (the
+    stereo area when there is one). A track the library cannot place (outside the music folder) is left out."""
+    out = []
+    for i, d in enumerate(album["discs"]):
+        toc = sacd_toc(os.path.join(MUSIC_ROOT, album["dir"], d["file"])) or {}
+        for tr in ((toc.get("areaTracks") or {}).get(remote_sacd_area(toc)) or toc.get("tracks") or []):
+            key = "d%d:%d" % (i, tr["n"])
+            plan = remote_plan(album, key)
+            if plan:
+                out.append((key, plan))
+    for t in album["tracks"]:
+        key = "f:%d" % t["n"]
+        plan = remote_plan(album, key)
+        if plan:
+            out.append((key, plan))
+    return out
+
+
+def remote_deliverable(plan, spec, caps, ffmpeg):
+    """Can this server hand the track over at this level (the checks of the stream endpoint)? ("" = yes, else the error id)."""
+    if spec["kind"] == "orig":
+        return ""
+    if not ffmpeg:
+        return "no_ffmpeg"
+    if spec["kind"] == "opus" and not caps.get("libopus"):
+        return "level_unavailable"
+    if plan["mode"] == "sacd" and not (caps.get("dsd") and (caps.get("dst") or not plan["dst"])):
+        return "sacd_unsupported"
+    return ""
+
+
+def remote_album_sizes(album, level, cache=None, ffmpeg=None):
+    """{"bytes", "tracks": [{"key", "bytes", "title"?}]} of the tracks of an album a phone can download at a level
+    (sizes real when cached or original, else estimated). Tracks the server cannot deliver are left out."""
+    caps = RemoteCaps.get(ffmpeg) if ffmpeg else {}
+    tracks, total = [], 0
+    for key, plan in remote_album_keys(album):
+        spec = remote_delivery(plan, level)
+        if remote_deliverable(plan, spec, caps, ffmpeg):
+            continue
+        cached = None
+        if cache is not None and spec["kind"] != "orig":
+            try:
+                cached = os.path.getsize(cache.final_path(cache.key(plan, spec), spec))
+            except OSError:
+                cached = None
+        n = remote_size_estimate(plan, spec, cached)
+        tracks.append({"key": key, "bytes": n})
+        total += n
+    return {"bytes": total, "tracks": tracks}
+
+
+def remote_album_sizes_fast(album, level, ffmpeg=None):
+    """remote_album_sizes from what is already in memory: tags kept by the scan (no stat, no tag or disc read, no probe), sizes
+    estimated from the durations. None when a track's duration is not known (a disc image, an MP3...): the album is left out."""
+    caps = RemoteCaps.get(ffmpeg) if ffmpeg else {}
+    tracks, total = [], 0
+    if album["discs"]:
+        return None
+    for t in album["tracks"]:
+        path = os.path.join(MUSIC_ROOT, album["dir"], t["file"])
+        ext = os.path.splitext(t["file"])[1].lower()
+        tag = TagCache.peek(path) if ext in (".flac", ".dsf", ".dff") else None
+        if not tag or not tag.get("duration"):
+            return None
+        channels = tag.get("channels") or 2
+        native = ext in REMOTE_NATIVE and channels <= 2
+        plan = {"path": path, "format": ext[1:].upper(), "rate": tag.get("rate"), "bits": 1 if ext in (".dsf", ".dff") else tag.get("bits"),
+                "channels": channels, "duration": tag["duration"], "mode": "orig" if native else "convert",
+                "ctype": REMOTE_NATIVE.get(ext) if native else "audio/flac", "lossy": False, "track": t["n"]}
+        spec = remote_delivery(plan, level)
+        if remote_deliverable(plan, spec, caps, ffmpeg):
+            continue
+        if spec["kind"] == "orig":
+            n = int(plan["duration"] * (plan["rate"] or 44100) * channels * (plan["bits"] or 16) / 8 * 0.6)    # a FLAC runs ~60 % of PCM
+        else:
+            n = remote_size_estimate(dict(plan, path=""), spec)
+        tracks.append({"key": "f:%d" % t["n"], "bytes": n})
+        total += n
+    return {"bytes": total, "tracks": tracks}
+
+
+REMOTE_SMART_WINDOW = 30 * 86400         # "recently played"
+REMOTE_SMART_NEW = 60 * 86400            # "recently added"
+REMOTE_SMART_DISCOVERY = 0.2             # at most this share of the budget goes to discoveries
+REMOTE_SMART_SOURCES = ("favorite", "recent", "later", "discovery")
+REMOTE_SMART_MAX_ALBUMS = 400
+REMOTE_SMART_FLOOR = 64 << 10           # below this much room left nothing is worth sizing (sizing an album can cost a TOC read per disc)
+REMOTE_SMART_CANDIDATES = 200            # discovery candidates looked at, per kind
+REMOTE_SMART_SECONDS = 4.0               # time given to exact sizing (tag, disc and file reads); then estimates from memory only
+REMOTE_SIZE_MEMO = {}                    # (album id, level) -> (time, sizes): exact sizes kept ten minutes
+REMOTE_SIZE_MEMO_TTL = 600
+
+
+def remote_smart(budget, level, sources=None, skip=(), now=None, cache=None, ffmpeg=None, seconds=None):
+    """The albums a phone should keep, in order, that fit in `budget` bytes at `level`:
+    1. favourites (most recent first), 2. played in the last 30 days (most recent first), 3. listen later (not built yet),
+    4. discoveries, at most 20 % of the budget: albums added in the last 60 days and never played, then library albums of
+    artists like the favourites' and the recent plays' (SimGraph, library only), never played.
+    Each: {"album", "title", "artist", "reason", "bytes", "tracks": [{"key", "bytes"}]}. An album that does not fit is
+    skipped (a smaller one further down may). `skip`: album ids the phone already holds (left out)."""
+    now = now or time.time()
+    sources = set(sources) if sources else set(REMOTE_SMART_SOURCES)
+    skip = set(skip)
+    with LIB.lock:
+        albums = dict(LIB.albums)
+        artists = list(LIB.artists)
+    history = HISTORY.get()
+    played = {h.get("album") for h in history}
+    recent = [h["album"] for h in sorted(history, key=lambda h: -h.get("at", 0)) if h.get("album") and h.get("at", 0) >= now - REMOTE_SMART_WINDOW]
+    favourites = [a for a in FAVORITES.get() if isinstance(a, str)]
+    chosen, order, used = set(skip), [], 0
+    sizes = {}
+    deadline = time.time() + (REMOTE_SMART_SECONDS if seconds is None else seconds)
+    estimated = []
+
+    def sized(album_id):
+        if album_id not in sizes:
+            album = albums.get(album_id)
+            hit = REMOTE_SIZE_MEMO.get((album_id, level))
+            if not album:
+                sizes[album_id] = None
+            elif hit and time.time() - hit[0] < REMOTE_SIZE_MEMO_TTL:
+                sizes[album_id] = hit[1]
+            elif LIB.scanning or time.time() >= deadline:       # a scan runs or the time is spent: estimates from memory, nothing read
+                sizes[album_id] = remote_album_sizes_fast(album, level, ffmpeg)
+                estimated.append(album_id)
+            else:
+                sizes[album_id] = remote_album_sizes(album, level, cache, ffmpeg)
+                if len(REMOTE_SIZE_MEMO) >= 2000:
+                    REMOTE_SIZE_MEMO.pop(next(iter(REMOTE_SIZE_MEMO)), None)
+                REMOTE_SIZE_MEMO[(album_id, level)] = (time.time(), sizes[album_id])
+        return sizes[album_id]
+
+    def add(album_id, reason, room):
+        nonlocal used
+        if album_id in chosen or album_id not in albums or len(order) >= REMOTE_SMART_MAX_ALBUMS:
+            return
+        if room - used < REMOTE_SMART_FLOOR:
+            return
+        info = sized(album_id)
+        if not info or not info["tracks"] or info["bytes"] > room - used:
+            return
+        chosen.add(album_id)
+        used += info["bytes"]
+        album = albums[album_id]
+        order.append({"album": album_id, "title": album.get("title") or "", "artist": album.get("artist") or "", "reason": reason,
+                      "bytes": info["bytes"], "tracks": info["tracks"]})
+
+    if "favorite" in sources:
+        for a in favourites:
+            add(a, "favorite", budget)
+    if "recent" in sources:
+        for a in recent:
+            add(a, "recent", budget)
+    if "discovery" in sources:
+        room = min(budget, used + int(budget * REMOTE_SMART_DISCOVERY))
+        fresh = sorted((a for a in albums.values() if a.get("added", 0) >= now - REMOTE_SMART_NEW and a["id"] not in played),
+                       key=lambda a: -(a.get("added") or 0))
+        similar = []
+        by_key = {k: ar for ar in artists for k in sim_keys(ar["name"])}
+        seen_artists = set()
+        for seed in favourites[:20] + recent[:20]:
+            album = albums.get(seed)
+            if not album:
+                continue
+            for k, _w in SimGraph.similar(album.get("artist") or "", 30):
+                ar = by_key.get(k)
+                if ar and ar["id"] not in seen_artists:
+                    seen_artists.add(ar["id"])
+                    similar += [i for i in ar["albums"] if i in albums and i not in played]
+                    if len(similar) >= REMOTE_SMART_CANDIDATES:
+                        break
+            if len(similar) >= REMOTE_SMART_CANDIDATES:
+                break
+        fresh = fresh[:REMOTE_SMART_CANDIDATES]
+        similar = similar[:REMOTE_SMART_CANDIDATES]
+        # new ones and similar ones take turns
+        for i in range(max(len(fresh), len(similar))):
+            if i < len(fresh):
+                add(fresh[i]["id"], "discovery-new", room)
+            if i < len(similar):
+                add(similar[i], "discovery-similar", room)
+    return {"budget": budget, "level": level, "bytes": used, "albums": order, "estimated": len(estimated)}
+
+
 def remote_filter_chain(plan, spec, caps=None):
     """The ffmpeg -af chain for a conversion: downmix (index-based pan, ITU-R BS.775, -6 dB), DSD low-pass 30 kHz twice
     (the shaped noise rises above 20 kHz), resample (soxr when ffmpeg has it), +6 dB for DSD (its nominal level sits
@@ -13465,7 +13935,7 @@ def remote_filter_chain(plan, spec, caps=None):
         chain.append("aresample=%d%s" % (target, soxr))
     if dsd or channels > 2:
         chain.append("alimiter=limit=0.97:level=0")
-    if spec["kind"] == "flac" and "dither" in spec["steps"]:
+    if spec["kind"] in ("flac", "wav") and "dither" in spec["steps"]:
         chain += ["aresample=dither_method=triangular", "aformat=sample_fmts=s16"]
     return chain
 
@@ -13489,6 +13959,14 @@ def remote_convert_args(plan, start=0.0, ffmpeg=None, spec=None, out="pipe:1", i
     if spec["kind"] == "opus":
         args += ["-c:a", "libopus", "-b:a", "%dk" % (spec["bitrate"] // 1000), "-vbr", "on", "-application", "audio",
                  "-ar", "48000", "-ac", "2", "-flush_packets", "1", "-page_duration", "100000", "-f", "ogg"]
+    elif spec["kind"] == "mp3":                          # live relay: constant bit rate, no Xing/ID3 header (a live stream has no length)
+        args += ["-c:a", "libmp3lame", "-b:a", "%dk" % (spec["bitrate"] // 1000), "-ar", str(spec["rate"]), "-ac", "2",
+                 "-write_xing", "0", "-id3v2_version", "0", "-flush_packets", "1", "-f", "mp3"]
+    elif spec["kind"] == "aac":                          # live relay without libmp3lame: AAC-LC in ADTS
+        args += ["-c:a", "aac", "-b:a", "%dk" % (spec["bitrate"] // 1000), "-ar", str(spec["rate"]), "-ac", "2",
+                 "-flush_packets", "1", "-f", "adts"]
+    elif spec["kind"] == "wav":                          # live relay: PCM in a WAV whose length is unknown (a pipe is not seekable)
+        args += ["-c:a", "pcm_s16le" if spec["bits"] == 16 else "pcm_s24le", "-ar", str(spec["rate"]), "-ac", "2", "-flush_packets", "1", "-f", "wav"]
     else:
         args += ["-c:a", "flac", "-compression_level", "5", "-ac", "2", "-sample_fmt", "s16" if spec["bits"] == 16 else "s32"]
         if spec["bits"] != 16:
@@ -14170,6 +14648,8 @@ class RemoteLimiter:
             return ok
 
 
+PHONE_DIAG_LIMITER = RemoteLimiter(time.time, 5 / 3600.0, 5.0)         # /api/phone/diag on the plain port: 5 an hour per client address
+
 REMOTE_INPUT_FAST = ["-probesize", "32", "-analyzeduration", "0"]   # the format is known: no probing (-fflags +nobuffer drops the first samples)
 DST_PCM_RATE = 352800                      # what ffmpeg's DST decoder makes: float PCM at 2822400 / 8 Hz, 4704 samples a frame
 
@@ -14401,6 +14881,7 @@ class RemoteJob:
         self.ended = None
         self.slot = None
         self.pinned = None                    # a cached file this run copies from
+        self.dl = False                       # made for a phone's download (not a prefetch)
 
     @property
     def duration(self):
@@ -14572,12 +15053,14 @@ class RemoteCache:
                 gone += 1
             return gone
 
-    def attach_or_start(self, streams, device_id, plan, spec, start, keep, caps, reader=False, defer=False):
+    def attach_or_start(self, streams, device_id, plan, spec, start, keep, caps, reader=False, defer=False, download=False):
         """`reader`: the caller will read the job (it is counted as a reader from here; `reader_out` ends that).
         ("file", path) when the complete transcode exists and the start is 0, else ("job", RemoteJob) running or just
         started, else ("busy", None) or ("error", None), or ("wait", None) when `defer` and a DST conversion of this device
         is too slow to share the processor (a prefetch must not starve the track being played). A seek (start > 0) gets its own uncached run, from a copy of the
-        cached file when there is one."""
+        cached file when there is one. `download`: a phone's download of the file, not a prefetch: it does not count as the device's
+        one prefetch (the player's prefetch must never answer "busy" because of it), one download at a time per device, and it
+        gives its place to a track being played or prefetched."""
         key = self.key(plan, spec)
         with self.lock:
             done = self.complete(key, spec)
@@ -14594,7 +15077,7 @@ class RemoteCache:
                 return "job", job
             if defer and plan["mode"] == "sacd" and self.dst_starving(device_id, job_id):
                 return "wait", None
-            if keep and not reader and self.idle_keeps(device_id):
+            if keep and not reader and self.idle_keeps(device_id, download):
                 return "busy", None                  # one prefetch at a time per device: skips must always find a free slot
             if plan["mode"] == "sacd" and plan.get("dst") and self.dst_runs() >= self.dst_max():
                 if not (reader and self.drop_idle_keep(streams, device_id, dst=True)) or self.dst_runs() >= self.dst_max():
@@ -14603,12 +15086,16 @@ class RemoteCache:
             if slot is None and reader:
                 while slot is None and self.drop_idle_keep(streams, device_id):
                     slot = streams.reserve(device_id)       # a phone that wants to play beats a prefetch nobody reads yet
+            elif slot is None and keep and not download:
+                while slot is None and self.drop_idle_keep(streams, device_id, only_download=True):
+                    slot = streams.reserve(device_id)       # the player's prefetch beats a download
             if slot is None:
                 return "busy", None
             part = os.path.join(self.dir, job_id + ".part")
             final = self.final_path(key, spec) if cached else None
             job = RemoteJob(job_id, part, final, plan, spec, device_id, keep, start)
             job.slot = slot
+            job.dl = bool(download)
             try:
                 self.launch(job, streams, done, caps)
             except (OSError, ValueError, KeyError, RuntimeError) as ex:
@@ -14624,9 +15111,16 @@ class RemoteCache:
                 job.readers += 1                 # counted before the lock goes: the run cannot end unseen between the two calls
             return "job", job
 
-    def idle_keeps(self, device_id):
-        """The running prepare jobs of this device that nobody reads."""
-        return [j for j in self.jobs.values() if j.device_id == device_id and j.keep and j.readers <= 0 and j.state == "running"]
+    def idle_keeps(self, device_id, download=False):
+        """The running prepare jobs of this device that nobody reads (`download`: the downloads, else the prefetches)."""
+        return [j for j in self.jobs.values() if j.device_id == device_id and j.keep and j.readers <= 0 and j.state == "running"
+                and bool(j.dl) == bool(download)]
+
+    def running(self, plan, spec):
+        """Is the conversion of this track at this level running now (a poll for it costs nothing)?"""
+        with self.lock:
+            job = self.jobs.get(self.key(plan, spec))
+            return bool(job and job.state == "running")
 
     def dst_runs(self):
         """DST conversions running now (the processor and the memory they take are what is limited)."""
@@ -14643,11 +15137,11 @@ class RemoteCache:
             n = 0
         return max(1, min(8, n if n > 0 else 2))
 
-    def drop_idle_keep(self, streams, device_id, dst=False):
-        """Stops one prepare job nobody reads (this device's first, else any) and frees its slot; False when there is none.
-        `dst`: only a DST conversion will do."""
-        mine = self.idle_keeps(device_id)
-        others = [j for j in self.jobs.values() if j.device_id != device_id and j.keep and j.readers <= 0 and j.state == "running"]
+    def drop_idle_keep(self, streams, device_id, dst=False, only_download=False):
+        """Stops one prepare job nobody reads (this device's first, downloads before prefetches, else any) and frees its
+        slot; False when there is none. `dst`: only a DST conversion will do. `only_download`: this device's downloads only."""
+        mine = self.idle_keeps(device_id, True) + ([] if only_download else self.idle_keeps(device_id))
+        others = [] if only_download else [j for j in self.jobs.values() if j.device_id != device_id and j.keep and j.readers <= 0 and j.state == "running"]
         for j in mine + others:
             if j.slot is None or (dst and not (j.feed is not None and j.feed.dst)):
                 continue
@@ -14789,6 +15283,71 @@ class RemoteCache:
             job.proc.kill()
 
 
+REMOTE_RELAY_PLAYLISTS = ("mpegurl", "x-scpls", "mpeg-url", "vnd.apple.mpegurl", "text/", "application/json", "application/xml")
+
+
+def remote_relay_plan(codec, hint_rate, hint_bits):
+    """The source of a relayed station, from what the directory says (a guess: the real format is read by ffmpeg). Stereo."""
+    fmt = {"flac": "FLAC", "mp3": "MP3", "aac": "AAC", "ogg": "OGG"}.get(codec or "", "FLAC")
+    lossy = fmt != "FLAC"
+    return {"path": "", "format": fmt, "rate": hint_rate or None, "bits": hint_bits or None, "channels": 2, "duration": None,
+            "mode": "convert", "ctype": "audio/flac", "lossy": lossy, "track": 0}
+
+
+REMOTE_RELAY_LOSSY = {"balanced": 320000, "bandwidth": 128000}      # live relay bit rates (MP3 CBR; AAC 256k / 128k)
+REMOTE_RELAY_AAC = {320000: 256000, 128000: 128000}
+
+
+def remote_relay_live(value):
+    """The `live=` query value of the relay: "" (the level's own first choice), "wav", "lossy" ("opus" is the older name of "lossy")."""
+    value = str(value or "")
+    return "lossy" if value == "opus" else value if value in ("wav", "lossy") else ""
+
+
+def remote_relay_formats(caps):
+    """The live formats this server can relay, best-liked first by the phone: mp3 (else aac) for the lossy levels, flac and wav."""
+    caps = caps or {}
+    out = ["mp3"] if caps.get("libmp3lame") else ["aac"] if caps.get("aac") else []
+    return out + (["flac"] if caps.get("flac") else []) + ["wav"]
+
+
+def remote_relay_spec(plan, level, live="", caps=None):
+    """What a relayed station is delivered as. Balanced / bandwidth (and live=lossy at any level, 320 kbit/s): MP3 CBR 320 / 128 kbit/s
+    (AAC-LC 256k / 128k in ADTS when ffmpeg has no libmp3lame), 48 kHz stereo - the platform player plays MP3 live, it does not play a
+    live Ogg. Other levels: FLAC (16 bit at 44.1 or 48 kHz for cd; up to 24/96 for hires96, up to 24/192 for orig), or live=wav the same
+    sound as 16 / 24-bit PCM WAV. None when the encoder needed is missing. A live stream is never passed through as it is."""
+    live = remote_relay_live(live)
+    caps = caps if caps is not None else {"libmp3lame": True, "aac": True, "flac": True}
+    if level in REMOTE_RELAY_LOSSY or live == "lossy":
+        br = REMOTE_RELAY_LOSSY.get(level, 320000)
+        spec = remote_delivery(dict(plan, mode="convert"), "balanced")
+        steps = [x for x in spec["steps"] if x != "opus"]
+        if caps.get("libmp3lame"):
+            return dict(spec, level=level, kind="mp3", bitrate=br, steps=steps + ["mp3"], ctype="audio/mpeg")
+        if caps.get("aac"):
+            return dict(spec, level=level, kind="aac", bitrate=REMOTE_RELAY_AAC[br], steps=steps + ["aac"], ctype="audio/aac")
+        return None
+    spec = remote_delivery(dict(plan, mode="convert"), level)
+    if live == "wav":
+        return dict(spec, kind="wav", ctype="audio/wav", steps=["wav" if x == "flac" else x for x in spec["steps"]])
+    return spec if caps.get("flac", True) else None
+
+
+REMOTE_RELAY_DEMUXERS = "flac,ogg,mp3,aac,wav,matroska,webm"         # what a station can be; no manifest, playlist or concat format (they would make ffmpeg fetch addresses itself)
+
+
+def remote_relay_args(plan, spec, ffmpeg=None, caps=None):
+    """ffmpeg reading the station from its standard input (the server fetched it itself: one checked connection) and writing the
+    live stream to its standard output. The conversion's own command line, minus the progress report (which also uses stdout)."""
+    args = remote_convert_args(plan, 0.0, ffmpeg, spec, "pipe:1", ["-fflags", "+nobuffer+discardcorrupt",
+                                                                         "-protocol_whitelist", "pipe", "-format_whitelist", REMOTE_RELAY_DEMUXERS, "-i", "pipe:0"], caps)
+    for i in range(len(args) - 1):
+        if args[i] == "-progress":
+            del args[i:i + 2]
+            break
+    return args
+
+
 class RemoteStreams:
     """The conversions (ffmpeg) running for phones: at most `per_device` for one device and `total` together. Each one
     is a slot; the process is attached once started so a revoked device's streams can be killed."""
@@ -14847,6 +15406,187 @@ def remote_readable(obj, timeout):
         return bool(sel.select(timeout))
 
 
+REMOTE_RELAY_AGENT = "VLC/3.0.20 LibVLC/3.0.20"          # what a player says; some stations turn a library name away
+
+
+RADIO_MIRROR_RULES = {"stream.radioparadise.com": ["stream-uk1.radioparadise.com", "stream-dc1.radioparadise.com",
+                                                   "stream-tx1.radioparadise.com", "stream-tx3.radioparadise.com"]}
+RADIO_MIRROR_STATUS = (403, 429, 503)          # a capacity refusal: the next mirror may answer
+
+
+def radio_mirrors(st):
+    """Alternate addresses of a station, in order: its own `mirrors` list (radio-extra.json), then the rule for the host (Radio Paradise's
+    servers each refuse "too many clients" at their own moments). The main address is not in it."""
+    url = str((st or {}).get("url") or "")
+    out = []
+    for m in list((st or {}).get("mirrors") or []):
+        if isinstance(m, str) and re.match(r"^https?://\S+$", m.strip()):
+            out.append(m.strip())
+    try:
+        parts = urllib.parse.urlsplit(url)
+        for host in RADIO_MIRROR_RULES.get((parts.hostname or "").lower(), []):
+            out.append(urllib.parse.urlunsplit((parts.scheme, host + (":%d" % parts.port if parts.port else ""), parts.path, parts.query, "")))
+    except ValueError:
+        pass
+    seen = {url}
+    return [m for m in out if not (m in seen or seen.add(m))]
+
+
+def radio_open_upstream(st, headers, timeout=10):
+    """Opens a station for the relay: its address, then each mirror while the answer is a capacity refusal (403/429/503) or no connection.
+    Every address goes through open_public (the public-address guard). Returns (response, address used, tried); raises the first
+    error (the main address's) with `.tried` = the addresses asked when none answered. Another HTTP error (404...) is final."""
+    url = str(st.get("url") or "")
+    tried, first = [], None
+    for k, u in enumerate([url] + radio_mirrors(st)):
+        tried.append(u)
+        try:
+            return open_public(u, headers, timeout=timeout), u, tried
+        except (OSError, ValueError, urllib.error.URLError, http.client.HTTPException) as ex:      # HTTPException: a bad status line, a line too long, a cut answer
+            if isinstance(ex, urllib.error.HTTPError):
+                try:
+                    ex.close()
+                except OSError:
+                    pass
+            not_public = isinstance(ex, urllib.error.URLError) and not isinstance(ex, urllib.error.HTTPError) and str(ex.reason) == "not_public"
+            if k == 0:
+                first = ex
+                if not_public:
+                    break
+            elif first is None:
+                first = ex
+            if isinstance(ex, urllib.error.HTTPError) and ex.code not in RADIO_MIRROR_STATUS:
+                break
+    first.tried = tried
+    raise first
+
+
+def radio_home_url(st, url, opener=None, budget=3.0, clock=time.time):
+    """The address handed to the home player (MPD): the main one, or the first mirror that answers 200 when the main one does not (a quick
+    probe, `budget` seconds of wall clock in all: the probe runs in a worker that is not waited for longer, so a slow name lookup cannot hold
+    the start). Stations with no mirror are not probed. The main address is kept when none answers, on a timeout or on any probe error.
+    A SHOUTcast "ICY 200 OK" answer (which http.client calls a bad status line) is a working stream."""
+    try:
+        mirrors = radio_mirrors(dict(st or {}, url=url))
+    except Exception:
+        return url
+    if not mirrors:
+        return url
+    opener = opener or open_public
+    result = []
+
+    def probe():
+        end = clock() + budget
+        for u in [url] + mirrors:
+            left = end - clock()
+            if left <= 0.05:
+                break
+            try:
+                r = opener(u, {"Icy-MetaData": "0", "User-Agent": REMOTE_RELAY_AGENT}, timeout=left)
+            except http.client.BadStatusLine as ex:
+                if str(getattr(ex, "line", "") or "").upper().startswith("ICY 200"):
+                    result.append(u)
+                    return
+                continue
+            except (OSError, ValueError, urllib.error.URLError, http.client.HTTPException):
+                continue
+            try:
+                ok = getattr(r, "status", 200) == 200
+            finally:
+                try:
+                    r.close()
+                except (OSError, AttributeError):
+                    pass
+            if ok:
+                result.append(u)
+                return
+
+    def run():
+        try:
+            probe()
+        except Exception as ex:
+            log("radio: probe of %s failed: %s" % (url, repr(ex)[:100]))
+    worker = threading.Thread(target=run, daemon=True, name="radio-home-probe")
+    worker.start()
+    worker.join(budget + 0.5)
+    if worker.is_alive() or not result:
+        return url
+    u = result[0]
+    if u != url:
+        log("radio: %s refused, mirror %s answers" % (url, u))
+    return u
+
+
+class RelayRefusals:
+    """A station that refused our connection (403 "too many clients", 5xx, no connect) is not asked again for REMEMBER seconds (only once every mirror refused), by
+    any phone: the same answer comes back at once. Each retry opening a new upstream connection is what makes such a refusal last."""
+    REMEMBER = 10
+
+    def __init__(self, clock=time.time):
+        self.clock = clock
+        self.lock = threading.Lock()
+        self.items = {}
+
+    def note(self, ident, status, reason):
+        with self.lock:
+            if len(self.items) > 200:
+                self.items.clear()
+            self.items[ident] = (self.clock() + self.REMEMBER, int(status), str(reason)[:80])
+
+    def get(self, ident):
+        """(status, reason) while the refusal is remembered, else None."""
+        with self.lock:
+            got = self.items.get(ident)
+            if got is None:
+                return None
+            if self.clock() >= got[0]:
+                del self.items[ident]
+                return None
+            return got[1], got[2]
+
+    def clear(self, ident):
+        with self.lock:
+            self.items.pop(ident, None)
+
+
+def remote_lossy_twin(ident, st):
+    """A listed station of the same homepage and name that is not lossless, as a label ("AAC 320"), else "" - only said, never switched to."""
+    home = str(st.get("homepage") or "").strip().rstrip("/").lower()
+    if not home:
+        return ""
+    pool = list(RADIO.known.values()) + list(RADIO.favorites)
+    for o in pool:
+        if o.get("id") != ident and str(o.get("homepage") or "").strip().rstrip("/").lower() == home and o.get("quality") != "lossless":
+            return str(o.get("label") or "")[:40]
+    return ""
+
+
+def remote_refused_answer(status, reason, alt=""):
+    """The phone's answer to a station that refuses: (HTTP status, body). 503 when the station answered with an error, 502 when nothing connected."""
+    body = {"error": "station_refused", "status": status, "reason": reason}
+    if alt:
+        body["alt"] = alt
+    return (503 if status else 502), body
+
+
+def remote_relay_feed(up, proc):
+    """Copies a station's stream into ffmpeg's standard input until either side ends (the station drops, or ffmpeg is killed)."""
+    try:
+        while proc.poll() is None:
+            data = up.read(8192)
+            if not data:
+                break
+            proc.stdin.write(data)
+            proc.stdin.flush()
+    except (OSError, ValueError, AttributeError):       # closed on either side (a closed relay's stream reads as None)
+        pass
+    finally:
+        try:
+            proc.stdin.close()
+        except (OSError, ValueError):
+            pass
+
+
 class RemoteStreamCut(Exception):
     """The client left, or the device was revoked, while a conversion was running."""
 
@@ -14866,6 +15606,93 @@ class RemoteReader:
 
     def __getattr__(self, name):
         return getattr(self.raw, name)
+
+
+# ---- the endless radio and the internet radio, away from home (library and public stations only; no Tidal, no control)
+REMOTE_RADIO_MAX = 20                  # tracks in one answer
+REMOTE_RADIO_EXCLUDE_MAX = 200         # tracks the phone may say it has already
+REMOTE_ITEM_RE = re.compile(r"^([0-9a-f]{12}):((?:f|d\d{1,2}):\d{1,3})$")
+REMOTE_RADIO_RAW = (".png", ".jpg", ".jpeg", ".gif", ".webp")      # station logos a phone can decode
+
+
+def remote_radio_seed(seed):
+    """A radio seed from the phone: "<album>", "<album>:<key>" or "artist:<artist id>" -> (artist name, (album, key) or None),
+    or None when it names nothing in the library."""
+    seed = str(seed or "")
+    if seed.startswith("artist:"):
+        artist = LIB.artist(seed[7:]) if re.match(r"^[0-9a-f]{12}$", seed[7:]) else None
+        return (artist["name"], None) if artist else None
+    m = re.match(r"^([0-9a-f]{12})(?::((?:f|d\d{1,2}):\d{1,3}))?$", seed)
+    album = LIB.album(m.group(1)) if m else None
+    if not album:
+        return None
+    return album["artist"], ((album["id"], m.group(2)) if m.group(2) else None)
+
+
+def remote_radio_tracks(album):
+    """The tracks of an album the radio may slip in for a phone: audio files this server can stream, as (album id, key)."""
+    can_convert = bool(DR.ffmpeg)
+    out = []
+    for t in album["tracks"]:
+        key = "f:%d" % t["n"]
+        plan = remote_plan(album, key)
+        if plan and (plan["mode"] == "orig" or can_convert):
+            out.append((album["id"], key))
+    return out
+
+
+def remote_track_ref(album, key, detail=None):
+    """A track as the phone's player takes it (the page's remoteItems shape): {album, key, title, artist, albumTitle, cover,
+    duration, mode, source}; None when the key names no streamable track."""
+    info = detail or album_detail(album, remote=True)
+    t = next((x for x in info["tracks"] + [x for d in info["discs"] for x in d["tracks"]] if x.get("key") == key), None)
+    if not t or not t.get("remotePlayable"):
+        return None
+    return {"album": album["id"], "key": key, "title": t.get("title") or "Track %s" % t.get("n"), "artist": t.get("artist") or album["artist"],
+            "albumTitle": album["title"], "cover": "/api/cover/%s?s=600" % album["id"] if album["cover"] else "",
+            "duration": t.get("duration") or 0, "mode": t.get("remoteMode") or "", "source": t.get("source")}
+
+
+def remote_station_codec(st, measured=None):
+    """What a station's stream is, for the phone's choice between playing it itself and asking this server to relay it:
+    {"codec": "flac" | "mp3" | "aac" | "ogg" | "hls" | "", "bitrate": kbit/s or 0, "relay": bool}. "flac" is native FLAC or FLAC in Ogg
+    (Radio Browser says OGG for it, with a high or wrong bitrate; the address or the name often says FLAC; a measured format wins).
+    relay: a format the phone's platform player cannot play live (FLAC, FLAC in Ogg, an unknown lossless stream)."""
+    st = st or {}
+    codec = str(st.get("codec") or "").upper()
+    kbps = int(st.get("bitrate") or 0)
+    url = str(st.get("url") or "")
+    low = (str(st.get("name") or "") + " " + url).lower()
+    if measured and measured.get("codec"):
+        codec, kbps = str(measured["codec"]).upper(), int(measured.get("kbps") or kbps)
+    if re.search(r"\.m3u8(\?|$)", url, re.I) or codec in ("HLS", "M3U8"):
+        return {"codec": "hls", "bitrate": kbps, "relay": False}
+    if codec == "FLAC" or "flac" in low or (codec == "OGG" and kbps >= 700) or st.get("quality") == "lossless":
+        return {"codec": "flac", "bitrate": kbps, "relay": True}
+    if codec in ("MP3",):
+        return {"codec": "mp3", "bitrate": kbps, "relay": False}
+    if codec in ("AAC", "AAC+", "AACP"):
+        return {"codec": "aac", "bitrate": kbps, "relay": False}
+    if codec in ("OGG", "VORBIS", "OPUS"):
+        return {"codec": "ogg", "bitrate": kbps, "relay": False}
+    return {"codec": "", "bitrate": kbps, "relay": False}
+
+
+def remote_station(view):
+    """A station for the phone: what the page shows, its stream address (public) and its logo through the remote port."""
+    st = RADIO.get(view.get("id"))
+    url = str((st or {}).get("url") or "")
+    if not re.match(r"^https?://\S+$", url):
+        return None
+    out = {k: view.get(k) for k in ("id", "name", "quality", "label", "country", "countrycode", "tags", "hires", "favorite", "custom", "radiofrance")}
+    out["url"] = url
+    out["logo"] = "/r/v1/radio/logo/%s" % view["id"] if view.get("logo") else None
+    out.update(remote_station_codec(st, RADIO.formats.get(view.get("id") or "")))
+    return out
+
+
+def remote_stations(stations):
+    return [x for x in (remote_station(v) for v in stations or []) if x]
 
 
 class RemoteNow:
@@ -15012,7 +15839,8 @@ class RemoteHandler(BaseHTTPRequestHandler):
     # method + exact path -> method of this class; and the paths that carry an id (the id is matched strictly)
     ID = "([0-9a-f]{12})"
     ROUTES = {("GET", "/r/v1/hello"): "hello", ("GET", "/r/v1/now"): "now", ("POST", "/r/v1/played"): "played", ("POST", "/r/v1/favorite"): "favorite",
-              ("POST", "/r/v1/diag"): "diag", ("POST", "/r/v1/prepare"): "prepare",
+              ("POST", "/r/v1/diag"): "diag", ("POST", "/r/v1/prepare"): "prepare", ("GET", "/r/v1/smart"): "smart",
+              ("GET", "/r/v1/radio/next"): "radio_next", ("GET", "/r/v1/radio/stations"): "radio_stations",
               ("GET", "/api/library"): "api_library", ("GET", "/api/tracks"): "api_tracks",
               ("GET", "/api/favorites"): "api_favorites", ("GET", "/api/history"): "api_history",
               ("GET", "/api/folders"): "api_folders", ("GET", "/api/playlists"): "api_playlists",
@@ -15025,8 +15853,12 @@ class RemoteHandler(BaseHTTPRequestHandler):
                 ("GET", re.compile(r"^/api/artist/" + ID + "/image$"), "api_artist_image"),
                 ("GET", re.compile(r"^/api/artist/" + ID + "/appears-on$"), "api_artist_appears"),
                 ("GET", re.compile(r"^/api/cover/" + ID + "$"), "api_cover"),
+                ("GET", re.compile(r"^/r/v1/radio/logo/([A-Za-z0-9_-]{1,64})$"), "radio_logo"),
+                ("GET", re.compile(r"^/r/v1/radio/stream/([A-Za-z0-9_-]{1,64})$"), "radio_stream"),
                 ("GET", re.compile(r"^/fonts/([A-Za-z0-9_.-]+\.woff2)$"), "font"),
-                ("GET", re.compile(r"^/r/v1/stream/" + ID + r"/((?:f|d\d{1,2})(?::|%3[aA])\d{1,3})$"), "stream")]
+                ("GET", re.compile(r"^/r/v1/stream/" + ID + r"/((?:f|d\d{1,2})(?::|%3[aA])\d{1,3})$"), "stream"),
+                ("GET", re.compile(r"^/r/v1/download/" + ID + r"/((?:f|d\d{1,2})(?::|%3[aA])\d{1,3})$"), "download"),
+                ("GET", re.compile(r"^/r/v1/size/" + ID + "$"), "size")]
 
     def route(self, method, path):
         """(handler name, groups) for a method and path, ("", ()) when the path exists for another method, else None."""
@@ -15110,16 +15942,231 @@ class RemoteHandler(BaseHTTPRequestHandler):
                         "device": {"id": self.device["id"], "name": self.device["name"]},
                         "endpoints": self.server.endpoints(self.connection.getsockname()[0]),
                         "levels": remote_levels_available(caps, convert), "ffmpeg": convert,
-                        "capabilities": {k: bool(caps.get(k)) for k in ("libopus", "soxr", "dst", "dsd", "flac")},
+                        "capabilities": {k: bool(caps.get(k)) for k in ("libopus", "libmp3lame", "aac", "soxr", "dst", "dsd", "flac")},
                         "limits": {"convertPerDevice": RemoteStreams.per_device, "convertTotal": RemoteStreams.total,
                                    "prepareItems": 4},
                         "features": {"browse": True, "stream": True, "convert": convert,
                                      "sacd": bool(convert and caps.get("dsd")), "prepare": True, "now": True,
-                                     "played": True, "favorite": True,
+                                     "played": True, "favorite": True, "download": True, "smart": True, "radio": True, "radioRelay": True,
+                                     "radioRelayFormats": remote_relay_formats(caps) if convert else [],
                                      "folders": True, "playlists": True, "diag": True}})
 
     def now(self):
         self.send_json(RemoteNow.get())
+
+    def radio_next(self):
+        """GET /r/v1/radio/next?seed=<album | album:key | artist:id>&n=10&exclude=<album:key,...>: tracks like the seed's artist, from
+        the library only (never Tidal), as the player's track refs. The phone asks again as its queue runs low. {items, learnt}."""
+        q = self.query
+        seed = remote_radio_seed((q.get("seed") or [""])[0])
+        if not seed:
+            return self.send_json({"error": "not_found"}, 404)
+        try:
+            n = int((q.get("n") or ["10"])[0])
+        except ValueError:
+            return self.send_json({"error": "bad_request"}, 400)
+        raw = [x for x in ((q.get("exclude") or [""])[0]).split(",") if x]
+        if not 1 <= n <= REMOTE_RADIO_MAX or len(raw) > REMOTE_RADIO_EXCLUDE_MAX:
+            return self.send_json({"error": "bad_request"}, 400)
+        skip = set()
+        for x in raw:
+            m = REMOTE_ITEM_RE.match(x)
+            if not m:
+                return self.send_json({"error": "bad_request"}, 400)
+            skip.add((m.group(1), m.group(2)))
+        if seed[1]:
+            skip.add(seed[1])
+        picks, learnt = radio_picks(seed[0], skip, n, lambda album: remote_radio_tracks(album)) if seed[0] else ([], 0)
+        items, details = [], {}
+        for album_id, key in picks:
+            album = LIB.album(album_id)
+            if not album:
+                continue
+            if album_id not in details:
+                details[album_id] = album_detail(album, remote=True)
+            ref = remote_track_ref(album, key, details[album_id])
+            if ref:
+                items.append(ref)
+        self.send_json({"items": items, "learnt": learnt})
+
+    RADIO_LISTS = ("favorites", "home", "search", "tag")
+
+    def radio_stations(self):
+        """GET /r/v1/radio/stations?list=favorites|home|search|tag[&q=][&tag=][&hq=1][&country=FR][&lang=fr]: internet radio stations
+        (Radio Browser and the favourites), read-only, each with its public stream address for the phone to play. Nothing here
+        plays on the OPPO or the Pi, edits or adds a station."""
+        q = self.query
+        which = (q.get("list") or ["favorites"])[0]
+        if which not in self.RADIO_LISTS:
+            return self.send_json({"error": "bad_request"}, 400)
+        if which != "favorites" and not self.server.radio_limiter.take(self.device["id"]):
+            return self.send_json({"error": "rate_limited"}, 429, extra=[("Retry-After", "5")])
+        hq = (q.get("hq") or ["0"])[0] == "1"
+        cc = (q.get("country") or [""])[0].upper()
+        cc = cc if re.match(r"^[A-Z]{2}$", cc) else ""
+        try:
+            if which == "favorites":
+                return self.send_json({"stations": remote_stations([RADIO.view(s) for s in RADIO.favorites])}, etag=True)
+            if which == "home":
+                home = RADIO.home(cc, "fr" if (q.get("lang") or ["fr"])[0] == "fr" else "en")
+                out = {k: remote_stations(v) for k, v in home.items() if isinstance(v, list) and all(isinstance(x, dict) and "quality" in x for x in v)}
+                return self.send_json({"sections": out, "country": cc}, etag=True)
+            if which == "search":
+                return self.send_json({"stations": remote_stations(RADIO.search((q.get("q") or [""])[0], hq))}, etag=True)
+            tag = (q.get("tag") or [""])[0][:40]
+            return self.send_json({"tag": tag, "stations": remote_stations(RADIO.tag(tag, hq))}, etag=True)
+        except RuntimeError as ex:
+            log("remote radio:", ex)
+            return self.send_json({"error": "radio_unavailable"}, 502)
+
+    def radio_logo(self, ident):
+        """GET /r/v1/radio/logo/<station id>: the logo of a station already listed, as a picture type a phone decodes."""
+        known = RADIO.known.get(ident) or next((s for s in RADIO.favorites if s.get("id") == ident), None)
+        path, ctype = RADIO.logo(ident) if known else (None, None)
+        if not path or os.path.splitext(path)[1].lower() not in REMOTE_RADIO_RAW:
+            return self.send_json({"error": "not_found"}, 404)
+        self.send_path(path, ctype, "private, max-age=604800")
+
+    RELAY_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+    def radio_stream(self, ident):
+        """GET /r/v1/radio/stream/<station id>?q=<level>: a live relay of a station this server has listed (or a favourite). The
+        server fetches the station itself (public addresses only, redirects checked, the phone never names an address) and ffmpeg
+        turns it into what the phone can play live: MP3 320 / 128 kbit/s for balanced and bandwidth, FLAC otherwise (live=wav: PCM WAV, live=lossy: MP3 320). One relay per device
+        (a new one stops the previous), counted in the stream slots, never cached, ended when the phone leaves."""
+        level = remote_level((self.query.get("q") or ["balanced"])[0])
+        if level is None:
+            return self.send_json({"error": "bad_request"}, 400)
+        st = RADIO.known.get(ident) or next((s for s in RADIO.favorites if s.get("id") == ident), None)
+        url = str((st or {}).get("url") or "")
+        if not st or not re.match(r"^https?://\S+$", url):
+            return self.send_json({"error": "not_found"}, 404)
+        if not DR.ffmpeg:
+            return self.send_json({"error": "no_ffmpeg"}, 503)
+        caps = RemoteCaps.get(DR.ffmpeg)
+        live = remote_relay_live((self.query.get("live") or [""])[0])        # wav / lossy: what the phone asks for when its player could not start the FLAC
+        if remote_relay_spec({"format": "FLAC", "rate": 44100, "bits": 16, "channels": 2}, level, live, caps) is None:
+            return self.send_json({"error": "level_unavailable"}, 400)
+        if not self.server.radio_limiter.take(self.device["id"]):
+            return self.send_json({"error": "rate_limited"}, 429, extra=[("Retry-After", "5")])
+        srv, dev = self.server, self.device["id"]
+        lock = srv.relay_lock(dev)
+        lock.acquire()                                              # stop + start is one step per device, until the new relay is registered
+        held = [True]
+
+        def unlock():
+            if held[0]:
+                held[0] = False
+                lock.release()
+        try:
+            srv.stop_relay(dev)                                     # one relay per device: the new one replaces the previous (and lets go of its station)
+            refused = srv.relay_refused.get(ident)
+            slot = None if refused else srv.streams.reserve(dev)
+        except BaseException:
+            unlock()
+            raise
+        if refused:                                                 # no new upstream attempt while the station is known to refuse
+            unlock()
+            code, body = remote_refused_answer(refused[0], refused[1], remote_lossy_twin(ident, st) if st.get("quality") == "lossless" else "")
+            return self.send_json(body, code, extra=[("Retry-After", "10")])
+        if slot is None:
+            unlock()
+            return self.send_json({"error": "busy"}, 429, extra=[("Retry-After", "2")])
+        up = proc = None
+        try:
+            try:
+                up, used, tried = radio_open_upstream(st, {"Icy-MetaData": "0", "User-Agent": REMOTE_RELAY_AGENT}, timeout=10)
+            except (OSError, ValueError, urllib.error.URLError, http.client.HTTPException) as ex:
+                tried = getattr(ex, "tried", [url])
+                log("remote radio: %s refused (%s), tried %s" % (ident, repr(ex)[:100], ", ".join(tried)))
+                if isinstance(ex, urllib.error.HTTPError):
+                    status, reason = ex.code, str(ex.reason or "")
+                elif isinstance(ex, urllib.error.URLError) and str(ex.reason) == "not_public":
+                    return self.send_json({"error": "station_unreachable"}, 502)
+                else:
+                    status, reason = 0, type(ex).__name__
+                srv.relay_refused.note(ident, status, reason)
+                code, body = remote_refused_answer(status, reason, remote_lossy_twin(ident, st) if st.get("quality") == "lossless" else "")
+                return self.send_json(body, code, extra=[("Retry-After", "10")])
+            srv.relay_up[dev] = up                                  # the one upstream connection of this device
+            ctype = str(up.headers.get("Content-Type") or "").lower()
+            if any(x in ctype for x in REMOTE_RELAY_PLAYLISTS) and not ctype.startswith("audio/ogg"):
+                return self.send_json({"error": "unsupported_stream"}, 415)         # a playlist or a page, not a sound
+            meas = RADIO.formats.get(ident) or {}
+            info = remote_station_codec(st, meas)
+            plan = remote_relay_plan(info["codec"], meas.get("rate"), meas.get("bits"))
+            spec = remote_relay_spec(plan, level, live, caps)
+            args = remote_relay_args(plan, spec, DR.ffmpeg, caps)
+            fmt = ("%s %d" % (spec["kind"], spec["bitrate"] // 1000)) if spec.get("bitrate") else str(spec.get("kind") or spec.get("format") or "flac").lower()
+            log("remote radio: %s -> %s for %s%s" % (st.get("name") or ident, fmt, dev, (", mirror " + used) if used != url else ""))
+            proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            srv.streams.attach(slot, proc)
+            srv.relays[dev] = (slot, proc)
+            threading.Thread(target=remote_relay_feed, args=(up, proc), daemon=True, name="remote-relay-feed").start()
+            unlock()                                                # registered: a newer request may now replace this relay
+            return self.serve_relay(proc, plan, spec, info)
+        except (OSError, subprocess.SubprocessError) as ex:
+            log("remote radio: relay of %s failed: %s" % (ident, repr(ex)[:120]))
+            if not self.wfile.closed:
+                self.close_connection = True
+        finally:
+            unlock()
+            if srv.relays.get(dev, (None,))[0] is slot:
+                srv.relays.pop(dev, None)
+            srv.streams.release(slot)
+            if up is not None:
+                if srv.relay_up.get(dev) is up:
+                    srv.relay_up.pop(dev, None)
+                try:
+                    up.close()
+                except (OSError, AttributeError):
+                    pass
+
+    def serve_relay(self, proc, plan, spec, info):
+        chunked = self.request_version == "HTTP/1.1"
+        self.connection.settimeout(self.STREAM_TIMEOUT)
+        out = proc.stdout
+        end = time.time() + 20
+        while not remote_readable(out, 0.1):                 # the first sound
+            if proc.poll() is not None or time.time() > end:
+                return self.send_json({"error": "station_unreachable"}, 502)
+            if self.client_gone():
+                return
+        self.send_response(200)
+        self.send_header("Content-Type", spec["ctype"])
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Accept-Ranges", "none")
+        self.send_header("X-Cache", "live")
+        self.send_header("X-Live", "1")
+        for k, v in self.signal_headers(plan, spec):
+            self.send_header(k, v)
+        if chunked:
+            self.send_header("Transfer-Encoding", "chunked")
+        else:
+            self.close_connection = True
+        self.end_headers()
+        checked = time.time()
+        try:
+            while True:
+                if not remote_readable(out, 1.0):
+                    if proc.poll() is not None:
+                        break
+                    if self.client_gone():
+                        break
+                    if time.time() - checked >= 5:
+                        checked = time.time()
+                        if self.server.registry.check(self.device["id"], self.client_address[0]) is None:
+                            break
+                    continue
+                data = os.read(out.fileno(), self.CHUNK)
+                if not data:
+                    break
+                self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data) if chunked else data)
+            if chunked:
+                self.wfile.write(b"0\r\n\r\n")
+        except OSError:
+            pass
+        self.close_connection = True
 
     PLAYED_KEYS = {"album", "key", "at", "seconds"}
 
@@ -15201,7 +16248,7 @@ class RemoteHandler(BaseHTTPRequestHandler):
         if not ok:
             return self.send_json({"error": "bad_request"}, 400)
         if not self.server.diag_limiter.take(self.device["id"]):
-            return self.send_json({"error": "rate_limited"}, 429, extra=[("Retry-After", "600")])
+            return self.send_json({"error": "rate_limited"}, 429)
         # control characters out (a log line cannot be forged by the text), tabs and line ends kept
         text = "".join(ch for ch in body["text"] if ch in "\n\t" or (ch >= " " and ch != "\x7f" and not "\x80" <= ch < "\xa0" and ch not in "\u2028\u2029"))
         name = "".join(ch for ch in str(self.device.get("name") or "") if ch.isalnum() or ch in " ._-")[:40] or "device"
@@ -15254,12 +16301,21 @@ class RemoteHandler(BaseHTTPRequestHandler):
         def build():
             summary = LIB.summary()
             out = {k: summary[k] for k in self.LIBRARY_KEYS if k in summary}
-            out.update(configured=False, pi=False, denon=False, remote=True)
+            out.update(configured=False, pi=False, denon=False, remote=True, radio=True)
             return out
         self.send_cached(*self.cached_json("library", build))
 
     def api_tracks(self):
-        self.send_cached(*self.cached_json("tracks", lambda: {"tracks": LIB.tracks_index()}))
+        def build():
+            can_convert = bool(DR.ffmpeg)
+            caps = RemoteCaps.get(DR.ffmpeg) if can_convert else {}
+            out = []
+            for row in LIB.tracks_index():                 # each row gets a last bit: 1 when this server can stream it
+                album = LIB.album(row[0])
+                key = ("d%d:%d" % (row[1], row[2])) if row[1] >= 0 else "f:%d" % row[2]
+                out.append(list(row) + [1 if album and remote_track_playable(album, key, can_convert, caps) else 0])
+            return {"tracks": out}
+        self.send_cached(*self.cached_json("tracks", build, ttl=600))
 
     def api_favorites(self):
         self.send_json(FAVORITES.get(), etag=True)
@@ -15283,13 +16339,28 @@ class RemoteHandler(BaseHTTPRequestHandler):
         album = LIB.album(album_id)
         if not album:
             return self.send_json({"error": "not_found"}, 404)
-        self.send_json(album_info_view(album, cached=True), etag=True)
+        out = album_info_view(album, cached=True)
+        if out.get("notCached") or AlbumInfo.to_look_up(album, AlbumInfo.cached(album["id"])):
+            st = RemoteLookup.submit(("album", album["id"]), self.device["id"], lambda: AlbumInfo.get(album))
+            if st == "pending" and out.get("notCached"):
+                return self.send_json({"pending": True, "tagLabel": out["tagLabel"], "tagged": out["tagged"]})
+            if st == "failed" and out.get("notCached"):
+                out.pop("notCached", None)
+                out["notFound"] = True
+        self.send_json(out, etag=True)
 
     def api_artist(self, artist_id):
         artist = LIB.artist(artist_id)
         if not artist:
             return self.send_json({"error": "not_found"}, 404)
-        self.send_json(artist_detail(artist, cached=True), etag=True)
+        out = artist_detail(artist, cached=True)
+        if out.get("notCached") or Artists.to_look_up(artist, Artists.cached(artist["id"])):
+            st = RemoteLookup.submit(("artist", artist["id"]), self.device["id"], lambda: Artists.get(artist))
+            if st == "pending" and out.get("notCached"):
+                return self.send_json(dict(out, pending=True, notCached=False))
+            if st == "failed" and out.get("notCached"):
+                out["notCached"] = False
+        self.send_json(out, etag=True)
 
     def api_artist_image(self, artist_id):
         artist = LIB.artist(artist_id)
@@ -15322,7 +16393,15 @@ class RemoteHandler(BaseHTTPRequestHandler):
             return self.send_json({"error": "bad_request"}, 400)
         if not album or (disc is not None and not 0 <= disc < len(album["discs"])):
             return self.send_json({"error": "not_found"}, 404)
-        self.send_json(Lyrics.cached(album, disc, n))
+        out = Lyrics.cached(album, disc, n)
+        if out.get("notCached"):
+            key = ("lyrics", album["id"], disc, n)
+            st = RemoteLookup.submit(key, self.device["id"], lambda: Lyrics.get(album, disc, n))
+            if st == "pending":
+                return self.send_json({"found": False, "pending": True})
+            if st == "failed":
+                return self.send_json({"found": False})
+        self.send_json(out)
 
     def page(self):
         name, ctype = self.PAGES[self.url.path]
@@ -15392,11 +16471,14 @@ class RemoteHandler(BaseHTTPRequestHandler):
              ("X-Area", plan.get("area")), ("X-Level", spec["level"]), ("X-Delivered", spec["kind"]),
              ("X-Delivered-Rate", spec["rate"]), ("X-Delivered-Bits", spec["bits"]), ("X-Delivered-Channels", spec["channels"]),
              ("X-Delivered-Bitrate", spec["bitrate"]), ("X-Downmix", "itu775" if spec["downmix"] else "none"),
-             ("X-Steps", ",".join(spec["steps"]) or None)]
+             ("X-Steps", ",".join(spec["steps"]) or None),
+             ("X-OUM-Source", json.dumps(remote_oum_source(plan), separators=(",", ":"))),
+             ("X-OUM-Delivered", json.dumps(remote_oum_delivered(spec, plan), separators=(",", ":")))]
         return [(k, str(v)) for k, v in h if v]
 
-    def send_file(self, path, ctype, extra):
-        """A whole file with Range support (an original, or a finished transcode)."""
+    def send_file(self, path, ctype, extra, etag=None):
+        """A whole file with Range support (an original, or a finished transcode). `etag`: sent, and a Range with an
+        If-Range that names another one is answered with the whole file (a resume must not splice two versions)."""
         try:
             f = open(path, "rb")
         except OSError:
@@ -15405,6 +16487,8 @@ class RemoteHandler(BaseHTTPRequestHandler):
         with f:
             size = os.fstat(f.fileno()).st_size
             m = re.match(r"^bytes=(\d*)-(\d*)$", str(self.headers.get("Range") or "").strip())
+            if etag and self.headers.get("If-Range") and self.headers.get("If-Range").strip() != etag:
+                m = None
             if m and (m.group(1) or m.group(2)):
                 a, b = m.groups()
                 start, end = (max(0, size - int(b)), size - 1) if a == "" else (int(a), min(int(b), size - 1) if b else size - 1)
@@ -15422,6 +16506,8 @@ class RemoteHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", ctype)
             self.send_header("Accept-Ranges", "bytes")
             self.send_header("Cache-Control", "no-store")
+            if etag:
+                self.send_header("ETag", etag)
             self.send_header("Content-Length", str(end - start + 1))
             for k, v in extra:
                 self.send_header(k, v)
@@ -15586,6 +16672,104 @@ class RemoteHandler(BaseHTTPRequestHandler):
                 f.close()
             cache.reader_out(job)
 
+    # ---- downloads (milestone 7)
+
+    def download(self, album_id, key):
+        """GET /r/v1/download/<album>/<key>?q=<level> (default cd): the complete file, for a phone that keeps it. Originals
+        go as they are; a conversion is made in the cache like a prefetch and the file is sent when it is complete
+        (202 {state, progress} + Retry-After until then). Range resumes (If-Range with the ETag); X-OUM-SHA256 is the
+        hash of the whole file, the ETag is the same value quoted; X-OUM-Source / X-OUM-Delivered say what it is."""
+        srv = self.server
+        key = urllib.parse.unquote(key)
+        level = remote_level((self.query.get("q") or ["cd"])[0])
+        if level is None:
+            return self.send_json({"error": "bad_request"}, 400)
+        album = LIB.album(album_id)
+        plan = remote_plan(album, key, probe=True) if album else None
+        path = remote_track_path(album, plan) if plan else None
+        if not plan or not path:
+            return self.send_json({"error": "not_found"}, 404)
+        plan = self.probe_plan(dict(plan, path=path))
+        spec = remote_delivery(plan, level)
+        caps = RemoteCaps.get(DR.ffmpeg) if DR.ffmpeg else {}
+        problem = remote_deliverable(plan, spec, caps, DR.ffmpeg)
+        if problem:
+            return self.send_json({"error": problem}, 503 if problem in ("no_ffmpeg", "sacd_unsupported") else 400)
+        extra = self.signal_headers(plan, spec)
+        if spec["kind"] == "orig":
+            try:
+                sha = remote_sha256(path, wait=False)
+            except OSError:
+                return self.send_json({"error": "not_found"}, 404)
+            if sha is None:
+                return self.send_json({"state": "hashing"}, 202, extra=[("Retry-After", "2")])
+            return self.send_file(path, plan["ctype"], extra + [("X-OUM-SHA256", sha)], etag='"%s"' % sha)
+        cache_key = srv.cache.key(plan, spec)
+        done = srv.cache.complete(cache_key, spec)
+        if not done:
+            if not srv.cache.running(plan, spec) and not srv.prepare_limiter.take(self.device["id"]):     # a poll of a running job is free
+                return self.send_json({"error": "rate_limited"}, 429, extra=[("Retry-After", "5")])
+            what, obj = srv.cache.attach_or_start(srv.streams, self.device["id"], plan, spec, 0.0, True, caps, defer=True, download=True)
+            if what == "file":
+                done = obj
+            elif what == "error":
+                return self.send_json({"error": "convert_failed"}, 500)
+            else:
+                body = {"state": {"job": "running", "wait": "waiting", "busy": "busy"}[what]}
+                if what == "job":
+                    body["progress"] = round(obj.progress(), 3)
+                return self.send_json(body, 202, extra=[("Retry-After", "3" if what == "busy" else "2")] + [
+                    h for h in extra if h[0] in ("X-OUM-Source", "X-OUM-Delivered")])
+        srv.cache.pin(done)
+        try:
+            try:
+                sha = remote_sha256(done, wait=False, written_once=True)
+            except OSError:
+                return self.send_json({"error": "not_found"}, 404)
+            if sha is None:
+                return self.send_json({"state": "hashing"}, 202, extra=[("Retry-After", "2")])
+            extra = [h for h in extra if h[0] != "X-OUM-Delivered"] + [
+                ("X-OUM-Delivered", json.dumps(remote_oum_delivered(spec, plan, True), separators=(",", ":"))), ("X-OUM-SHA256", sha)]
+            if plan.get("duration"):
+                extra.append(("X-Duration", "%.2f" % plan["duration"]))
+            return self.send_file(done, spec["ctype"], extra, etag='"%s"' % sha)
+        finally:
+            srv.cache.unpin(done)
+
+    def size(self, album_id):
+        """GET /r/v1/size/<album>?q=<level> (default cd): what a download of the album takes: {"album", "level", "bytes",
+        "tracks": [{"key", "bytes"}]}, sizes real for originals and finished conversions, else estimated."""
+        level = remote_level((self.query.get("q") or ["cd"])[0])
+        album = LIB.album(album_id)
+        if level is None:
+            return self.send_json({"error": "bad_request"}, 400)
+        if not album:
+            return self.send_json({"error": "not_found"}, 404)
+        if not self.server.prepare_limiter.take(self.device["id"]):
+            return self.send_json({"error": "rate_limited"}, 429, extra=[("Retry-After", "5")])
+        out = remote_album_sizes(album, level, self.server.cache, DR.ffmpeg)
+        self.send_json(dict(out, album=album_id, level=level))
+
+    def smart(self):
+        """GET /r/v1/smart?budget=<bytes>&q=<level>[&sources=favorite,recent,later,discovery][&skip=<album ids>]: the albums
+        the phone should keep within the budget (remote_smart)."""
+        try:
+            budget = int((self.query.get("budget") or [""])[0])
+        except ValueError:
+            budget = -1
+        level = remote_level((self.query.get("q") or ["cd"])[0])
+        sources = [x for x in (self.query.get("sources") or [""])[0].split(",") if x]
+        skip = [x for x in (self.query.get("skip") or [""])[0].split(",") if x]
+        if (level is None or not 0 <= budget <= 10 ** 13 or any(x not in REMOTE_SMART_SOURCES for x in sources)
+                or len(skip) > 1000 or any(not re.match(r"^[0-9a-f]{12}$", x) for x in skip)):
+            return self.send_json({"error": "bad_request"}, 400)
+        if not self.server.prepare_limiter.take(self.device["id"]):
+            return self.send_json({"error": "rate_limited"}, 429, extra=[("Retry-After", "5")])
+        caps = RemoteCaps.get(DR.ffmpeg) if DR.ffmpeg else {}
+        if level in REMOTE_OPUS_BITRATE and DR.ffmpeg and not caps.get("libopus"):
+            return self.send_json({"error": "level_unavailable"}, 400)
+        self.send_json(remote_smart(budget, level, sources, skip, cache=self.server.cache, ffmpeg=DR.ffmpeg))
+
     PREPARE_KEYS = {"album", "key", "q"}
 
     def prepare(self):
@@ -15621,6 +16805,14 @@ class RemoteHandler(BaseHTTPRequestHandler):
         spec = remote_delivery(plan, level)
         res["delivered"] = {k: spec[k] for k in ("level", "kind", "rate", "bits", "channels", "bitrate", "steps", "downmix")}
         res["duration"] = plan.get("duration")
+        res["source"] = remote_oum_source(plan)
+        cached_size = None
+        if spec["kind"] != "orig":
+            try:
+                cached_size = os.path.getsize(srv.cache.final_path(srv.cache.key(plan, spec), spec))
+            except OSError:
+                pass
+        res["estimate"] = remote_size_estimate(plan, spec, cached_size)
         if spec["kind"] == "orig":
             try:
                 return dict(res, state="ready", progress=1.0, size=os.path.getsize(path))
@@ -15705,6 +16897,11 @@ class RemoteServer(RemoteTlsServer):
         self.streams = RemoteStreams()
         self.cache = RemoteCache(os.path.join(registry.dir, "cache"))
         self.prepare_limiter = RemoteLimiter(now, 0.5, 10.0)         # prefetch calls: one every 2 s after a burst of 10
+        self.radio_limiter = RemoteLimiter(now, 0.5, 10.0)           # radio lists that may reach Radio Browser: the same
+        self.relays = {}                                        # device id -> (slot, ffmpeg process): one live station relay per device
+        self.relay_up = {}                                      # device id -> the station connection of its relay (at most one)
+        self.relay_locks, self.relay_locks_lock = {}, threading.Lock()
+        self.relay_refused = RelayRefusals()                    # stations that refused us lately
         self.gzip_memo = {}
         self.gzip_lock = threading.Lock()
         self.endpoints = lambda local: {"lan": None, "wan": None, "wan6": None}      # set by Remote.start
@@ -15715,6 +16912,23 @@ class RemoteServer(RemoteTlsServer):
     def close_device(self, device_id):
         super().close_device(device_id)
         self.streams.kill_device(device_id)
+
+    def relay_lock(self, device_id):
+        """The lock that makes "stop the device's relay, then start the new one" one step: two requests of a device never both run."""
+        with self.relay_locks_lock:
+            return self.relay_locks.setdefault(device_id, threading.Lock())
+
+    def stop_relay(self, device_id):
+        """Ends the device's station relay, if any (its handler sees the process end and lets go of the slot)."""
+        got = self.relays.pop(device_id, None)
+        if got and got[1].poll() is None:
+            got[1].kill()
+        up = self.relay_up.pop(device_id, None)
+        if up is not None:                                          # the station's connection goes at once, not when the old handler wakes
+            try:
+                up.close()
+            except (OSError, AttributeError):
+                pass
 
     def identify(self, ssock, ip):
         der = ssock.getpeercert(binary_form=True)
@@ -17107,8 +18321,10 @@ class Remote:
             return 200, {"ok": True}
         if len(parts) == 3 and parts[0] == "device" and re.match(r"^[0-9a-f]{16}$", parts[1]):
             if parts[2] == "revoke":
+                dev = next((d for d in reg.active() if d["id"] == parts[1]), None)
                 if not reg.revoke(parts[1]):
                     return 404, {"error": "not_found"}
+                log("remote: device \"%s\" (%s) revoked from %s" % (dev["name"] if dev else "?", parts[1], ip or "?"))
                 if self.server:
                     self.server.close_device(parts[1])
                 return 200, {"ok": True}
@@ -17116,7 +18332,12 @@ class Remote:
                 name = self._clean_name(body.get("name"))
                 if not name:
                     return 400, {"error": "bad_request"}
-                return (200, {"ok": True}) if reg.rename(parts[1], name) else (404, {"error": "not_found"})
+                dev = next((d for d in reg.active() if d["id"] == parts[1]), None)
+                old = dev["name"] if dev else "?"
+                if not reg.rename(parts[1], name):
+                    return 404, {"error": "not_found"}
+                log("remote: device \"%s\" (%s) renamed \"%s\" from %s" % (old, parts[1], name, ip or "?"))
+                return 200, {"ok": True}
         if rest == "pin/set":
             try:
                 reg.pin_store(body.get("pin"))
@@ -17846,10 +19067,42 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(PlayerSetup.view())
         return self.send_json({"error": "not_found"}, 404)
 
+    PHONE_DIAG_MAX = 16 * 1024
+
+    def phone_diag(self):
+        """POST /api/phone/diag {text <= 16 KB}: what the phone app shows when it cannot reach the paired server. Local addresses only
+        (the plain port is never reachable from outside anyway); the text is cleaned of control characters and written to the log."""
+        try:
+            local = ipaddress.ip_address(self.client_address[0].split("%")[0]).is_private
+        except ValueError:
+            local = False
+        if not local:
+            return self.send_json({"error": "forbidden"}, 403)
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = -1
+        if length <= 0 or length > self.PHONE_DIAG_MAX * 2:
+            return self.send_json({"error": "bad_request"}, 413 if length > 0 else 400)
+        try:
+            body = json.loads(self.rfile.read(length))
+            text = body["text"] if isinstance(body, dict) else None
+        except (ValueError, KeyError, RecursionError):
+            text = None
+        if not isinstance(text, str) or not text.strip() or len(text.encode("utf-8", "replace")) > self.PHONE_DIAG_MAX:
+            return self.send_json({"error": "bad_request"}, 400)
+        text = "".join(ch for ch in text if ch in "\n\t" or (ch >= " " and ch != "\x7f" and not "\x80" <= ch < "\xa0" and ch not in "\u2028\u2029"))
+        if not PHONE_DIAG_LIMITER.take(self.client_address[0]):         # 5 an hour per address: the log cannot be flooded from the network
+            return self.send_json({"error": "rate_limited"}, 429)
+        log("phone diag from %s:\n%s" % (self.client_address[0], "\n".join("  | " + line for line in text.split("\n"))))
+        return self.send_json({"ok": True})
+
     def do_POST(self):
         url = urllib.parse.urlsplit(self.path)
         if url.path == "/api/jb/backup":                     # the USB player sends the player's backup (raw files)
             return self.send_json(Jailbreak.receive_backup(self, url.query))
+        if url.path == "/api/phone/diag":                    # a phone's diagnostic over the plain port: local network only, logged, never stored or run
+            return self.phone_diag()
         try:
             length = int(self.headers.get("Content-Length") or 0)
             body = json.loads(self.rfile.read(length) or b"{}") if length else {}

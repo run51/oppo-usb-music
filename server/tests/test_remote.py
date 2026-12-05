@@ -305,6 +305,38 @@ class AdminGuardTests(unittest.TestCase):
         finally:
             del os.environ["REMOTE_ALLOWED_HOSTS"]
 
+    def test_phone_diag_on_the_plain_port_is_logged_small_and_local(self):
+        lines = []
+        old_log = S.log
+        S.log = lambda *a, **k: lines.append(" ".join(str(x) for x in a))
+        srv = S.QuietHTTPServer(("127.0.0.1", 0), S.Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            def post(body):
+                c = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=5)
+                c.request("POST", "/api/phone/diag", body, {"Content-Type": "application/json"})
+                r = c.getresponse()
+                return r.status, r.read()
+            st, _ = post(json.dumps({"text": "mode remote (away)\x00\x07\napp 1.0.6-beta"}).encode())
+            self.assertEqual(st, 200)
+            self.assertTrue(any("phone diag from 127.0.0.1" in l and "app 1.0.6-beta" in l and "\x00" not in l and "\x07" not in l for l in lines))
+            self.assertEqual(post(b'{"text": "' + b"x" * 17000 + b'"}')[0], 400)             # over 16 KB
+            self.assertEqual(post(b'{"text": "' + b"x" * 40000 + b'"}')[0], 413)             # not even read
+            self.assertEqual(post(b"not json")[0], 400)
+            self.assertEqual(post(b'{"text": ""}')[0], 400)
+            self.assertEqual(post(b'{"other": 1}')[0], 400)
+            self.assertEqual(post(b"[" * 30000)[0], 400)                                    # a RecursionError on parse is a bad request
+            logged = [l for l in lines if "phone diag from" in l][0]
+            self.assertTrue(all(x.startswith("  | ") for x in logged.split("\n")[1:]), logged)      # every line of the text is marked: it cannot pass for a log line
+            S.PHONE_DIAG_LIMITER.buckets.clear()
+            sent = [post(json.dumps({"text": "line\n2026-12-05 00:00:00 forged entry"}).encode())[0] for _ in range(7)]
+            self.assertEqual(sent, [200] * 5 + [429] * 2)                                    # 5 an hour per address
+            self.assertFalse(any(l.startswith("2026-12-05 00:00:00 forged") for l in "\n".join(lines).split("\n")))
+        finally:
+            S.PHONE_DIAG_LIMITER.buckets.clear()
+            srv.shutdown()
+            S.log = old_log
+
     def test_through_the_real_handler(self):
         srv = S.QuietHTTPServer(("127.0.0.1", 0), S.Handler)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -383,6 +415,37 @@ class EndToEndTests(Base):
         with self.assertRaises((http.client.HTTPException, OSError)):      # a new one is refused
             c2.request("GET", "/r/v1/hello")
             c2.getresponse().read()
+
+    def test_revoke_and_rename_are_logged_and_the_list_has_dates(self):
+        phone = Phone(self.tmp)
+        status, obj = phone.pair(self.pairing())
+        self.assertEqual(status, 200)
+        lines = []
+        orig = S.log
+        S.log = lambda *a: lines.append(" ".join(str(x) for x in a))
+        try:
+            code, _ = self.remote.admin("POST", "/api/remote/device/%s/rename" % obj["deviceId"], {"name": "Kitchen"}, None, None, "192.168.1.9")
+            self.assertEqual(code, 200)
+            dev = self.remote.status()["devices"][0]
+            for k in ("created", "lastSeen", "lastIp"):
+                self.assertIn(k, dev)
+            self.assertTrue(dev["created"] and dev["lastSeen"])
+            code, _ = self.remote.admin("POST", "/api/remote/device/%s/revoke" % obj["deviceId"], {}, None, None, "192.168.1.9")
+            self.assertEqual(code, 200)
+            self.assertEqual(self.remote.admin("POST", "/api/remote/device/%s/revoke" % obj["deviceId"], {}, None, None, "192.168.1.9")[0], 404)
+        finally:
+            S.log = orig
+        self.assertIn('remote: device "Test phone" (%s) renamed "Kitchen" from 192.168.1.9' % obj["deviceId"], lines)
+        self.assertIn('remote: device "Kitchen" (%s) revoked from 192.168.1.9' % obj["deviceId"], lines)
+        self.assertEqual(len([x for x in lines if "revoked" in x]), 1)
+
+    def test_the_page_names_the_date_and_marks_this_phone(self):
+        page = open(os.path.join(os.path.dirname(HERE), "index.html"), encoding="utf-8").read()
+        self.assertIn("OppoMusic.deviceId()", page)
+        self.assertIn("rm_this_phone", page)
+        self.assertIn("rm_revoke_confirm', d.name, when(d.created)", page)
+        self.assertIn("(paired on {1})", page)
+        self.assertIn("(appairé le {1})", page)
 
     def test_pairing_code_is_single_use_and_closes_the_port(self):
         phone = Phone(self.tmp)
@@ -904,21 +967,32 @@ class BrowseTests(ApiBase):
         self.assertEqual(info["albums"], [self.one])
         self.assertEqual(self.get("/api/artist/" + artist["id"] + "/image")[0].status, 404)       # none known, nothing fetched
         self.assertEqual(self.jget("/api/artist/%s/appears-on" % artist["id"]), {"ids": []})
-        self.assertEqual(len(self.jget("/api/tracks")["tracks"]), 6 + 2 + 1)
+        rows = self.jget("/api/tracks")["tracks"]
+        self.assertEqual(len(rows), 6 + 2 + 1)
+        self.assertTrue(all(len(r) == 7 and r[6] in (0, 1) for r in rows))            # a last bit: can this server stream it
+        S.DR.ffmpeg = None
+        S.LIB.gen += 1
+        flags = {(r[0], r[1], r[2]): r[6] for r in self.jget("/api/tracks")["tracks"]}
+        self.assertEqual(flags[(self.one, -1, 1)], 1)                                  # a stereo FLAC plays as it is
+        self.assertEqual(flags[(self.one, -1, 4)], 0)                                  # a 6-channel file needs ffmpeg
+        self.assertEqual([v for k, v in flags.items() if k[1] >= 0], [0, 0])           # so does a disc image
         S.FAVORITES.items = [self.one]
         self.assertEqual(self.jget("/api/favorites"), [self.one])
         S.HISTORY.items = [{"album": self.one, "at": 5}]
         self.assertEqual(self.jget("/api/history"), [{"album": self.one, "at": 5}])
+        # a lookup is now the server's own, asynchronous (RemoteLookupTests): with the worker held back, nothing is looked up
+        # inline and the answers are "pending" (or the cached-only one when limited)
         calls = []
-        orig = (S.AlbumInfo.get, S.AlbumInfo.fetch, S.Artists.get, S.Covers._get)
-        S.AlbumInfo.get = S.AlbumInfo.fetch = S.Artists.get = S.Covers._get = lambda *a, **k: calls.append(a) or {}
+        orig = (S.AlbumInfo.get, S.Artists.get, S.Lyrics.get, S.RemoteLookup.submit)
+        S.RemoteLookup.submit = classmethod(lambda cls, key, dev, fn: calls.append(key) or "limited")
         try:
-            self.assertEqual(self.jget("/api/album/%s/info" % self.one)["tagged"], False)
-            self.jget("/api/artist/" + artist["id"])
-            self.assertEqual(self.jget("/api/lyrics?album=%s&track=1" % self.one), {"found": False})
+            info = self.jget("/api/album/%s/info" % self.one)
+            self.assertEqual((info["tagged"], info.get("notCached")), (False, True))
+            self.assertTrue(self.jget("/api/artist/" + artist["id"]).get("notCached"))
+            self.assertEqual(self.jget("/api/lyrics?album=%s&track=1" % self.one), {"found": False, "notCached": True})
         finally:
-            S.AlbumInfo.get, S.AlbumInfo.fetch, S.Artists.get, S.Covers._get = orig
-        self.assertEqual(calls, [])                       # nothing was looked up online
+            S.RemoteLookup.submit = orig[3]
+        self.assertEqual([k[0] for k in calls], ["album", "artist", "lyrics"])
         self.assertEqual(self.get("/api/lyrics?album=zzz&track=1")[0].status, 404)
         self.assertEqual(self.get("/api/lyrics?album=%s&track=x" % self.one)[0].status, 400)
 
@@ -1487,6 +1561,135 @@ class NativeEndpointTests(ApiBase):
 
 # ------------------------------------------------------------------------------------------------ review fixes
 
+class RemoteLookupTests(ApiBase):
+    def setUp(self):
+        super().setUp()
+        S.RemoteLookup.idle()
+        S.RemoteLookup.buckets.clear()
+        S.RemoteLookup.failed.clear()
+        S.RemoteLookup.now = staticmethod(self.clock)
+        self.saved = (S.Lyrics.get, S.AlbumInfo.get, S.Artists.get, S.Covers._get)
+        self.gate = threading.Event()
+        self.calls = []
+
+    def tearDown(self):
+        self.gate.set()
+        S.RemoteLookup.idle()
+        S.Lyrics.get, S.AlbumInfo.get, S.Artists.get, S.Covers._get = self.saved
+        S.RemoteLookup.now = staticmethod(time.time)
+        S.RemoteLookup.buckets.clear()
+        shutil.rmtree(S.Lyrics.DIR, ignore_errors=True)
+        super().tearDown()
+
+    def fake_lyrics(self, album, disc, n):
+        self.calls.append(("lyrics", n))
+        self.gate.wait(5)
+        os.makedirs(S.Lyrics.DIR, exist_ok=True)
+        track = S.Lyrics.describe(album, disc, n)
+        with open(os.path.join(S.Lyrics.DIR, "%s-f-%d.json" % (album["id"], n)), "w") as f:
+            json.dump({"found": True, "title": track["title"], "plain": "la la", "synced": None, "source": "LRCLIB"}, f)
+        return {"found": True}
+
+    def test_lyrics_are_looked_up_by_the_server_and_polled(self):
+        S.Lyrics.get = classmethod(lambda cls, a, d, n: self.fake_lyrics(a, d, n))
+        url = "/api/lyrics?album=%s&track=1" % self.one
+        self.assertEqual(self.jget(url), {"found": False, "pending": True})
+        self.assertEqual(self.jget(url), {"found": False, "pending": True})        # still running: one lookup, not two
+        self.gate.set()
+        self.assertTrue(S.RemoteLookup.idle())
+        r = self.jget(url)
+        self.assertEqual((r["found"], r["plain"]), (True, "la la"))
+        self.assertEqual(len(self.calls), 1)
+
+    def test_a_failed_lookup_is_not_repeated_for_a_while(self):
+        S.Lyrics.get = classmethod(lambda cls, a, d, n: self.calls.append(n) or {"error": "lyrics_unreachable"})
+        url = "/api/lyrics?album=%s&track=1" % self.one
+        self.jget(url)
+        S.RemoteLookup.idle()
+        self.assertEqual(self.jget(url), {"found": False})                          # neutral: nothing found
+        self.assertEqual(self.jget(url), {"found": False})
+        self.assertEqual(self.calls, [1])
+        self.clock.t += S.RemoteLookup.FAIL_TTL + 1
+        self.assertEqual(self.jget(url), {"found": False, "pending": True})          # tried again later
+        S.RemoteLookup.idle()
+        self.assertEqual(self.calls, [1, 1])
+
+    def test_album_info_and_artist_bio_are_pending_then_answered(self):
+        def album_get(album, refresh=False, release=None):
+            self.gate.wait(5)
+            self.calls.append("album")
+            return {"about": {}}
+        S.AlbumInfo.get = classmethod(lambda cls, album: album_get(album))
+        S.Artists.get = classmethod(lambda cls, artist: self.calls.append("artist") or {"name": artist["name"]})
+        lib = self.jget("/api/library")
+        artist = next(a for a in lib["artists"] if a["name"] == "Alpha")
+        for path in (S.Artists.path(artist["id"]), S.AlbumInfo.path(self.one) if hasattr(S.AlbumInfo, "path") else ""):      # another test may have kept them
+            if path and os.path.exists(path):
+                os.remove(path)
+        info = self.jget("/api/album/%s/info" % self.one)
+        self.assertTrue(info["pending"])
+        self.assertNotIn("notCached", info)
+        self.gate.set()
+        S.RemoteLookup.idle()
+        self.assertEqual(self.calls.count("album"), 1)
+        a = self.jget("/api/artist/" + artist["id"])
+        self.assertTrue(a.get("pending"))
+        S.RemoteLookup.idle()
+        self.assertEqual(self.calls.count("artist"), 1)
+
+    def test_one_lookup_at_a_time(self):
+        running, peak = [0], [0]
+        lock = threading.Lock()
+
+        def slow(cls, album, disc, n):
+            with lock:
+                running[0] += 1
+                peak[0] = max(peak[0], running[0])
+            time.sleep(0.05)
+            with lock:
+                running[0] -= 1
+            return {"found": False}
+        S.Lyrics.get = classmethod(slow)
+        for n in (1, 2, 3, 4):
+            self.jget("/api/lyrics?album=%s&track=%d" % (self.one, n))
+        S.RemoteLookup.idle()
+        self.assertEqual(peak[0], 1)
+
+    def test_a_device_bucket_then_the_cached_answer(self):
+        S.Lyrics.get = classmethod(lambda cls, a, d, n: self.calls.append(n) or {"found": False})
+        burst = S.RemoteLookup.DEVICE[0]
+        seen = []
+        for n in range(1, 7):                                   # 6 tracks of the album
+            seen.append(self.jget("/api/lyrics?album=%s&track=%d" % (self.one, n)))
+            S.RemoteLookup.idle()
+        self.assertEqual(len(self.calls), min(6, burst))
+        S.RemoteLookup.buckets.clear()
+        S.RemoteLookup.failed.clear()
+        # the bucket of this device is empty: a lookup is refused, the cached-only answer comes back
+        S.RemoteLookup.buckets[self.paired["deviceId"]] = [0.0, self.clock()]
+        self.calls.clear()
+        r = self.jget("/api/lyrics?album=%s&track=2" % self.one)
+        self.assertEqual(r, {"found": False, "notCached": True})
+        self.assertEqual(self.calls, [])
+        self.clock.t += 16                                       # a token is back
+        self.assertTrue(self.jget("/api/lyrics?album=%s&track=2" % self.one).get("pending"))
+
+    def test_the_whole_port_has_a_bucket_too(self):
+        S.Lyrics.get = classmethod(lambda cls, a, d, n: {"found": False})
+        S.RemoteLookup.buckets[None] = [0.0, self.clock()]
+        self.assertEqual(S.RemoteLookup.submit(("x", 1), "dev-a", lambda: None), "limited")
+        self.assertEqual(S.RemoteLookup.submit(("x", 1), "dev-b", lambda: None), "limited")
+        self.clock.t += 5
+        self.assertEqual(S.RemoteLookup.submit(("x", 1), "dev-b", lambda: None), "pending")
+        S.RemoteLookup.idle()
+
+    def test_no_wording_about_opening_it_at_home(self):
+        page = open(os.path.join(os.path.dirname(HERE), "index.html"), encoding="utf-8").read()
+        self.assertNotIn("once at home", page)
+        self.assertNotIn("une fois à la maison", page)
+        self.assertNotIn("not_cached", page)
+
+
 class ReviewFixTests(ApiBase):
     def test_eight_keep_alive_connections_and_the_ninth_is_refused(self):
         conns = []
@@ -1536,7 +1739,7 @@ class ReviewFixTests(ApiBase):
         for k in ("error", "scanProgress", "radioCountry", "audioFiles", "enriching", "version"):
             self.assertNotIn(k, lib)
         self.assertEqual(sorted(set(lib) - {"artists", "composers", "albums"}),
-                         ["configured", "denon", "pi", "queueStreams", "remote", "scannedAt", "scanning"])
+                         ["configured", "denon", "pi", "queueStreams", "radio", "remote", "scannedAt", "scanning"])
         h = self.jget("/r/v1/hello")
         self.assertNotEqual(h["server"]["name"], socket.gethostname())
         self.assertTrue(h["server"]["name"].startswith("OPPO Music "))

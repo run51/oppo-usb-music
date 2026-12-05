@@ -3,6 +3,6 @@
 set -e
 cd "$(dirname "$0")"
 OUT=$(mktemp -d)
-javac -d "$OUT" ../src/fr/cinema/oppo/usbmusic/{RemotePaths,PlaybackLevels,SeqBuffer,BlockReader,Endpoints,PairingState,DiagLog}.java LogicTest.java
+javac -d "$OUT" ../src/fr/cinema/oppo/usbmusic/{RemotePaths,PlaybackLevels,SeqBuffer,BlockReader,Endpoints,PairingState,DiagLog,DownloadCore,DrainCore,OfflinePolicy,QueueOps,RadioQueue,Startup,LiveLoopback}.java LogicTest.java
 java -cp "$OUT" fr.cinema.oppo.usbmusic.LogicTest
 rm -rf "$OUT"

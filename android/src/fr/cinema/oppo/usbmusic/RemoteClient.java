@@ -67,13 +67,9 @@ final class RemoteClient {
     private static int status(Context c) {
         try {
             SharedPreferences p = prefs(c);
-            String cert = p.getString("cert", null), pin = p.getString("pin", null), lan = p.getString("lan", null);
-            if (cert != null && pin != null && Endpoints.clean(lan) == null) {
-                String fixed = PairingState.migrateLan(lan, c.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE).getString(MainActivity.KEY_SERVER, null),
-                        p.getString("wan", null), p.getString("wan6", null));
-                if (fixed != null) { p.edit().putString("lan", fixed).apply(); lan = fixed; Diag.record("pairing: home address restored from the configured server: " + fixed); }
-            }
-            return PairingState.evaluate(cert, pin, lan, keyPresent(p));
+            Startup.Pairing r = Startup.pairing(p.getAll(), c.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE).getString(MainActivity.KEY_SERVER, null), keyPresent(p));
+            if (r.completed) { p.edit().putString("lan", r.lan).apply(); Diag.record("pairing: home address restored from the configured server: " + r.lan); }
+            return r.state;
         } catch (Throwable e) {
             return PairingState.INCOMPLETE;
         }
@@ -95,6 +91,7 @@ final class RemoteClient {
                 o.put("missing", PairingState.missing(p.getString("cert", null), p.getString("pin", null), p.getString("lan", null), keyPresent(p)));
             }
             if (st == PairingState.PAIRED) {
+                if (p.getBoolean("revoked", false)) o.put("revoked", true);
                 o.put("server", p.getString("lan", ""));
                 o.put("deviceId", p.getString("deviceId", ""));
                 o.put("endpoints", new JSONObject().put("lan", p.getString("lan", null)).put("wan", p.getString("wan", null)).put("wan6", p.getString("wan6", null)));
@@ -104,6 +101,31 @@ final class RemoteClient {
         }
         return o.toString();
     }
+
+    private static volatile long flushAt;
+
+    /** A hello worked: a problem report kept from an earlier failure goes now (at most once a minute, on a thread of its own). */
+    private static void flushDiagLater(final Context c) {
+        long now = SystemClock.elapsedRealtime();
+        if (now - flushAt < 60000) return;
+        flushAt = now;
+        Thread t = new Thread(() -> Diag.flushQueued(c.getApplicationContext()), "diag-flush");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /** The server refused this phone's certificate at the last attempt (revoked there): kept until a hello works again or the phone is paired again. */
+    static boolean revoked(Context c) {
+        try { return prefs(c).getBoolean("revoked", false); } catch (ClassCastException e) { return false; }
+    }
+
+    private static void markRevoked(Context c, boolean on) {
+        try { if (prefs(c).getBoolean("revoked", false) != on) { prefs(c).edit().putBoolean("revoked", on).apply(); Diag.record(on ? "server refused this phone's certificate (revoked)" : "server accepts this phone again"); } }
+        catch (RuntimeException ignored) { /* a flag lost: the next attempt sets it again */ }
+    }
+
+    /** Never paired (nothing stored at all, not even an incomplete record). */
+    static boolean neverPaired(Context c) { return status(c) == PairingState.NONE; }
 
     /** Paired and usable: exactly what state() reports as paired. */
     static boolean paired(Context c) {
@@ -217,7 +239,7 @@ final class RemoteClient {
                     .putString("deviceId", r.getString("deviceId"))
                     .putString("name", name)
                     .putString("keyAlias", alias)
-                    .remove("wan").remove("wan6")
+                    .remove("wan").remove("wan6").remove("revoked")
                     .apply();
             storeEndpoints(c, r.getJSONObject("endpoints"));                 // lan, and the addresses from the Internet when there are
             if (prefs(c).getString("lan", null) == null) prefs(c).edit().putString("lan", lan).apply();
@@ -245,10 +267,12 @@ final class RemoteClient {
             long t = SystemClock.elapsedRealtime();
             HttpsURLConnection h = open("https://" + ep + "/r/v1/hello", s.factory);
             int code = h.getResponseCode();
-            if (code != 200) { chooser.failed(); throw new IOException("http_" + code); }
+            if (code != 200) { chooser.failed(); if (PairingState.looksRevoked(null, null, code)) markRevoked(c, true); throw new IOException("http_" + code); }
             JSONObject r = new JSONObject(new String(readAll(h.getInputStream()), "UTF-8"));
             learn(c, r);
             note(ep, null);
+            markRevoked(c, false);
+            flushDiagLater(c);
             out.put("ok", true);
             out.put("ms", SystemClock.elapsedRealtime() - t);
             out.put("via", chooser.endpoints().kind(ep));
@@ -257,9 +281,10 @@ final class RemoteClient {
         } catch (Exception e) {
             chooser.failed();
             note(ep, errorOf(e));
+            if (PairingState.looksRevoked(e.getClass().getName(), e.getMessage(), 0)) markRevoked(c, true);
             try {
                 out.put("ok", false);
-                out.put("error", e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
+                out.put("error", revoked(c) ? "revoked" : e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
             } catch (Exception ignored) { /* cannot fail */ }
         }
         return out.toString();
@@ -352,6 +377,17 @@ final class RemoteClient {
 
     /** One pinned mutual-TLS hello on `endpoint`; the answer's addresses are kept. */
     private static boolean probe(Context c, Session s, String endpoint, int ms) throws IOException {
+        try {
+            boolean ok = probeOnce(c, s, endpoint, ms);
+            if (ok) { markRevoked(c, false); flushDiagLater(c); }
+            return ok;
+        } catch (IOException e) {
+            if (PairingState.looksRevoked(e.getClass().getName(), e.getMessage(), 0)) markRevoked(c, true);
+            throw e;
+        }
+    }
+
+    private static boolean probeOnce(Context c, Session s, String endpoint, int ms) throws IOException {
         if (!Endpoints.resolvable(endpoint, Math.min(ms, 3000), RACERS, new Endpoints.Resolver() {
             public void resolve(String host) throws Exception { java.net.InetAddress.getAllByName(host); }       // every attempt asks again
         })) throw new IOException("dns");
@@ -360,6 +396,7 @@ final class RemoteClient {
         h.setReadTimeout(ms);
         h.setUseCaches(false);
         if (h.getResponseCode() != 200) {
+            if (PairingState.looksRevoked(null, null, h.getResponseCode())) markRevoked(c, true);
             try { body(h, 4096); } catch (IOException ignored) { /* the status is what matters */ }
             return false;
         }

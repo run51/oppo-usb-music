@@ -9,6 +9,7 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
@@ -22,7 +23,7 @@ import org.json.JSONObject;
  * when the person taps "Send the diagnostic". Nothing here is ever read back as code or shown as a page.
  */
 final class Diag {
-    private static final String CRASH = "diag-crash.txt", EVENTS = "diag-events.txt";
+    private static final String CRASH = "diag-crash.txt", EVENTS = "diag-events.txt", QUEUED = "diag-queued.txt";
     private static final long CRASH_MAX_AGE_MS = 7L * 86400 * 1000;
     private static final DiagLog LOG = new DiagLog(80);
     private static volatile Context app;
@@ -61,7 +62,7 @@ final class Diag {
 
     private static String header(String kind) {
         String version = "?";
-        try { version = app.getPackageManager().getPackageInfo(app.getPackageName(), 0).versionName; } catch (Throwable ignored) { /* kept */ }
+        try { android.content.pm.PackageInfo pi = app.getPackageManager().getPackageInfo(app.getPackageName(), 0); version = pi.versionName + " code " + pi.versionCode; } catch (Throwable ignored) { /* kept */ }
         return kind + " report\napp " + version + " (" + app.getPackageName() + ")\nandroid " + Build.VERSION.RELEASE + " sdk " + Build.VERSION.SDK_INT
                 + "\ndevice " + Build.MANUFACTURER + " " + Build.MODEL + "\nmode " + mode + " (" + why + ")\nplayer "
                 + DiagLog.clipHead(LocalPlayer.lastState(), 1200) + "\n";
@@ -72,6 +73,77 @@ final class Diag {
         e.printStackTrace(new PrintWriter(sw));
         String text = DiagLog.compose(header("crash") + "thread " + t.getName() + "\n", sw.toString(), LOG.lines(), DiagLog.MAX_BYTES);
         write(new File(app.getFilesDir(), CRASH), text);
+    }
+
+    /**
+     * The text of a problem the person is shown (mode and why, app version, the addresses tried and the last error of each, the last
+     * events). Never throws, never blocks on the network.
+     */
+    static String report(Context c, String problem) {
+        try {
+            String trace;
+            try { trace = RemoteClient.diagnostics(c).toString(); } catch (Throwable e) { trace = "diagnostics unavailable: " + e; }
+            if (app == null) app = c.getApplicationContext();
+            return DiagLog.compose(header("problem") + "problem " + problem + "\n", trace, LOG.lines(), DiagLog.MAX_BYTES);
+        } catch (Throwable e) {
+            return "problem " + problem + "\n(report failed: " + e + ")";
+        }
+    }
+
+    /** Keeps a problem report to be sent at the next connection (one only: the latest). Never throws. */
+    static void queue(Context c, String text) {
+        try { write(new File(c.getApplicationContext().getFilesDir(), QUEUED), DiagLog.clipHead(text, DiagLog.MAX_BYTES)); } catch (Throwable ignored) { /* kept in the events */ }
+    }
+
+    private static final java.util.concurrent.atomic.AtomicBoolean FLUSHING = new java.util.concurrent.atomic.AtomicBoolean();
+
+    /**
+     * Sends the queued report: over the paired connection when it works, else over the plain port of the home server (POST
+     * /api/phone/diag, which the server answers on the local network only). Blocking: a background thread. Sent or refused for good: deleted.
+     */
+    static void flushQueued(Context c) {
+        if (!FLUSHING.compareAndSet(false, true)) return;
+        try {
+            File f = new File(c.getApplicationContext().getFilesDir(), QUEUED);
+            if (!f.isFile()) return;
+            String text = read(f);
+            if (text == null || text.trim().isEmpty()) { f.delete(); return; }
+            int code = RemoteClient.paired(c) ? post(c, "log", text) : 0;
+            if (code != 200 && !(code >= 400 && code < 500 && code != 429)) code = postPlain(c, text);
+            if (code == 200 || (code >= 400 && code < 500 && code != 429)) f.delete();
+        } catch (Throwable ignored) { /* tried again later */ }
+        finally { FLUSHING.set(false); }
+    }
+
+    /** The plain port: POST {server}/api/phone/diag {"text": ..}. A status code, 0 for the network. */
+    static int postPlain(Context c, String text) {
+        java.net.HttpURLConnection h = null;
+        try {
+            String server = c.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE).getString(MainActivity.KEY_SERVER, null);
+            if (server == null) return 0;
+            byte[] body = new JSONObject().put("text", text).toString().getBytes(StandardCharsets.UTF_8);
+            h = (java.net.HttpURLConnection) new java.net.URL(server.replaceAll("/+$", "") + "/api/phone/diag").openConnection();
+            h.setConnectTimeout(2500);
+            h.setReadTimeout(4000);
+            h.setRequestMethod("POST");
+            h.setDoOutput(true);
+            h.setRequestProperty("Content-Type", "application/json");
+            h.setFixedLengthStreamingMode(body.length);
+            try (OutputStream o = h.getOutputStream()) { o.write(body); }
+            int code = h.getResponseCode();
+            try { (code < 400 ? h.getInputStream() : h.getErrorStream()).close(); } catch (Throwable ignored) { /* the status is what matters */ }
+            return code;
+        } catch (Throwable e) {
+            return 0;
+        } finally {
+            if (h != null) h.disconnect();
+        }
+    }
+
+    /** What the native error pages show: a short version of the report, without the long event list. */
+    static String shortText(Context c, String problem) {
+        String t = report(c, problem);
+        return DiagLog.clipHead(t, 2500);
     }
 
     /** A status code, or 0 for the network. Blocking. */

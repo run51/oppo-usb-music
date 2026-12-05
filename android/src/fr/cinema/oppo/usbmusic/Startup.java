@@ -1,0 +1,75 @@
+package fr.cinema.oppo.usbmusic;
+
+import java.util.Map;
+
+/**
+ * What the app decides at start from what an earlier version left on the phone, with no Android classes so that a test can run it
+ * on the state an older build wrote (preferences as a map). Two questions: what the stored pairing says (paired, incomplete, none,
+ * revoked), and, once the network has been asked, which page to load. The second one never answers "nothing": every plan loads a page
+ * (the page itself, or a native one that says what is wrong).
+ */
+final class Startup {
+    private Startup() {}
+
+    /** What the "remote" preferences say. */
+    static final class Pairing {
+        int state = PairingState.NONE;
+        String lan;                       // the home address to use (completed from an older record when it lacked one), null when none
+        boolean revoked;                  // the flag of the last refusal (absent in what older builds wrote)
+        boolean completed;                // lan was restored from the configured server: the caller stores it
+    }
+
+    private static String str(Map<String, ?> m, String k) {
+        Object v = m.get(k);
+        return v instanceof String ? (String) v : null;
+    }
+
+    /** Reads the preferences as an older or the current build wrote them. A value of an unexpected type counts as absent (never an exception). */
+    static Pairing pairing(Map<String, ?> remote, String configuredServer, boolean keyPresent) {
+        Pairing p = new Pairing();
+        String cert = str(remote, "cert"), pin = str(remote, "pin"), lan = str(remote, "lan");
+        String wan = str(remote, "wan"), wan6 = str(remote, "wan6");
+        if (cert != null && pin != null && Endpoints.clean(lan) == null) {
+            String fixed = PairingState.migrateLan(lan, configuredServer, wan, wan6);
+            if (fixed != null) { lan = fixed; p.completed = true; }
+        }
+        p.lan = Endpoints.clean(lan);
+        p.state = PairingState.evaluate(cert, pin, lan, keyPresent);
+        Object r = remote.get("revoked");
+        p.revoked = r instanceof Boolean && (Boolean) r;
+        return p;
+    }
+
+    /** The decision of the mode check. */
+    static final class Plan {
+        String target = "home";           // "home" (plain page of the service) or "remote" (the page through the paired connection)
+        String reason = "";
+        boolean revokedPage;              // show the native "revoked" page instead of loading
+        boolean loads = true;             // always true: a plan that loads nothing is the bug this class exists to prevent
+    }
+
+    /**
+     * paired: the pairing is usable. homeHello: the pinned hello to the home address worked. revoked: the server refused this phone.
+     * homeReachable: the plain service answers (asked only when it matters). was: the mode before ("" at start).
+     */
+    static Plan plan(boolean hasServerKey, boolean paired, boolean homeHello, boolean revoked, boolean homeReachable) {
+        Plan p = new Plan();
+        if (paired) {
+            p.target = homeHello ? "home" : "remote";
+            p.reason = homeHello ? "home: encrypted hello OK" : "away: home unreachable";
+            if (!homeHello && revoked) {
+                p.target = homeReachable ? "home" : "remote";
+                p.revokedPage = true;
+                p.reason = "revoked by the server" + (homeReachable ? ": home page (pairing possible)" : ": home unreachable");
+            }
+        } else {
+            p.reason = (hasServerKey ? "" : "no configured address, ") + (homeReachable ? "not paired: the local service answers" : "not paired: the local service does not answer");
+        }
+        return p;
+    }
+
+    /** The watchdog's question: a load was asked at `askedAt` and nothing has been shown since (`shownAt` is 0), `limitMs` later it is overdue. */
+    static boolean overdue(long askedAt, long shownAt, long now, long limitMs) {
+        return askedAt > 0 && shownAt < askedAt && now - askedAt >= limitMs;
+    }
+}

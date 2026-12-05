@@ -159,7 +159,7 @@ class DeliveryTests(unittest.TestCase):
 class CapsTests(unittest.TestCase):
     def test_missing_ffmpeg_means_nothing(self):
         self.assertEqual(S.RemoteCaps.get(None), {})
-        self.assertEqual(S.RemoteCaps.get("/no/such/ffmpeg"), {"libopus": False, "soxr": False, "dst": False, "dsd": False, "flac": False})
+        self.assertEqual(S.RemoteCaps.get("/no/such/ffmpeg"), {"libopus": False, "libmp3lame": False, "aac": False, "soxr": False, "dst": False, "dsd": False, "flac": False})
 
     @unittest.skipUnless(FFMPEG, "no ffmpeg")
     def test_a_real_ffmpeg(self):
@@ -297,7 +297,7 @@ class LevelStreamTests(StreamBase):
     def test_hello_lists_levels_and_capabilities(self):
         h = self.jget("/r/v1/hello")
         self.assertEqual(h["levels"], ["orig", "cd", "balanced", "bandwidth", "hires96"] if CAPS["libopus"] else ["orig", "cd", "hires96"])
-        self.assertEqual(h["capabilities"], {k: bool(CAPS[k]) for k in ("libopus", "soxr", "dst", "dsd", "flac")})
+        self.assertEqual(h["capabilities"], {k: bool(CAPS[k]) for k in ("libopus", "libmp3lame", "aac", "soxr", "dst", "dsd", "flac")})
         self.assertTrue(h["features"]["sacd"] and h["features"]["prepare"])
 
     def test_without_libopus_the_level_is_not_offered_and_refused(self):

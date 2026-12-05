@@ -14,8 +14,9 @@ final class RemotePaths {
     static final Pattern KEY = Pattern.compile("^(?:f|d\\d{1,2}):\\d{1,3}$");
     private static final Pattern PAGE_GET = Pattern.compile("^(?:/|/index\\.html|/manifest\\.webmanifest|/icon\\.png|/fonts/[A-Za-z0-9_.-]+\\.woff2"
             + "|/api/(?:library|tracks|favorites|history|folders|playlists|lyrics)|/api/album/[0-9a-f]{12}(?:/info)?"
-            + "|/api/artist/[0-9a-f]{12}(?:/image|/appears-on)?|/api/cover/[0-9a-f]{12})$");
-    private static final Pattern LONG_LIVED = Pattern.compile("^(?:/icon\\.png|/fonts/.+|/api/cover/[0-9a-f]{12}|/api/artist/[0-9a-f]{12}/image)$");
+            + "|/api/artist/[0-9a-f]{12}(?:/image|/appears-on)?|/api/cover/[0-9a-f]{12}"
+            + "|/r/v1/radio/stations|/r/v1/radio/logo/[A-Za-z0-9_-]{1,64})$");
+    private static final Pattern LONG_LIVED = Pattern.compile("^(?:/icon\\.png|/fonts/.+|/api/cover/[0-9a-f]{12}|/api/artist/[0-9a-f]{12}/image|/r/v1/radio/logo/.+)$");
     private static final Pattern ART = Pattern.compile("^/api/cover/[0-9a-f]{12}\\?s=\\d{3,4}$");
 
     static boolean validId(String s) { return s != null && ID.matcher(s).matches(); }
@@ -29,7 +30,7 @@ final class RemotePaths {
     static boolean longLived(String path) { return path != null && LONG_LIVED.matcher(path).matches(); }
 
     /** A cover path the notification may fetch (what the page sends: /api/cover/<id>?s=600). */
-    static boolean artPath(String pathQuery) { return pathQuery != null && ART.matcher(pathQuery).matches(); }
+    static boolean artPath(String pathQuery) { return pathQuery != null && (ART.matcher(pathQuery).matches() || RadioQueue.stationLogo(pathQuery)); }
 
     /** "/r/v1/stream/<album>/<key>?q=orig[&t=12.500]": the key keeps its colon (the server takes it literally or as %3A). */
     static String stream(String album, String key, long startMs) { return stream(album, key, startMs, "orig"); }

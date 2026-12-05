@@ -89,6 +89,15 @@ final class LocalPlayer {
 
     static final class Item {
         String album = "", key = "", title = "", artist = "", albumTitle = "", cover = "", mode = "";
+        String url = "";                 // an internet radio station's stream address (played by the phone directly, or relayed by the server)
+        String sid = "", codec = "";     // the station's id on the server (for the relay) and the codec the directory says (flac, mp3, aac, ogg, hls)
+        int bitrate;
+        boolean relay;                   // the server's hint: this format needs the relay
+        int directFails;                 // direct attempts that failed (not kept): two, and the relay takes over
+        String live;                     // the live format the relay is asked for (RadioQueue.LIVE_*), null until the first attempt (not kept)
+        String liveLevel = "";           // the level that attempt asked the relay for (not kept)
+        boolean relayed;                 // the last attempt went through the relay (not kept: the signal path says what was delivered)
+        int refusals;                    // times the relay said the station refuses us (not kept): the 3rd stops the tries
         long durationMs;
         String format = "";
         int rate, bits, channels;
@@ -102,6 +111,11 @@ final class LocalPlayer {
             i.albumTitle = o.optString("albumTitle", "");
             i.cover = o.optString("cover", "");
             i.mode = o.optString("mode", "");
+            i.url = o.optString("url", "");
+            i.sid = o.optString("sid", "");
+            i.codec = o.optString("codec", "");
+            i.bitrate = o.optInt("bitrate", 0);
+            i.relay = o.optBoolean("relay", false);
             i.durationMs = Math.round(o.optDouble("duration", 0) * 1000);
             JSONObject s = o.optJSONObject("source");
             if (s != null) {
@@ -116,16 +130,22 @@ final class LocalPlayer {
         JSONObject json() throws org.json.JSONException {
             JSONObject o = new JSONObject().put("album", album).put("key", key).put("title", title).put("artist", artist)
                     .put("albumTitle", albumTitle).put("cover", cover).put("mode", mode).put("duration", durationMs / 1000.0);
+            if (!url.isEmpty()) o.put("url", url).put("sid", sid).put("codec", codec).put("bitrate", bitrate).put("relay", relay);
             if (!format.isEmpty()) o.put("source", new JSONObject().put("format", format).put("rate", rate).put("bits", bits).put("channels", channels));
             return o;
         }
 
-        boolean valid() { return RemotePaths.validId(album) && RemotePaths.validKey(key); }
+        boolean station() { return !url.isEmpty(); }
+
+        boolean valid() { return station() ? RadioQueue.validStationUrl(url) : RemotePaths.validId(album) && RemotePaths.validKey(key); }
+
+        /** "album:key" of a library track (what the radio sends back as already played), else "". */
+        String ref() { return station() ? "" : album + ":" + key; }
     }
 
     /** One track being played or prepared: its player, its source, where its stream starts. */
     private final class Seg {
-        final int index;
+        int index;
         final Item item;
         final int gen;
         StreamSource src;
@@ -134,6 +154,9 @@ final class LocalPlayer {
         long offsetMs, durationMs, playedMs;
         long startMs;
         boolean pendingStart;            // prepared, seeking to its start position first
+        boolean relay;                   // a station played through the server's relay
+        LiveLoopback loop;               // the loopback address a relayed station is played from
+        boolean sounded;                 // playback began (the buffering watchdog stands down)
         String level = "orig";           // the playback level this segment's stream was asked at
         Seg(int index, Item item, int gen) { this.index = index; this.item = item; this.gen = gen; }
     }
@@ -147,7 +170,13 @@ final class LocalPlayer {
     private int gen;
     private boolean wantPlay, buffering, resumeOnGain, ducked;
     private String error = "";
+    private String errorNote = "";             // more about the error (a lossy version of a refusing station), "" when none
+    private String stationFail = "";            // what the last failed attempt at a station was: "format" or "network"
     private int tries;
+    private String radioSeed = "";             // the endless radio's first seed while it runs ("" when the queue is a plain one)
+    private boolean radioBusy;
+    private int radioFails;
+    private long radioAt;
     private long posMs, posAt;                 // last sampled position and when (elapsedRealtime)
     private long lastSave;
     private boolean ticking;
@@ -165,6 +194,8 @@ final class LocalPlayer {
     private long prefetchAt;
     private int prefetchPolls;
     private String prefetchLevel;
+    private int repeat = QueueOps.OFF;
+    private int qv;                              // counts the queue's edits: the page asks for the list again when it changes
     private final Runnable tick = new Runnable() { @Override public void run() { onTick(); } };
     private final Runnable suspendRun = new Runnable() { @Override public void run() { suspendConversion(); } };
     private final Runnable retryRun = new Runnable() { @Override public void run() { retryNow(); } };
@@ -185,7 +216,7 @@ final class LocalPlayer {
         try {
             JSONArray items = new JSONArray();
             for (Item i : queue) items.put(i.json());
-            prefs.edit().putString("queue", items.toString()).putInt("index", index).putLong("pos", position()).apply();
+            prefs.edit().putString("queue", items.toString()).putInt("index", index).putLong("pos", position()).putInt("repeat", repeat).putString("radio", radioSeed).apply();
         } catch (Exception ignored) {
             // not saved
         }
@@ -201,6 +232,9 @@ final class LocalPlayer {
             }
             index = Math.max(0, Math.min(prefs.getInt("index", 0), queue.size() - 1));
             posMs = prefs.getLong("pos", 0);
+            repeat = Math.max(0, Math.min(2, prefs.getInt("repeat", 0)));
+            radioSeed = prefs.getString("radio", "");
+            if (!RadioQueue.validSeed(radioSeed)) radioSeed = "";
         } catch (Exception e) {
             queue.clear();
         }
@@ -213,6 +247,8 @@ final class LocalPlayer {
         try {
             JSONObject o = new JSONObject(json);
             JSONArray items = o.getJSONArray("items");
+            String radio = o.optString("radio", "");
+            if (!RadioQueue.validSeed(radio)) radio = "";
             List<Item> next = new ArrayList<>();
             int start = o.optInt("index", 0);
             for (int i = 0; i < items.length() && next.size() < 500; i++) {
@@ -220,16 +256,181 @@ final class LocalPlayer {
                 if (!it.valid()) { if (i < start) start--; continue; }
                 next.add(it);
             }
+            if (next.isEmpty() && !radio.isEmpty()) { radioStart(radio); return; }      // "radio from this artist": the server picks the first tracks
             if (next.isEmpty()) return;
             queue.clear();
             queue.addAll(next);
+            radioSeed = next.get(0).station() ? "" : radio;
+            radioFails = 0; radioAt = 0;
             prefetched.clear(); prefetchPolls = 0; prefetchAt = 0; prefetchLevel = null;
             tries = 0;
             startItem(Math.max(0, Math.min(start, queue.size() - 1)), 0, true);
+            radioRefillIfDue();
         } catch (Exception e) {
             error = "bad_queue";
             publish(false);
         }
+    }
+
+    /** True when the track is on the phone (downloaded): no prefetch, no server. */
+    private boolean isLocal(Item it) { return OfflineStore.file(ctx, it.album, it.key) != null; }
+
+    /** The queue changed after the playing item: what was prepared for "next" is stale. */
+    private void dropNext() {
+        if (cur != null && cur.mp != null && cur.chained) { try { cur.mp.setNextMediaPlayer(null); } catch (Exception ignored) { /* not chained */ } }
+        if (cur != null) cur.chained = false;
+        if (nxt != null) { release(nxt); nxt = null; }
+        prefetchPolls = 0; prefetchAt = 0; prefetchLevel = null;
+    }
+
+    private void queueChanged() {
+        qv++;
+        dropNext();
+        if (cur != null) cur.index = index;
+        save();
+        publish(true);
+    }
+
+    private List<Item> parseItems(String json) {
+        List<Item> out = new ArrayList<>();
+        try {
+            JSONArray items = new JSONObject(json).getJSONArray("items");
+            for (int i = 0; i < items.length() && out.size() < 500; i++) {
+                Item it = Item.from(items.getJSONObject(i));
+                if (it.valid()) out.add(it);
+            }
+        } catch (Exception ignored) { /* nothing valid */ }
+        return out;
+    }
+
+    /** "Play next" (next = true) or "Add to the queue": {"items":[...]} like playQueue. With nothing queued it starts playing. */
+    void queueAdd(String json, boolean next) {
+        List<Item> add = parseItems(json);
+        if (add.isEmpty()) return;
+        if (queue.isEmpty()) { playQueue(json); return; }
+        if (queue.size() + add.size() > 1000) return;
+        if (next) index = QueueOps.insertNext(queue, index, add); else index = QueueOps.append(queue, index, add);
+        queueChanged();
+    }
+
+    void queueRemove(int pos) {
+        if (pos < 0 || pos >= queue.size()) return;
+        int n = QueueOps.remove(queue, index, pos);
+        qv++;
+        if (n >= 0) { index = n; queueChanged(); return; }
+        // the playing item itself: the one after it takes its place, else the session ends
+        if (queue.isEmpty()) { stopSession(true); return; }
+        index = Math.min(index, queue.size() - 1);
+        tries = 0;
+        startItem(index, 0, wantPlay);
+    }
+
+    void queueMove(int from, int to) {
+        index = QueueOps.move(queue, index, from, to);
+        queueChanged();
+    }
+
+    void queueJump(int pos) {
+        if (pos < 0 || pos >= queue.size()) return;
+        tries = 0;
+        startItem(pos, 0, true);
+    }
+
+    void shuffleRest() {
+        QueueOps.shuffleRest(queue, index, new java.util.Random());
+        queueChanged();
+    }
+
+    void setRepeat(int mode) {
+        repeat = Math.max(0, Math.min(2, mode));
+        dropNext();
+        save();
+        publish(true);
+    }
+
+    /** The queue for the page: {"index":n,"repeat":"off|all|one","items":[{album,key,title,artist,albumTitle,duration}]}. */
+    String queueJson() {
+        try {
+            JSONArray a = new JSONArray();
+            for (Item i : queue) a.put(new JSONObject().put("album", i.album).put("key", i.key).put("title", i.title).put("artist", i.artist)
+                    .put("albumTitle", i.albumTitle).put("duration", i.durationMs / 1000.0));
+            return new JSONObject().put("index", index).put("repeat", QueueOps.repeatName(repeat)).put("qv", qv).put("items", a).toString();
+        } catch (Exception e) {
+            return "{\"items\":[]}";
+        }
+    }
+
+    static String queueNow(final Context c) {
+        if (Looper.myLooper() == Looper.getMainLooper()) return get(c).queueJson();
+        java.util.concurrent.FutureTask<String> t = new java.util.concurrent.FutureTask<>(() -> get(c).queueJson());
+        MAIN.post(t);
+        try { return t.get(1500, java.util.concurrent.TimeUnit.MILLISECONDS); } catch (Exception e) { return "{\"items\":[]}"; }
+    }
+
+    // ---------------------------------------------------------------- the endless radio (the server picks, the phone asks as the queue runs low)
+
+    /** "Radio from this track": what plays goes on, what was queued after it is dropped, and the radio fills the queue from here. */
+    void radioHere() {
+        if (queue.isEmpty() || index >= queue.size() || queue.get(index).station()) return;
+        String seed = queue.get(index).ref();
+        if (!RadioQueue.validSeed(seed)) return;
+        while (queue.size() > index + 1) queue.remove(queue.size() - 1);
+        radioSeed = seed;
+        radioFails = 0; radioAt = 0;
+        if (nxt != null) {
+            try { if (cur != null && cur.mp != null) cur.mp.setNextMediaPlayer(null); } catch (Exception ignored) { /* not chained */ }
+            release(nxt); nxt = null; if (cur != null) cur.chained = false;
+        }
+        prefetchPolls = 0; prefetchAt = 0;
+        radioRefillIfDue();
+        save();
+        publish(true);
+    }
+
+    /** A radio from an artist (no track to start with): the first picks come from the server, then the queue is played. */
+    private void radioStart(final String seed) {
+        if (radioBusy) return;
+        radioBusy = true;
+        final int g = gen;
+        IO.execute(() -> {
+            final List<Item> got = RadioFeed.next(ctx, seed, RadioQueue.BATCH, new ArrayList<String>());
+            MAIN.post(() -> guarded("radio start", () -> {
+                radioBusy = false;
+                if (g != gen || got.isEmpty()) { if (got.isEmpty()) { error = "radio_empty"; publish(false); } return; }
+                queue.clear();
+                queue.addAll(got);
+                radioSeed = seed;
+                radioFails = 0; radioAt = 0;
+                prefetched.clear(); prefetchPolls = 0; prefetchAt = 0; prefetchLevel = null;
+                tries = 0;
+                startItem(0, 0, true);
+            }));
+        });
+    }
+
+    /** Asks the server for more tracks when the radio's queue is running low (a no-op for a plain queue); one request at a time. */
+    private void radioRefillIfDue() {
+        if (radioSeed.isEmpty() || radioBusy || !RadioQueue.needsMore(index, queue.size())) return;
+        long now = SystemClock.elapsedRealtime();
+        if (radioAt != 0 && now - radioAt < RadioQueue.retryDelayMs(radioFails)) return;
+        radioBusy = true;
+        radioAt = now;
+        final List<String> ids = new ArrayList<>();
+        for (Item it : queue) if (!it.ref().isEmpty()) ids.add(it.ref());
+        final String seed = RadioQueue.nextSeed(radioSeed, ids);
+        final int g = gen;
+        IO.execute(() -> {
+            final List<Item> got = RadioFeed.next(ctx, seed, RadioQueue.BATCH, ids);
+            MAIN.post(() -> guarded("radio more", () -> {
+                radioBusy = false;
+                if (g != gen || radioSeed.isEmpty()) return;
+                if (got.isEmpty()) { radioFails++; return; }           // asked again later (a longer wait each time)
+                radioFails = 0;
+                for (Item it : got) if (queue.size() < RadioQueue.MAX_QUEUE) queue.add(it);
+                save();
+                publish(true);
+            }));
+        });
     }
 
     void play() {
@@ -264,7 +465,8 @@ final class LocalPlayer {
 
     void next() {
         if (queue.isEmpty()) return;
-        if (index + 1 < queue.size()) { tries = 0; startItem(index + 1, 0, true); }
+        int n = QueueOps.next(queue.size(), index, repeat, false);
+        if (n >= 0) { tries = 0; startItem(n, 0, true); }
     }
 
     void prev() {
@@ -274,7 +476,7 @@ final class LocalPlayer {
     }
 
     void seekTo(long ms) {
-        if (queue.isEmpty()) return;
+        if (queue.isEmpty() || queue.get(index).station()) return;      // a live stream has no place to go to
         long dur = durationMs();
         ms = RemotePaths.clampSeek(ms, dur);
         posMs = ms; posAt = SystemClock.elapsedRealtime();
@@ -301,11 +503,11 @@ final class LocalPlayer {
         MAIN.removeCallbacks(tick);
         ticking = false;
         releaseSegs();
-        wantPlay = false; buffering = false; error = ""; tries = 0;
+        wantPlay = false; buffering = false; error = ""; errorNote = ""; tries = 0;
         releaseLocks();
         abandonFocus();
         unregisterNoisy();
-        if (clear) { queue.clear(); index = 0; posMs = 0; prefs.edit().clear().apply(); }
+        if (clear) { queue.clear(); index = 0; posMs = 0; radioSeed = ""; prefs.edit().clear().apply(); }
         active = false;
         publish(false);
         if (session != null) { session.setActive(false); session.release(); session = null; }
@@ -332,9 +534,12 @@ final class LocalPlayer {
         if (s == null) return;
         final MediaPlayer mp = s.mp;
         final StreamSource src = s.src;
+        final LiveLoopback loop = s.loop;
         s.mp = null;
         s.src = null;
+        s.loop = null;
         s.prepared = false;
+        if (loop != null) loop.close();
         if (src != null) src.close();
         if (mp != null) {
             try { mp.setOnPreparedListener(null); mp.setOnCompletionListener(null); mp.setOnErrorListener(null); mp.setOnSeekCompleteListener(null); mp.setOnInfoListener(null); } catch (Throwable ignored) { /* released */ }
@@ -366,7 +571,7 @@ final class LocalPlayer {
         final int g = ++gen;
         index = idx;
         wantPlay = play;
-        error = "";
+        error = ""; errorNote = "";
         buffering = true;
         posMs = Math.max(0, atMs); posAt = SystemClock.elapsedRealtime();
         art = null; artFor = "";
@@ -377,12 +582,20 @@ final class LocalPlayer {
         seg.startMs = posMs;
         cur = seg;
         active = true;
+        if (it.station()) watchBuffering(seg, g);
         registerNoisy();
         if (play) acquireLocks();
         PlaybackService.start(ctx);
         publish(true);
         if (MediaControls.peek() != null) MediaControls.peek().hide();      // the OPPO's session gives way
-        final StreamSource src = new StreamSource(ctx, it.album, it.key, seg.startMs, level);
+        if (it.station() && !RadioQueue.useRelay(it.sid, it.codec, it.relay, it.directFails)) { it.relayed = false; prepareStation(seg); return; }
+        if (it.station()) { seg.relay = true; seg.startMs = 0; posMs = 0; }
+        if (it.station()) {
+            if (it.live == null) it.live = RadioQueue.liveStart(level, liveOk("liveFlac"), liveOk("liveWav"));
+            it.relayed = true;
+            it.liveLevel = level;
+        }
+        final StreamSource src = it.station() ? new StreamSource(ctx, it.sid, level, it.live) : new StreamSource(ctx, it.album, it.key, seg.startMs, level);
         seg.src = src;
         IO.execute(() -> {
             StreamSource.Failure failure = null;
@@ -394,6 +607,72 @@ final class LocalPlayer {
                 if (fail != null) openFailed(seg, fail); else prepare(seg);
             }));
         });
+    }
+
+    /** What this phone is known to play live: false once a format gave no sound (kept per phone, apart from the queue's own prefs). */
+    private boolean liveOk(String key) { return ctx.getSharedPreferences("live_relay", Context.MODE_PRIVATE).getBoolean(key, true); }
+
+    private void liveSet(String key, boolean ok) {
+        SharedPreferences p = ctx.getSharedPreferences("live_relay", Context.MODE_PRIVATE);
+        if (ok) { if (!p.getBoolean(key, true)) p.edit().remove(key).apply(); } else p.edit().putBoolean(key, false).apply();
+    }
+
+    /** A station attempt with no sound: after FLAC_FALLBACK_MS a relayed one starts again asking for the next live format (FLAC, WAV, MP3 320), remembering what did not work; after BUFFER_TIMEOUT_MS it ends as an error the person can retry. */
+    private void watchBuffering(final Seg seg, final int g) {
+        final long since = SystemClock.elapsedRealtime();
+        if (seg.item != null && seg.item.station()) MAIN.postDelayed(() -> guarded("live-fallback", () -> {
+            String next = seg.item.live == null ? null : RadioQueue.liveNext(seg.level, seg.item.live);
+            if (g != gen || cur != seg || !RadioQueue.liveFallbackDue(seg.relay, next != null, seg.sounded, since, SystemClock.elapsedRealtime())) return;
+            Diag.record("relay: no sound after " + RadioQueue.FLAC_FALLBACK_MS / 1000 + " s (" + RadioQueue.liveFormat(seg.level, seg.item.live) + "): asking for " + RadioQueue.liveFormat(seg.level, next));
+            liveSet(RadioQueue.LIVE_WAV.equals(seg.item.live) ? "liveWav" : "liveFlac", false);
+            seg.item.live = next;
+            release(seg);
+            cur = null;
+            int keep = tries;
+            startItem(index, 0, wantPlay);
+            tries = keep;
+        }), RadioQueue.FLAC_FALLBACK_MS + 200);
+        MAIN.postDelayed(() -> guarded("buffer-watch", () -> {
+            if (g != gen || cur != seg || seg.sounded || !RadioQueue.bufferingTimedOut(buffering, since, SystemClock.elapsedRealtime())) return;
+            release(seg);
+            cur = null;
+            buffering = false;
+            wantPlay = false;
+            error = "station_timeout";
+            releaseLocks();
+            save();
+            publish(true);
+        }), RadioQueue.BUFFER_TIMEOUT_MS + 500);
+    }
+
+    /** An internet radio station: the platform player opens its address itself (HTTP, HTTPS, HLS as the platform supports them). No conversion, no seeking. */
+    private void prepareStation(final Seg seg) {
+        MediaPlayer mp = new MediaPlayer();
+        seg.mp = mp;
+        try {
+            mp.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build());
+            mp.setWakeMode(ctx, PowerManager.PARTIAL_WAKE_LOCK);
+            mp.setOnPreparedListener(m -> guarded("prepared", () -> { if (live(seg, m)) onPrepared(seg); }));
+            mp.setOnCompletionListener(m -> guarded("completion", () -> { if (live(seg, m)) onCompletion(seg); }));
+            mp.setOnErrorListener((m, what, extra) -> {
+                Diag.record("MediaPlayer error what=" + what + " extra=" + extra + " station");
+                guarded("error", () -> { if (live(seg, m)) onError(seg, what, extra); });
+                return true;
+            });
+            mp.setOnInfoListener((m, what, extra) -> {
+                guarded("info", () -> {
+                    if (live(seg, m) && seg == cur && seg.started) {
+                        if (what == MediaPlayer.MEDIA_INFO_BUFFERING_START) { buffering = true; publish(true); }
+                        else if (what == MediaPlayer.MEDIA_INFO_BUFFERING_END) { buffering = false; publish(true); }
+                    }
+                });
+                return false;
+            });
+            mp.setDataSource(seg.item.url);
+            mp.prepareAsync();
+        } catch (Exception e) {
+            onError(seg, MediaPlayer.MEDIA_ERROR_UNKNOWN, 0);
+        }
     }
 
     private void prepare(final Seg seg) {
@@ -425,7 +704,10 @@ final class LocalPlayer {
                 });
                 return false;
             });
-            mp.setDataSource(src);
+            if (src.liveStream() != null) {                  // a relayed station: an ordinary live HTTP stream on the loopback address
+                seg.loop = new LiveLoopback(src.liveType(), src.liveStream());
+                mp.setDataSource(seg.loop.url());
+            } else mp.setDataSource(src);
             mp.prepareAsync();
         } catch (Exception e) {
             onError(seg, MediaPlayer.MEDIA_ERROR_UNKNOWN, 0);
@@ -441,6 +723,7 @@ final class LocalPlayer {
         if (seg == nxt) { nextPrepared(seg); return; }
         if (seg != cur || seg.gen != gen || seg.mp == null) return;
         seg.prepared = true;
+        if (seg.src == null) { art(seg.item); beginPlayback(seg); return; }          // a station: live, starts at once
         if (seg.src.seekable()) {
             try { int d = seg.mp.getDuration(); if (d > 0) seg.durationMs = d; } catch (IllegalStateException ignored) { /* kept */ }
         }
@@ -460,8 +743,10 @@ final class LocalPlayer {
     }
 
     private void beginPlayback(Seg seg) {
+        seg.sounded = true;
+        if (seg.relay && seg.item != null && RadioQueue.LIVE_FLAC.equals(seg.item.live) && !RadioQueue.lossyLevel(seg.level)) liveSet("liveFlac", true);          // FLAC started: only its own memory is cleared
         buffering = false;
-        error = "";
+        error = ""; errorNote = "";
         if (wantPlay && seg.mp != null) {
             if (!requestFocus()) { wantPlay = false; publish(true); return; }
             try {
@@ -470,6 +755,8 @@ final class LocalPlayer {
                 seg.started = true;
                 tries = 0;
                 acquireLocks();
+                final String played = seg.item.album;
+                IO.execute(() -> OfflineStore.markPlayed(ctx, played));
             } catch (IllegalStateException e) { onError(seg, MediaPlayer.MEDIA_ERROR_UNKNOWN, 0); return; }
         }
         sample();
@@ -481,10 +768,10 @@ final class LocalPlayer {
     // ---------------------------------------------------------------- the next track (near-gapless for originals)
 
     private void maybePrepareNext() {
-        if (nxt != null || cur == null || !cur.started || !cur.prepared || index + 1 >= queue.size()) return;     // not before this one plays
+        if (nxt != null || cur == null || !cur.started || !cur.prepared || index + 1 >= queue.size() || repeat == QueueOps.ONE) return;     // not before this one plays
         final Item it = queue.get(index + 1);
         final String level = prefetchLevel != null ? prefetchLevel : cur.level;
-        if (!"ready".equals(prefetched.get(Prefetch.id(it.album, it.key, level)))) return;     // only what the server has ready: a conversion would hold a slot for nothing
+        if (!isLocal(it) && !"ready".equals(prefetched.get(Prefetch.id(it.album, it.key, level)))) return;     // only what the server has ready: a conversion would hold a slot for nothing
         final Seg seg = new Seg(index + 1, it, gen);
         seg.level = level;
         nxt = seg;
@@ -506,7 +793,7 @@ final class LocalPlayer {
     /** A track was left (ended, or skipped): Automatic learns how it went, and a step down it asked for applies from the next one. */
     private void finished(Seg seg) {
         Item it = seg.item;
-        if (it == null) return;
+        if (it == null || it.station()) return;
         boolean listened = seg.playedMs >= 20000;
         try {
             Playback.AUTO.trackEnded(PlaybackLevels.ceiling(Playback.metered(ctx), Playback.wifi(ctx), Playback.mobile(ctx)), Playback.auto(ctx),
@@ -526,7 +813,7 @@ final class LocalPlayer {
         for (int i = 0; i < n; i++) {
             Item it = queue.get(index + 1 + i);
             albums[i] = it.album; keys[i] = it.key;
-            if (!"ready".equals(prefetched.get(Prefetch.id(it.album, it.key, level)))) pending = true;
+            if (!isLocal(it) && !"ready".equals(prefetched.get(Prefetch.id(it.album, it.key, level)))) pending = true;
         }
         if (!pending) { prefetchPolls = 24; return; }
         prefetchAt = now;
@@ -582,8 +869,14 @@ final class LocalPlayer {
 
     private void onCompletion(Seg seg) {
         if (seg != cur || seg.gen != gen) return;
+        if (seg.item.station()) {                                // a live stream does not end: it was cut, so it is opened again
+            release(seg); cur = null; posMs = 0; posAt = SystemClock.elapsedRealtime();
+            retryLater(0);
+            return;
+        }
         reportIfDue(seg, true);
         finished(seg);
+        radioRefillIfDue();
         if (seg.chained && nxt != null && nxt.prepared && nxt.mp != null) {
             Seg finished = cur;
             cur = nxt; nxt = null;
@@ -600,7 +893,8 @@ final class LocalPlayer {
             publish(true);
             return;
         }
-        if (index + 1 < queue.size()) { tries = 0; startItem(index + 1, 0, wantPlay); }
+        int n = QueueOps.next(queue.size(), index, repeat, true);
+        if (n >= 0) { tries = 0; startItem(n, 0, wantPlay); }
         else endOfQueue();
     }
 
@@ -612,6 +906,31 @@ final class LocalPlayer {
         release(seg);
         cur = null;
         buffering = false;
+        if (seg.item != null && seg.item.station() && !RadioQueue.relayError(f.status).isEmpty()) {       // the server cannot relay this station
+            error = RadioQueue.relayError(f.status);
+            wantPlay = false;
+            releaseLocks();
+            save();
+            publish(true);
+            return;
+        }
+        if (seg.item != null && seg.item.station() && "station_refused".equals(f.error)) {          // the station turns the relay away: slow, and few, tries
+            long wait = RadioQueue.refusedWait(++seg.item.refusals);
+            if (wait < 0) {
+                error = "station_refused";
+                errorNote = f.alt;
+                wantPlay = false;
+                releaseLocks();
+                save();
+                publish(true);
+                return;
+            }
+            buffering = true;
+            MAIN.removeCallbacks(retryRun);
+            MAIN.postDelayed(retryRun, wait);
+            publish(true);
+            return;
+        }
         if (f.fatal()) {
             // a track this server will not stream (a SACD for now, a missing file): the next one, else a message
             error = f.status == 409 ? "unavailable" : f.status == 403 ? "revoked" : "not_found";
@@ -622,6 +941,7 @@ final class LocalPlayer {
             publish(true);
             return;
         }
+        if (seg.item != null && seg.item.station()) stationFail = "network";
         retryLater(f.retryAfterSec > 0 ? Math.min(f.retryAfterSec, 10) * 1000L : 0);
     }
 
@@ -629,9 +949,14 @@ final class LocalPlayer {
         if (seg == nxt) { release(seg); nxt = null; if (cur != null) cur.chained = false; return; }
         if (seg != cur || seg.gen != gen) return;
         long at = position();
+        boolean station = seg.item != null && seg.item.station();
+        if (station && !seg.relay) {                              // a direct attempt that failed: counted, and what failed is remembered
+            seg.item.directFails++;
+            stationFail = RadioQueue.errorKind(what, extra);
+        } else if (station) stationFail = "network";
         release(seg);
         cur = null;
-        posMs = at; posAt = SystemClock.elapsedRealtime();
+        posMs = station ? 0 : at; posAt = SystemClock.elapsedRealtime();
         retryLater(0);
     }
 
@@ -641,7 +966,7 @@ final class LocalPlayer {
         if (tries >= BACKOFF_MS.length) {
             buffering = false;
             wantPlay = false;
-            error = "network";
+            error = index < queue.size() && queue.get(index).station() && "format".equals(stationFail) ? "station_format" : "network";
             releaseLocks();
             save();
             publish(true);
@@ -715,11 +1040,12 @@ final class LocalPlayer {
             sample();
             if (moving) cur.playedMs += TICK_MS;
             reportIfDue(cur, false);
-            if (moving && cur.src != null && PlaybackLevels.measurable(cur.src.cache(), cur.src.dst(), cur.src.rate())) {
+            if (moving && cur.src != null && !cur.item.station() && PlaybackLevels.measurable(cur.src.cache(), cur.src.dst(), cur.src.rate())) {
                 Item it = cur.item;
                 Playback.AUTO.sample(SystemClock.elapsedRealtime(), cur.src.bps(), PlaybackLevels.bitrate(cur.level, it.rate, it.bits, it.channels, it.format));
             }
             if (wantPlay && cur.prepared) prefetchIfDue();
+            radioRefillIfDue();
             if (moving && durationMs() > 0 && durationMs() - position() < 25000) maybePrepareNext();
             if (SystemClock.elapsedRealtime() - lastSave > 10000) save();
         }
@@ -728,7 +1054,7 @@ final class LocalPlayer {
 
     /** A track listened to for more than half (or to its end) goes to the server once. */
     private void reportIfDue(Seg seg, boolean ended) {
-        if (seg.reported || seg.item == null) return;
+        if (seg.reported || seg.item == null || seg.item.station()) return;
         long dur = seg.durationMs > 0 ? seg.durationMs : seg.item.durationMs;
         boolean half = dur > 0 && seg.playedMs * 2 > dur;
         if (!(half || (ended && seg.playedMs >= 10000))) return;
@@ -861,14 +1187,19 @@ final class LocalPlayer {
             }
             o.put("buffering", buffering);
             o.put("error", error.isEmpty() ? JSONObject.NULL : error);
-            o.put("session", active);
+            if (!errorNote.isEmpty() && "station_refused".equals(error)) o.put("errorNote", errorNote);
+            o.put("session", active).put("repeat", QueueOps.repeatName(repeat)).put("qv", qv);
+            if (!radioSeed.isEmpty()) o.put("radio", true);
             if (tries > 0 && buffering) o.put("retry", tries);
             if (has) {
                 JSONObject sig = new JSONObject();
                 StreamSource s = cur != null ? cur.src : null;
-                String format = s != null && !s.format().isEmpty() ? s.format() : it.format;
+                String format = s != null && !s.format().isEmpty() ? s.format() : it.station() && !it.codec.isEmpty() ? it.codec.toUpperCase(java.util.Locale.ROOT) : it.format;
                 int rate = s != null && s.rate() > 0 ? s.rate() : it.rate, bits = s != null && s.bits() > 0 ? s.bits() : it.bits, ch = s != null && s.channels() > 0 ? s.channels() : it.channels;
-                String delivered = s != null && !s.delivered().isEmpty() ? s.delivered() : "";
+                String level0 = it.station() ? it.liveLevel : "";
+                boolean relayed = it.station() && it.relayed;                    // a relayed station reports what the relay delivers (the format asked for until its headers are in), never "direct"
+                String delivered = s != null && !s.delivered().isEmpty() ? s.delivered()
+                        : relayed ? RadioQueue.liveFormat(level0.isEmpty() ? "balanced" : level0, it.live) : it.station() ? "direct" : "";
                 sig.put("format", format).put("rate", rate).put("bits", bits).put("channels", ch).put("delivered", delivered);
                 if (s != null) {
                     sig.put("level", s.servedLevel().isEmpty() ? s.level() : s.servedLevel()).put("dRate", s.deliveredRate()).put("dBits", s.deliveredBits())
@@ -880,6 +1211,14 @@ final class LocalPlayer {
                     if (s.realtime() > 0) sig.put("realtime", s.realtime());
                     double bps = s.bps();
                     if (bps > 0) sig.put("bps", Math.round(bps));
+                }
+                if (relayed && it.live != null && !level0.isEmpty()) {
+                    String failed = RadioQueue.liveFailed(level0, it.live);
+                    if (!failed.isEmpty()) {
+                        JSONArray fl = new JSONArray();
+                        for (String x : failed.split(",")) fl.put(x);
+                        sig.put("liveFailed", fl);                                                          // the formats this phone could not play: a fallback happened
+                    }
                 }
                 sig.put("auto", Playback.auto(ctx)).put("autoSteps", Playback.AUTO.steps()).put("autoReason", Playback.AUTO.reason());
                 sig.put("network", Playback.metered(ctx) ? "mobile" : "wifi");

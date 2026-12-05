@@ -241,9 +241,18 @@ final class RemoteProxy {
         if (!"GET".equals(method)) return json(405, "Method Not Allowed", "{\"error\":\"remote_unavailable\"}");
         if (!RemotePaths.allowedGet(path)) return empty(404, "Not Found");
         Entry e = answer(c, pathQuery, path, request);
+        if (e == null || e.status >= 500) {                            // no server: what is on the phone still shows
+            WebResourceResponse off = offline(c, path);
+            if (off != null) return off;
+        }
         boolean page = "/".equals(path) || "/index.html".equals(path);
         if (e == null) {
             if (RemoteClient.endpoint(c) == null) return json(403, "Forbidden", "{\"error\":\"not_paired\"}");
+            if (page && RemoteClient.revoked(c)) {
+                Map<String, String> h = new HashMap<>();
+                h.put("Cache-Control", "no-store");
+                return new WebResourceResponse("text/html", "utf-8", 403, "Forbidden", h, new ByteArrayInputStream(revokedHtml(c, false, false).getBytes(StandardCharsets.UTF_8)));
+            }
             if (page) return unreachablePage(c);
             return json(503, "Service Unavailable", "{\"error\":\"unreachable\"}");
         }
@@ -252,6 +261,31 @@ final class RemoteProxy {
         int code = e.status;
         if (code < 200 || code > 599 || (code >= 300 && code < 400)) code = 502;
         return new WebResourceResponse(e.mime, e.enc, code, reason(code), h, new ByteArrayInputStream(e.body == null ? new byte[0] : e.body));
+    }
+
+    private static final java.util.regex.Pattern ALBUM = java.util.regex.Pattern.compile("^/api/album/([0-9a-f]{12})$");
+    private static final java.util.regex.Pattern COVER = java.util.regex.Pattern.compile("^/api/cover/([0-9a-f]{12})$");
+
+    /** The answer from the offline store for a path, or null: downloaded albums, their covers, and a library made of them when nothing else is known. */
+    private static WebResourceResponse offline(Context c, String path) {
+        if (OfflineStore.all(c).isEmpty()) return null;
+        java.util.regex.Matcher m = ALBUM.matcher(path);
+        if (m.matches()) {
+            String js = OfflineStore.albumJsonOffline(c, m.group(1));
+            return js == null ? null : json(200, "OK", js);
+        }
+        m = COVER.matcher(path);
+        if (m.matches()) {
+            byte[] b = OfflineStore.cover(c, m.group(1));
+            if (b == null || b.length == 0) return null;
+            Map<String, String> h = new HashMap<>();
+            h.put("Cache-Control", "no-store");
+            return new WebResourceResponse(b.length > 3 && (b[0] & 255) == 0x89 ? "image/png" : "image/jpeg", null, 200, "OK", h, new ByteArrayInputStream(b));
+        }
+        if ("/api/library".equals(path)) return json(200, "OK", OfflineStore.syntheticLibrary(c));
+        if ("/api/favorites".equals(path) || "/api/history".equals(path) || "/api/folders".equals(path) || "/api/playlists".equals(path)) return json(200, "OK", "[]");
+        if ("/api/tracks".equals(path)) return json(200, "OK", "{\"tracks\":[]}");
+        return null;
     }
 
     private static String reason(int code) {
@@ -276,9 +310,53 @@ final class RemoteProxy {
         return "<!doctype html><html><head><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\">"
                 + "<style>body{margin:0;background:#0e0f12;color:#f6f3ee;font:16px system-ui,sans-serif;display:flex;min-height:100vh;align-items:center;justify-content:center;text-align:center}"
                 + "div{max-width:320px;padding:24px}h1{font-size:20px;margin:0 0 8px}p{color:#aaa;margin:0 0 20px}p.hint{color:#e8c98a;font-size:14px}"
-                + "button{font:inherit;color:#0e0f12;background:#9db8e8;border:0;border-radius:999px;padding:10px 22px}</style></head><body><div>"
+                + "button{font:inherit;color:#0e0f12;background:#9db8e8;border:0;border-radius:999px;padding:10px 22px}button.o{background:#333;color:#f6f3ee;margin:4px}</style></head><body><div>"
                 + "<h1>" + esc(c.getString(R.string.remote_unreachable_title)) + "</h1><p>" + esc(c.getString(R.string.remote_unreachable_text)) + "</p>" + hint
-                + "<button onclick=\"" + (retryByApp ? "OppoMusic.retry()" : "location.reload()") + "\">" + esc(c.getString(R.string.remote_retry)) + "</button></div></body></html>";
+                + "<button onclick=\"" + (retryByApp ? "OppoMusic.retry()" : "location.reload()") + "\">" + esc(c.getString(R.string.remote_retry)) + "</button>"
+                + (OfflineStore.all(c).isEmpty() ? "" : " <button style=\"background:#333;color:#f6f3ee\" onclick=\"OppoMusic.openDownloads()\">" + esc(c.getString(R.string.downloads_button)) + "</button>")
+                + "</div></body></html>";
+    }
+
+    /** Under every native problem page: the short diagnostic (mode and why, version, addresses and their last error) and the button that copies it. The same text is queued to reach the server. */
+    static String diagBlock(Context c, String problem) {
+        String text = Diag.shortText(c, problem);
+        Diag.queue(c, Diag.report(c, problem));
+        new Thread(() -> Diag.flushQueued(c.getApplicationContext()), "diag-flush").start();      // the plain port answers at home even when the paired connection does not
+        return "<details style=\"margin-top:14px;text-align:left\"><summary style=\"color:#aaa;font-size:13px;cursor:pointer\">" + esc(c.getString(R.string.diag_details)) + "</summary>"
+                + "<pre style=\"white-space:pre-wrap;word-break:break-all;font-size:11px;color:#bbb;max-height:40vh;overflow:auto\">" + esc(text) + "</pre></details>"
+                + "<button class=o onclick=\"OppoMusic.copyDiag()\">" + esc(c.getString(R.string.diag_copy)) + "</button>";
+    }
+
+    /** Anything the app could not do at start (an exception, a page that never came): says why, with a way to try again. Never a blank screen. */
+    static String errorHtml(Context c, String why) {
+        return shell("<h1>" + esc(c.getString(R.string.problem_title)) + "</h1><p>" + esc(why) + "</p>"
+                + "<button onclick=\"OppoMusic.retry()\">" + esc(c.getString(R.string.remote_retry)) + "</button>"
+                + (OfflineStore.all(c).isEmpty() ? "" : "<button class=o onclick=\"OppoMusic.openDownloads()\">" + esc(c.getString(R.string.downloads_button)) + "</button>")
+                + diagBlock(c, why));
+    }
+
+    private static String shell(String inner) {
+        return "<!doctype html><html><head><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\">"
+                + "<style>body{margin:0;background:#0e0f12;color:#f6f3ee;font:16px system-ui,sans-serif;display:flex;min-height:100vh;align-items:center;justify-content:center;text-align:center}"
+                + "div{max-width:320px;padding:24px}h1{font-size:20px;margin:0 0 8px}p{color:#aaa;margin:0 0 20px}"
+                + "button{font:inherit;color:#0e0f12;background:#9db8e8;border:0;border-radius:999px;padding:10px 22px;margin:4px}button.o{background:#333;color:#f6f3ee}</style></head><body><div>"
+                + inner + "</div></body></html>";
+    }
+
+    /** The server refused this phone (revoked). At home (homeReachable) the button opens the home page, where it can be paired again. */
+    static String revokedHtml(Context c, boolean homeReachable, boolean retryByApp) {
+        return shell("<h1>" + esc(c.getString(R.string.remote_revoked_title)) + "</h1><p>" + esc(c.getString(R.string.remote_revoked_text)) + "</p>"
+                + (homeReachable ? "<button onclick=\"OppoMusic.pairAgain()\">" + esc(c.getString(R.string.remote_pair_again)) + "</button>"
+                : "<button onclick=\"" + (retryByApp ? "OppoMusic.retry()" : "location.reload()") + "\">" + esc(c.getString(R.string.remote_retry)) + "</button>")
+                + (OfflineStore.all(c).isEmpty() ? "" : "<button class=o onclick=\"OppoMusic.openDownloads()\">" + esc(c.getString(R.string.downloads_button)) + "</button>")
+                + diagBlock(c, "revoked"));
+    }
+
+    /** Never paired and the home server is not reachable: say what to do, not "server unreachable". */
+    static String notPairedHtml(Context c) {
+        return shell("<h1>" + esc(c.getString(R.string.remote_not_paired_title)) + "</h1><p>" + esc(c.getString(R.string.remote_not_paired_text)) + "</p>"
+                + "<button onclick=\"OppoMusic.retry()\">" + esc(c.getString(R.string.remote_retry)) + "</button>"
+                + "<button class=o onclick=\"OppoMusic.changeServer()\">" + esc(c.getString(R.string.remote_server_address)) + "</button>" + diagBlock(c, "not paired"));
     }
 
     /** The page itself could not be fetched and no copy exists: a small page that says so and tries again on a tap. */

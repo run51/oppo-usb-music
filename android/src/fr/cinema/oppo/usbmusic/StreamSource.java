@@ -24,7 +24,10 @@ final class StreamSource extends MediaDataSource {
     static final class Failure extends IOException {
         final int status;
         final int retryAfterSec;
+        String alt = "";               // a lossy version of the same station the server knows (a hint only: never switched to by itself)
+        String error = "";             // the server's {"error": ...} when the body said one ("station_refused" for a station that turns the relay away)
         Failure(String msg, int status, int retryAfterSec) { super(msg); this.status = status; this.retryAfterSec = retryAfterSec; }
+        Failure error(String e) { this.error = e == null ? "" : e; return this; }
         /** A refusal that asking again will not change (a missing track, a SACD, a revoked phone). */
         boolean fatal() { return status == 404 || status == 409 || status == 403 || status == 400 || status == 410; }
     }
@@ -35,6 +38,7 @@ final class StreamSource extends MediaDataSource {
 
     private final Context ctx;
     private final String album, key, level;
+    private final String relayPath;                // a live station relayed by the server (GET /r/v1/radio/stream/<id>): no key, no seeking, no download
     private final long startMs;
     private BlockReader blocks;
     private SeqBuffer seq;
@@ -47,6 +51,8 @@ final class StreamSource extends MediaDataSource {
     private final PlaybackLevels.Gauge gauge = new PlaybackLevels.Gauge(15000);
     private long durationMs;
     private volatile boolean closed;
+    private java.io.RandomAccessFile local;       // a downloaded file: read from the phone, no server
+    private long localSize;
 
     StreamSource(Context ctx, String album, String key, long startMs, String level) {
         this.ctx = ctx.getApplicationContext();
@@ -54,9 +60,23 @@ final class StreamSource extends MediaDataSource {
         this.key = key;
         this.startMs = startMs;
         this.level = PlaybackLevels.valid(level) ? level : "orig";
+        this.relayPath = null;
     }
 
-    private String path() { return RemotePaths.stream(album, key, startMs, level); }
+    /** A live station relayed by the server at a level (MP3 for Balanced and Bandwidth, FLAC / WAV / MP3 320 otherwise). */
+    StreamSource(Context ctx, String stationId, String level) { this(ctx, stationId, level, RadioQueue.LIVE_FLAC); }
+
+    /** live: the format asked for (RadioQueue.LIVE_*): "" the first choice, "wav", "lossy" (MP3 320) when the phone's player did not start the one before. */
+    StreamSource(Context ctx, String stationId, String level, String live) {
+        this.ctx = ctx.getApplicationContext();
+        this.album = "";
+        this.key = "";
+        this.startMs = 0;
+        this.level = PlaybackLevels.valid(level) ? level : "balanced";
+        this.relayPath = RadioQueue.relayPath(stationId, this.level, live);
+    }
+
+    private String path() { return relayPath != null ? relayPath : RemotePaths.stream(album, key, startMs, level); }
 
     String level() { return level; }
     String servedLevel() { return servedLevel; }
@@ -73,7 +93,8 @@ final class StreamSource extends MediaDataSource {
     /** Measured throughput of this source (bits a second, over the time the network was waited on), 0 when unknown. */
     double bps() { return gauge.bps(android.os.SystemClock.elapsedRealtime()); }
 
-    boolean seekable() { return blocks != null; }
+    boolean seekable() { return blocks != null || local != null; }
+    boolean offline() { return local != null; }
     long offsetMs() { return offsetMs; }
     long durationMs() { return durationMs; }
     String format() { return format; }
@@ -81,6 +102,12 @@ final class StreamSource extends MediaDataSource {
     int bits() { return bits; }
     int channels() { return channels; }
     String delivered() { return delivered; }
+
+    private InputStream liveIn;
+    private String liveType = "";
+    /** A relayed station: the bytes as they come (no buffer, no size), for the loopback server. Null for everything else. */
+    InputStream liveStream() { return liveIn; }
+    String liveType() { return liveType; }
 
     private void readHeaders(HttpsURLConnection h) {
         format = nz(h.getHeaderField("X-Source-Format"));
@@ -111,20 +138,34 @@ final class StreamSource extends MediaDataSource {
 
     private static Failure failure(HttpsURLConnection h, int code) {
         int retry = num(h.getHeaderField("Retry-After"));
-        try { RemoteClient.body(h, 4096); } catch (IOException ignored) { /* the status is what matters */ }
-        return new Failure("http_" + code, code, retry);
+        String err = "", alt = "";
+        try { String b = new String(RemoteClient.body(h, 4096), "UTF-8"); err = RadioQueue.errorOf(b); alt = RadioQueue.altOf(b); } catch (IOException ignored) { /* the status is what matters */ }
+        Failure f = new Failure("http_" + code, code, retry).error(err);
+        f.alt = alt;
+        return f;
     }
 
     /** First request. Blocking. Throws Failure (status 0: the network). */
     void open() throws IOException {
+        java.io.File lf = relayPath != null ? null : OfflineStore.file(ctx, album, key);          // downloaded: played from the file, whatever the level and the network
+        if (lf != null) {
+            try { openLocal(lf, OfflineStore.find(ctx, album, key)); return; }
+            catch (IOException | RuntimeException e) { Diag.record("offline file " + album + "/" + key + ": " + e); local = null; }
+        }
         String path = path();
         HttpsURLConnection h;
         try {
             long t0 = android.os.SystemClock.elapsedRealtime();
-            h = RemoteClient.request(ctx, "GET", path, new String[] { "Range", "bytes=0-" + (BLOCK - 1) }, null, 6000, 95000);        // a SACD can take a while to start
+            h = RemoteClient.request(ctx, "GET", path, relayPath != null ? null : new String[] { "Range", "bytes=0-" + (BLOCK - 1) }, null, 6000, relayPath != null ? 25000 : 95000);        // a SACD can take a while to start
             int code = h.getResponseCode();
             if (code != 200 && code != 206) throw failure(h, code);
             readHeaders(h);
+            if (relayPath != null) {                                  // live: handed on as it is (see LiveLoopback), never a data source of unknown size
+                liveType = nz(h.getContentType());
+                seqConn = h;
+                liveIn = new TimedStream(h.getInputStream(), gauge);
+                return;
+            }
             String range = h.getHeaderField("Content-Range");
             Matcher m = range == null ? null : RANGE.matcher(range);
             if (code == 206 && m != null && m.find()) {
@@ -154,6 +195,34 @@ final class StreamSource extends MediaDataSource {
             Diag.error("open " + path, e);
             throw new Failure("bad_answer", 0, 0);
         }
+    }
+
+    private void openLocal(java.io.File f, OfflineStore.Entry e) throws IOException {
+        local = new java.io.RandomAccessFile(f, "r");
+        localSize = local.length();
+        offsetMs = 0;
+        durationMs = Math.round(e.duration * 1000);
+        cache = "offline";
+        servedLevel = e.level;
+        try {
+            if (!e.source.isEmpty()) {
+                org.json.JSONObject s = new org.json.JSONObject(e.source);
+                String fmt = s.optString("fmt", "");
+                format = fmt.equals("dst") || fmt.equals("dsd") ? "SACD" : fmt.toUpperCase(java.util.Locale.ROOT);
+                rate = s.optInt("rate"); bits = s.optInt("bits"); channels = s.optInt("ch"); area = s.optString("area", "");
+                dst = fmt.equals("dst");
+            }
+            if (!e.delivered.isEmpty()) {
+                org.json.JSONObject d = new org.json.JSONObject(e.delivered);
+                delivered = d.optString("codec", "");
+                dRate = d.optInt("rate"); dBits = d.optInt("bits"); dChannels = d.optInt("ch"); dBitrate = d.optInt("br");
+                org.json.JSONArray st = d.optJSONArray("steps");
+                StringBuilder sb = new StringBuilder();
+                for (int i = 0; st != null && i < st.length(); i++) sb.append(i > 0 ? "," : "").append(st.optString(i));
+                steps = sb.toString();
+                downmix = steps.contains("downmix") ? "itu775" : "none";
+            }
+        } catch (org.json.JSONException ignored) { /* the labels stay empty */ }
     }
 
     /** Where the stream the server sent starts, in ms: its X-Start (a conversion at t), 0 when it has none (an original). */
@@ -214,6 +283,13 @@ final class StreamSource extends MediaDataSource {
     public int readAt(long position, byte[] buffer, int offset, int size) throws IOException {
         if (closed) throw new IOException("closed");
         try {
+            if (local != null) {
+                synchronized (local) {
+                    if (position >= localSize) return -1;
+                    local.seek(position);
+                    return local.read(buffer, offset, (int) Math.min(size, localSize - position));
+                }
+            }
             if (blocks != null) return blocks.readAt(position, buffer, offset, size);
             if (seq != null) return seq.readAt(position, buffer, offset, size);
         } catch (IOException e) {
@@ -225,7 +301,7 @@ final class StreamSource extends MediaDataSource {
 
     @Override
     public long getSize() {
-        return blocks != null ? blocks.size() : -1;
+        return local != null ? localSize : blocks != null ? blocks.size() : -1;
     }
 
     /** Bytes held in advance by a converted stream (a hint of how long the network can fail). */
@@ -238,6 +314,7 @@ final class StreamSource extends MediaDataSource {
     @Override
     public void close() {
         closed = true;
+        try { if (local != null) local.close(); } catch (Throwable ignored) { /* closing */ }
         try { if (blocks != null) blocks.close(); } catch (Throwable ignored) { /* closing */ }
         try { if (seq != null) seq.close(); } catch (Throwable ignored) { /* closing */ }
         final HttpsURLConnection c = seqConn;

@@ -570,6 +570,8 @@ input[type="range"]:disabled { opacity: .4; }
 .lyrics { position: relative; width: 100%; height: min(50vh, 440px); overflow-y: auto; margin: 0 0 16px; padding: 18vh 6px; scrollbar-width: none;
   -webkit-mask-image: linear-gradient(transparent, #000 14%, #000 82%, transparent); mask-image: linear-gradient(transparent, #000 14%, #000 82%, transparent); }
 .lyrics::-webkit-scrollbar { display: none; }
+[data-rnp][hidden], .np-tools .tool[hidden] { display: none !important; }
+.lyrics.under { height: min(30vh, 260px); padding: 8vh 6px; margin: 0 0 12px; }
 .ly-line { padding: 7px 0; font: 700 21px/1.32 var(--font-display); letter-spacing: -.02em; color: var(--muted); cursor: pointer; transition: color .3s, opacity .3s; opacity: .5; }
 .ly-line.on { color: var(--text); opacity: 1; }
 .ly-plain { white-space: pre-line; line-height: 1.75; font-size: 16px; }
@@ -1118,12 +1120,35 @@ html.remote .side-h, html.remote #side-device, html.remote #home-dev, html.remot
 html.remote.nofav [data-fav-album], html.remote a[href^="#/edit"], html.remote a[href^="#/artist-edit"], html.remote .note-line button { display: none !important; }
 .trow.na, .lrow.na { opacity: .5; cursor: default; }
 .trow.na:hover { background: none; }
+.dl-badge { display: none; margin-left: 8px; color: var(--accent); align-items: center; }
+.dl-badge svg { width: 14px; height: 14px; fill: currentColor; }
+.trow[data-dl] .dl-badge { display: inline-flex; }
+.trow[data-dl=smart] .dl-badge { opacity: .55; }
+.acard { position: relative; }
+.dl-tile { position: absolute; top: 6px; right: 6px; z-index: 2; display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 50%; background: rgba(0, 0, 0, .62); color: var(--accent); pointer-events: none; }
+.dl-tile svg { width: 14px; height: 14px; fill: currentColor; }
+.dl-tile.part { color: var(--faint); }
+.trow[data-dl] .dl-badge, .lrow[data-dl] .dl-badge { display: inline-flex; }
+.lrow .dl-badge { margin-left: 6px; }
+.dl-cap { font-size: 12.5px; color: var(--faint); align-self: center; flex-basis: 100%; text-align: center; min-height: 1em; }
+.round.on, .tool.on { color: var(--accent); }
+html.offline .dl-no { opacity: .38; }
+.rq-list { margin-top: 14px; }
+.rq-row { display: flex; align-items: center; gap: 6px; padding: 4px 6px; border-radius: 10px; }
+.rq-row.cur { background: var(--tint-2); }
+.rq-row .rq-go { flex: 1; min-width: 0; text-align: left; background: none; border: 0; color: inherit; font: inherit; padding: 8px 4px; cursor: pointer; }
+.rq-row .rq-go b { display: block; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rq-row .rq-go small { display: block; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rq-row .rq-act { background: none; border: 0; color: var(--muted); width: 34px; height: 34px; border-radius: 50%; cursor: pointer; font-size: 16px; }
+.rq-row .rq-act:disabled { opacity: .25; cursor: default; }
 .sigpath { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px; margin: 14px auto 0; max-width: 420px; }
 .sigpath .step { display: flex; flex-direction: column; align-items: center; gap: 1px; padding: 7px 11px; border-radius: 12px; border: 1px solid var(--line); background: rgba(255, 255, 255, .05); min-width: 0; }
 .sigpath .step small { font: 500 9.5px var(--font-spec); letter-spacing: .1em; text-transform: uppercase; color: var(--faint); }
 .sigpath .step b { font-weight: 600; font-size: 13px; text-align: center; }
 .sigpath .step.warn { border-color: rgba(230, 207, 134, .5); }
 .sigpath .arr { color: var(--faint); }
+.sigpath .pair { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; }
+.sigpath .step { max-width: 100%; overflow-wrap: anywhere; }
 .rp-note { margin: 10px 0 0; text-align: center; color: var(--muted); font-size: 13px; }
 .rp-note.err { color: var(--dr-mid); }
 </style>
@@ -1241,13 +1266,13 @@ html.remote.nofav [data-fav-album], html.remote a[href^="#/edit"], html.remote a
       starting_remote: 'Starting on this phone…', remote_badge: 'Remote', remote_offline: 'Server unreachable', err_unreachable: 'Server unreachable. Check the connection (Wi-Fi, mobile data, VPN).',
       err_remote_unavailable: 'Available at home.', err_not_paired: 'This phone is no longer paired.',
       na_sacd: 'This server cannot convert SACD (ffmpeg with DSD needed)', na_generic: 'Not available away from home', rp_nothing: 'Nothing is playing on this phone.',
-      rp_source: 'Source', rp_server: 'Server', rp_phone: 'Phone', rp_original: 'Original', rp_converted: 'Converted to stereo FLAC', rp_phone_name: 'Phone',
+      rp_source: 'Source', rp_server: 'Server', rp_delivered: 'Delivered', rp_process: 'Processing', rp_phone: 'Phone', rp_original: 'Original', rp_converted: 'Converted to stereo FLAC', rp_phone_name: 'Phone',
       ph_play: 'Playback', ph_auto: 'Automatically pick the best quality', ph_auto_help: 'The setting for the network in use is a ceiling: the quality steps down for the next track when the connection cannot keep up, and comes back up later.',
       ph_wifi: 'On Wi-Fi', ph_mobile: 'On mobile data', ph_mobile_help: 'A Wi-Fi that is metered (a phone’s hotspot) counts as mobile data.', ph_more: 'More levels',
       ph_now: 'Now: {0} on {1}', ph_net_wifi: 'Wi-Fi', ph_net_mobile: 'mobile data', ph_stepped: 'Automatic lowered it to {0} ({1})',
       lv_orig: 'Original', lv_cd: 'CD quality', lv_balanced: 'Balanced (Opus 320)', lv_bandwidth: 'Bandwidth saver', lv_hires96: 'Hi-Res up to 96 kHz',
       lv_orig_d: 'as stored; SACD and DSD as 24-bit FLAC', lv_cd_d: 'FLAC 16-bit', lv_balanced_d: 'Opus 320 kbit/s', lv_bandwidth_d: 'Opus 96 kbit/s', lv_hires96_d: 'FLAC up to 24-bit/96 kHz',
-      rp_sacd: 'SACD', rp_stereo: 'stereo', rp_downmix: 'stereo downmix', rp_dither: 'dither', rp_pcm: 'PCM', rp_cached: 'from the server’s cache', rp_live: 'converted as it plays',
+      rp_sacd: 'SACD', rp_stereo: 'stereo', rp_downmix: 'stereo downmix', rp_dither: 'dither', rp_pcm: 'PCM', rp_cached: 'from the server’s cache', rp_live: 'converted as it plays', rp_live_fb: 'this phone could not play the live {0}: sent as {1}',
       rp_slow: 'The SACD decodes at {0}× real time: playback waited for a buffer.', rp_auto_bps: 'connection at {0} Mbit/s', rp_auto_underrun: 'the player ran dry',
       rp_route_speaker: 'speaker', rp_route_earpiece: 'earpiece', rp_route_wired: 'wired headphones', rp_route_bluetooth: 'Bluetooth', rp_route_usb: 'USB', rp_route_other: 'audio output',
       rp_mix: 'Android mixes at {0} kHz', rp_got: '{0} Mbit/s received',
@@ -1278,7 +1303,7 @@ html.remote.nofav [data-fav-album], html.remote a[href^="#/edit"], html.remote a
       rm_pair_web: 'To pair a phone, open this page in the OPPO USB Music Android app, on the home Wi-Fi.', rm_pair_open: 'Pairing window open: {0}',
       rm_pair_last: '✔ {0} paired from {1}.', rm_paired_ok: '{0} is paired.', rm_pair_fail: 'Pairing failed: {0}',
       rm_devices: 'Paired phones', rm_no_devices: 'No paired phone.', rm_seen: 'last seen {0}', rm_live: 'connected', rm_rename: 'Rename', rm_ok: 'OK',
-      rm_revoke: 'Revoke', rm_revoke_confirm: 'Revoke "{0}"? It will no longer reach the server.', rm_revoked: 'Revoked.',
+      rm_revoke: 'Revoke', rm_revoke_confirm: 'Revoke "{0}" (paired on {1})? It will no longer reach the server.', rm_this_phone: 'this phone', rm_paired_on: 'paired on {0}', rm_seen_on: 'last seen {0}', rm_revoked: 'Revoked.',
       rm_pin: 'Admin code', rm_pin_help: 'Optional. A code of 4 characters or more protects this panel (switching on and off, pairing, revoking); 5 wrong tries lock it for 15 minutes.',
       rm_pin_new: 'New code', rm_pin_set: 'Set the code', rm_pin_change: 'Change the code', rm_pin_clear: 'Remove the code', rm_pin_is_set: '✔ A code protects this panel.', rm_pin_saved: 'Code saved.',
       rm_locked: 'This panel is protected by a code.', rm_locked_recover: 'Forgotten the code? Delete the file remote/admin.json in the server\'s data folder (this needs access to the server itself), then reload this page.', rm_unlock: 'Unlock', rm_pin_ph: 'Code', rm_locked_for: 'Too many tries: locked, try again in {0} min.',
@@ -1375,13 +1400,13 @@ html.remote.nofav [data-fav-album], html.remote a[href^="#/edit"], html.remote a
       starting_remote: 'Lancement sur ce téléphone…', remote_badge: 'À distance', remote_offline: 'Serveur injoignable', err_unreachable: 'Serveur injoignable. Vérifiez la connexion (Wi-Fi, données mobiles, VPN).',
       err_remote_unavailable: 'Disponible à la maison.', err_not_paired: 'Ce téléphone n’est plus appairé.',
       na_sacd: 'Ce serveur ne peut pas convertir les SACD (ffmpeg avec DSD requis)', na_generic: 'Indisponible hors de la maison', rp_nothing: 'Rien en lecture sur ce téléphone.',
-      rp_source: 'Source', rp_server: 'Serveur', rp_phone: 'Téléphone', rp_original: 'Original', rp_converted: 'Converti en FLAC stéréo', rp_phone_name: 'Téléphone',
+      rp_source: 'Source', rp_server: 'Serveur', rp_delivered: 'Livré', rp_process: 'Traitement', rp_phone: 'Téléphone', rp_original: 'Original', rp_converted: 'Converti en FLAC stéréo', rp_phone_name: 'Téléphone',
       ph_play: 'Lecture', ph_auto: 'Choisir automatiquement la meilleure qualité', ph_auto_help: 'Le réglage du réseau utilisé est un plafond : la qualité baisse pour le titre suivant quand la connexion ne suit pas, puis remonte plus tard.',
       ph_wifi: 'En Wi-Fi', ph_mobile: 'En données mobiles', ph_mobile_help: 'Un Wi-Fi facturé à l’usage (le partage de connexion d’un téléphone) compte comme des données mobiles.', ph_more: 'Autres niveaux',
       ph_now: 'Maintenant : {0} en {1}', ph_net_wifi: 'Wi-Fi', ph_net_mobile: 'données mobiles', ph_stepped: 'Abaissée par Automatique à {0} ({1})',
       lv_orig: 'Original', lv_cd: 'Qualité CD', lv_balanced: 'Équilibré (Opus 320)', lv_bandwidth: 'Économie de débit', lv_hires96: 'Hi-Res jusqu’à 96 kHz',
       lv_orig_d: 'tel que stocké ; SACD et DSD en FLAC 24 bits', lv_cd_d: 'FLAC 16 bits', lv_balanced_d: 'Opus 320 kbit/s', lv_bandwidth_d: 'Opus 96 kbit/s', lv_hires96_d: 'FLAC jusqu’à 24 bits/96 kHz',
-      rp_sacd: 'SACD', rp_stereo: 'stéréo', rp_downmix: 'downmix stéréo', rp_dither: 'dither', rp_pcm: 'PCM', rp_cached: 'depuis le cache du serveur', rp_live: 'converti pendant la lecture',
+      rp_sacd: 'SACD', rp_stereo: 'stéréo', rp_downmix: 'downmix stéréo', rp_dither: 'dither', rp_pcm: 'PCM', rp_cached: 'depuis le cache du serveur', rp_live: 'converti pendant la lecture', rp_live_fb: 'ce téléphone n’a pas pu lire le direct en {0} : envoyé en {1}',
       rp_slow: 'Le SACD se décode à {0}× le temps réel : la lecture a attendu une réserve.', rp_auto_bps: 'connexion à {0} Mbit/s', rp_auto_underrun: 'la lecture a manqué de données',
       rp_route_speaker: 'haut-parleur', rp_route_earpiece: 'écouteur', rp_route_wired: 'casque filaire', rp_route_bluetooth: 'Bluetooth', rp_route_usb: 'USB', rp_route_other: 'sortie audio',
       rp_mix: 'Android mixe à {0} kHz', rp_got: '{0} Mbit/s reçus',
@@ -1412,7 +1437,7 @@ html.remote.nofav [data-fav-album], html.remote a[href^="#/edit"], html.remote a
       rm_pair_web: 'Pour appairer un téléphone, ouvrez cette page dans l’application Android OPPO USB Music, sur le Wi-Fi de la maison.', rm_pair_open: 'Fenêtre d’appairage ouverte : {0}',
       rm_pair_last: '✔ {0} appairé depuis {1}.', rm_paired_ok: '{0} est appairé.', rm_pair_fail: 'Échec de l’appairage : {0}',
       rm_devices: 'Téléphones appairés', rm_no_devices: 'Aucun téléphone appairé.', rm_seen: 'vu {0}', rm_live: 'connecté', rm_rename: 'Renommer', rm_ok: 'OK',
-      rm_revoke: 'Révoquer', rm_revoke_confirm: 'Révoquer « {0} » ? Il ne pourra plus joindre le serveur.', rm_revoked: 'Révoqué.',
+      rm_revoke: 'Révoquer', rm_revoke_confirm: 'Révoquer « {0} » (appairé le {1}) ? Il ne pourra plus joindre le serveur.', rm_this_phone: 'ce téléphone', rm_paired_on: 'appairé le {0}', rm_seen_on: 'vu le {0}', rm_revoked: 'Révoqué.',
       rm_pin: 'Code d’administration', rm_pin_help: 'Facultatif. Un code d’au moins 4 caractères protège ce panneau (activation, appairage, révocation) ; 5 essais faux le bloquent 15 minutes.',
       rm_pin_new: 'Nouveau code', rm_pin_set: 'Définir le code', rm_pin_change: 'Changer le code', rm_pin_clear: 'Supprimer le code', rm_pin_is_set: '✔ Un code protège ce panneau.', rm_pin_saved: 'Code enregistré.',
       rm_locked: 'Ce panneau est protégé par un code.', rm_locked_recover: 'Code oublié ? Supprimez le fichier remote/admin.json dans le dossier de données du serveur (il faut accéder au serveur lui-même), puis rechargez cette page.', rm_unlock: 'Déverrouiller', rm_pin_ph: 'Code', rm_locked_for: 'Trop d’essais : bloqué, réessayez dans {0} min.',
@@ -1737,6 +1762,80 @@ html.remote.nofav [data-fav-album], html.remote a[href^="#/edit"], html.remote a
     ch_r_start: 'Démarrage', ch_dst: 'DST → DSD, sans perte', ch_wait: 'dont {0} s d’attente du pilote audio', ch_reencoded: 'ré-encodé',
     ch_spdif_dsd: 'le DSD ne passe pas en S/PDIF'
   });
+  Object.assign(I18N.en, {
+    rq_next_done: "Playing next",
+    rq_end_done: "Added to the queue",
+    rq_queue: "Queue",
+    rq_empty: "The queue is empty.",
+    rq_remove: "Remove from the queue",
+    rq_up: "Move up",
+    rq_down: "Move down",
+    rq_shuffle: "Shuffle what comes next",
+    rq_shuffled: "Queue shuffled",
+    rq_repeat_off: "Repeat: off",
+    rq_repeat_all: "Repeat: the whole queue",
+    rq_repeat_one: "Repeat: this track",
+    dl_btn: "Download",
+    dl_btn_remove: "Remove download",
+    dl_started: "Download started",
+    dl_removed: "Download removed",
+    dl_busy: "Downloading… {0} %",
+    dl_waiting: "Waiting to download…",
+    dl_done: "Downloaded ({0})",
+    dl_done_smart: "Smart download ({0})",
+    dl_keep: "Keep on this phone",
+    dl_kept: "Kept on this phone",
+    dl_open: "Open the downloads manager",
+    dl_badge: "Downloaded", nav_downloaded: "Downloaded", dl_filter: "Downloaded only", dl_tile_full: "Downloaded", dl_tile_part: "Partly downloaded ({0} of {1} tracks)",
+    dl_none: "Nothing downloaded yet.", dl_manage: "Manage downloads", dl_home_n: "{0} on this phone",
+    dl_summary: "{0} used of {1} allowed",
+    dl_e_limit: "Storage limit reached.",
+    dl_e_space: "Not enough free space.",
+    dl_e_wifi: "Waiting for Wi-Fi.",
+    dl_e_network: "Server unreachable: it will resume.",
+    dl_e_sha: "A file arrived damaged.",
+    dl_e_other: "Download problem.",
+    off_unavailable: "Needs the server (not downloaded).",
+    ph_app_version: "App",
+    ph_server_version: "Server version"
+  });
+  Object.assign(I18N.fr, {
+    rq_next_done: "À suivre",
+    rq_end_done: "Ajouté à la file",
+    rq_queue: "File d’attente",
+    rq_empty: "La file d’attente est vide.",
+    rq_remove: "Retirer de la file",
+    rq_up: "Monter",
+    rq_down: "Descendre",
+    rq_shuffle: "Mélanger la suite",
+    rq_shuffled: "File mélangée",
+    rq_repeat_off: "Répéter : non",
+    rq_repeat_all: "Répéter : toute la file",
+    rq_repeat_one: "Répéter : ce titre",
+    dl_btn: "Télécharger",
+    dl_btn_remove: "Supprimer le téléchargement",
+    dl_started: "Téléchargement lancé",
+    dl_removed: "Téléchargement supprimé",
+    dl_busy: "Téléchargement… {0} %",
+    dl_waiting: "En attente de téléchargement…",
+    dl_done: "Téléchargé ({0})",
+    dl_done_smart: "Téléchargement intelligent ({0})",
+    dl_keep: "Garder sur ce téléphone",
+    dl_kept: "Gardé sur ce téléphone",
+    dl_open: "Ouvrir le gestionnaire de téléchargements",
+    dl_badge: "Téléchargé", nav_downloaded: "Téléchargés", dl_filter: "Téléchargés seulement", dl_tile_full: "Téléchargé", dl_tile_part: "Partiellement téléchargé ({0} titres sur {1})",
+    dl_none: "Rien de téléchargé pour l'instant.", dl_manage: "Gérer les téléchargements", dl_home_n: "{0} sur ce téléphone",
+    dl_summary: "{0} utilisés sur {1} autorisés",
+    dl_e_limit: "Limite de stockage atteinte.",
+    dl_e_space: "Pas assez d’espace libre.",
+    dl_e_wifi: "En attente du Wi-Fi.",
+    dl_e_network: "Serveur injoignable : reprise dès que possible.",
+    dl_e_sha: "Un fichier est arrivé abîmé.",
+    dl_e_other: "Problème de téléchargement.",
+    off_unavailable: "Nécessite le serveur (non téléchargé).",
+    ph_app_version: "Appli",
+    ph_server_version: "Version du serveur"
+  });
   function t(key) {
     // with the Raspberry Pi the texts that name the OPPO as the player have a variant of their own (key + '_pi')
     if (typeof LIB !== 'undefined' && LIB && LIB.pi && I18N.en[key + '_pi'] !== undefined) key += '_pi';
@@ -1756,6 +1855,12 @@ html.remote.nofav [data-fav-album], html.remote a[href^="#/edit"], html.remote a
   var REMOTE_FAV = false;       // the app can send a heart to the server (an older app cannot: no heart then)
   try { REMOTE_FAV = REMOTE && typeof OppoMusic.favorite === 'function'; } catch (e) { REMOTE_FAV = false; }
   if (REMOTE) document.documentElement.classList.add('remote');
+  var REMOTE_Q = false, REMOTE_DL = false;      // the app's queue edits and downloads (an older app has neither: those items are not shown)
+  try { REMOTE_Q = REMOTE && typeof OppoMusic.queueAdd === 'function' && typeof OppoMusic.queueEdit === 'function' && typeof OppoMusic.localQueue === 'function'; } catch (e) { REMOTE_Q = false; }
+  try { REMOTE_DL = REMOTE && typeof OppoMusic.download === 'function' && typeof OppoMusic.downloadState === 'function'; } catch (e) { REMOTE_DL = false; }
+  // More items for the phone's menus (album, track row, now playing): each entry is function (ctx) returning one item (mItem(...)),
+  // an array of items or null; ctx = { kind: 'album' | 'track' | 'now', albumId, req, title }. Only what works away from home belongs here.
+  var REMOTE_MENU_EXTRA = [];
   if (REMOTE && !REMOTE_FAV) document.documentElement.classList.add('nofav');
   var REMOTE_API = /^(library|tracks|favorites|history|folders|playlists|lyrics\?.*|album\/[0-9a-f]{12}(\/info)?|artist\/[0-9a-f]{12}(\/appears-on)?)$/;   // what the remote port serves
   var REMOTE_BLOCK = /^(tidal|radio|remote|source|queue|edit|artist-edit|setup|player-setup|dsp|covers)$/;                              // routes that do not exist away from home
@@ -1861,6 +1966,9 @@ html.remote.nofav [data-fav-album], html.remote a[href^="#/edit"], html.remote a
     source: 'M3 3h18a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2v-4h2v4h18V5H3v4H1V5a2 2 0 0 1 2-2zm8 5 4 4-4 4v-3H1v-2h10V8z',
     playNext: 'M3 10h11v2H3zm0-4h11v2H3zm0 8h7v2H3zm13-1v8l6-4z', add: 'M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z',
     album: 'M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 14.5c-2.49 0-4.5-2.01-4.5-4.5S9.51 7.5 12 7.5s4.5 2.01 4.5 4.5-2.01 4.5-4.5 4.5zm0-5.5c-.55 0-1 .45-1 1s.45 1 1 1 1-.45 1-1-.45-1-1-1z',
+    download: 'M5 20h14v-2H5v2zM19 9h-4V3H9v6H5l7 7 7-7z',
+    dlDone: 'M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 15-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z',
+    trash: 'M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z',
     person: 'M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z',
     drag: 'M11 18c0 1.1-.9 2-2 2s-2-.9-2-2 .9-2 2-2 2 .9 2 2zm-2-8c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0-6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm6 4c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z'
   };
@@ -2014,7 +2122,7 @@ html.remote.nofav [data-fav-album], html.remote a[href^="#/edit"], html.remote a
     if (TRACKS) return Promise.resolve(TRACKS);
     if (!TRACKS_LOADING) TRACKS_LOADING = api('tracks').then(function (r) {
       TRACKS = (r.tracks || []).filter(function (x) { return ALBUMS[x[0]]; }).map(function (x) {
-        return { a: x[0], disc: x[1] < 0 ? null : x[1], n: x[2], t: x[3] || '', c: x[4] || '', d: x[5], k: sortKey(x[3]) };
+        return { a: x[0], disc: x[1] < 0 ? null : x[1], n: x[2], t: x[3] || '', c: x[4] || '', d: x[5], p: x[6], k: sortKey(x[3]) };
       });
       TRACKS_LOADING = null;
       return TRACKS;
@@ -2025,9 +2133,9 @@ html.remote.nofav [data-fav-album], html.remote a[href^="#/edit"], html.remote a
   function load() {
     loadFavorites();
     return api('library').then(function (lib) {
-      var first = !LIB, radioWas = radioOn();
+      var first = !LIB, radioWas = radioOn(), rradioWas = remoteRadioOn();
       LIB = lib; ALBUMS = {}; ARTISTS = {}; COMPOSERS = {}; PERSON = {}; TRACKS = null;
-      if (radioOn() !== radioWas) renderShell();   // the Radio tab comes with the library's answer
+      if (radioOn() !== radioWas || remoteRadioOn() !== rradioWas) renderShell();   // the Radio tab comes with the library's answer
       if (lib.configured === false && !/^#\/?(settings|player-setup|setup)/.test(location.hash)) location.hash = '#/setup';   // the first-setup assistant
       lib.albums.forEach(function (a) { ALBUMS[a.id] = a; });
       lib.artists.forEach(function (a) { ARTISTS[a.id] = a; PERSON[nameKey(a.name)] = a.id; });
@@ -2114,6 +2222,7 @@ html.remote.nofav [data-fav-album], html.remote a[href^="#/edit"], html.remote a
   function albumCard(a, opts) {
     opts = opts || {};
     return menuOn(el('a', { 'class': 'acard', href: '#/album/' + a.id }, [
+      dlTile(a.id),
       coverEl(a.id, a.title, 300, { badge: albumBadge(a), rel: opts.rel ? relDay(a.added) : null }),
       el('span', { 'class': 't', text: a.title }),
       el('span', { 'class': 's', text: opts.noArtist ? String(a.year || '') : a.artist + (a.year ? ' · ' + a.year : '') })
@@ -2170,8 +2279,10 @@ html.remote.nofav [data-fav-album], html.remote a[href^="#/edit"], html.remote a
     TOP = { home: 'nav_home', library: 'nav_library' };
     if (!REMOTE && tidalOn()) TOP.tidal = 'nav_tidal';
     if (!REMOTE && radioOn()) TOP.radio = 'nav_radio';
+    if (REMOTE && LIB && LIB.radio) TOP.radio = 'nav_radio';          // internet radio, played on the phone
     TOP.search = 'nav_search'; if (!REMOTE) TOP.remote = 'nav_remote';
-    var icons = { home: 'home', library: 'library', tidal: 'audio', radio: 'radio', search: 'search', remote: 'remote' };
+    if (REMOTE && REMOTE_DL) TOP.downloaded = 'nav_downloaded';       // what the phone holds: needs no server
+    var icons = { home: 'home', library: 'library', tidal: 'audio', radio: 'radio', search: 'search', remote: 'remote', downloaded: 'dlDone' };
     var links = Object.keys(TOP).map(function (k) { return [k, t(TOP[k]), icons[k]]; });
     $('tabbar').classList.toggle('five', links.length === 5);
     $('tabbar').classList.toggle('six', links.length > 5);
@@ -2217,7 +2328,7 @@ html.remote.nofav [data-fav-album], html.remote a[href^="#/edit"], html.remote a
     VIEW_N++;
     if (stack.length > 1 && stack[stack.length - 2] === raw) stack.pop(); else if (stack[stack.length - 1] !== raw) stack.push(raw);
     var h = raw.split('/');
-    if (REMOTE && REMOTE_BLOCK.test(h[0])) { h = ['']; raw = ''; }     // away from home these pages do not exist: the home page
+    if (REMOTE && REMOTE_BLOCK.test(h[0]) && !(h[0] === 'radio' && !h[1] && LIB && LIB.radio)) { h = ['']; raw = ''; }     // away from home these pages do not exist: the home page
     var main = $('main'); main.textContent = '';
     if (!LIB && h[0] !== 'settings' && h[0] !== 'tidal' && h[0] !== 'player-setup' && h[0] !== 'setup') { main.appendChild(el('div', { 'class': 'empty', text: t('loading') })); return; }
     // former tabs
@@ -2235,6 +2346,7 @@ html.remote.nofav [data-fav-album], html.remote a[href^="#/edit"], html.remote a
     closeSheet();
     if (REMOTE && h[0] === 'settings') { ambient(); viewSettingsRemote(main); }
     else if (REMOTE && h[0] === 'now') viewNowRemote(main);
+    else if (REMOTE && h[0] === 'radio') viewRadioRemote(main);
     else if (h[0] === 'settings') { ambient(); viewSettings(main); }
     else if (h[0] === 'player-setup') { ambient(); viewPlayerSetup(main); }
     else if (h[0] === 'setup') { ambient(); viewSetup(main); }
@@ -2251,6 +2363,7 @@ html.remote.nofav [data-fav-album], html.remote a[href^="#/edit"], html.remote a
         el('a', { 'class': 'btn', id: 'rc-source', href: '#/source' }, [svgIcon('source'), t('src_title')])]));
       viewRemote(main); setTitle(t('remote'));
     }
+    else if (REMOTE && h[0] === 'downloaded') viewDownloaded(main);
     else if (h[0] === 'search') viewSearch(main);
     else if (h[0] === 'library') viewLibrary(main);
     else if (h[0] === 'tidal') viewTidal(main, h);
@@ -2388,6 +2501,22 @@ html.remote.nofav [data-fav-album], html.remote a[href^="#/edit"], html.remote a
     }));
   }
   var RANDOM = null, REDISCOVER = null;
+  // The albums on the phone (full or partial), most recently downloaded first as the app lists them; works with no server
+  function downloadedAlbums() {
+    if (!REMOTE_DL) return [];
+    var have = dlMap(true).albums;
+    return Object.keys(have).map(function (id) { return ALBUMS[id]; }).filter(Boolean);
+  }
+  function viewDownloaded(main) {
+    ambient();
+    setTitle(t('nav_downloaded'));
+    var list = downloadedAlbums();
+    main.appendChild(el('div', { 'class': 'rc-head' }, [el('h1', { 'class': 'page-h display', text: t('nav_downloaded') }),
+      el('button', { 'class': 'btn', type: 'button', 'data-dl-manage': '1', onclick: function () { try { OppoMusic.openDownloads(); } catch (e) { /* older app */ } } }, [svgIcon('dlDone'), t('dl_manage')])]));
+    if (!list.length) { main.appendChild(el('div', { 'class': 'empty', 'data-dl-none': '1', text: t('dl_none') })); return; }
+    list.sort(compareAlbums);
+    main.append(el('div', { style: 'height:12px' }), chunkGrid(list, function (a) { return albumCard(a); }));
+  }
   function viewHome(main) {
     ambient();
     var hour = new Date().getHours();
@@ -2397,6 +2526,10 @@ html.remote.nofav [data-fav-album], html.remote a[href^="#/edit"], html.remote a
       el('h1', { 'class': 'page-h display', text: t(hour < 6 ? 'hello_night' : hour < 12 ? 'hello_morning' : hour < 18 ? 'hello_day' : 'hello_evening') }),
       gear])]), updSlot, box);
     if (!REMOTE) homeUpdate(updSlot, gear);
+    if (REMOTE_DL) {                                         // the albums on the phone, first
+      var held = downloadedAlbums();
+      if (held.length) { var dlSec = el('div', { 'data-dl-home': '1' }); updSlot.after(dlSec); section(dlSec, t('nav_downloaded'), shelfAlbums(held.slice(0, 20)), { action: [t('dl_home_n', held.length), function () { location.hash = '#/downloaded'; }] }); }
+    }
     if (!REMOTE && !/[?&]simuler/.test(location.search)) api('jb/patch').then(function (r) {       // the player patch installed but not running
       if (!r || !r.lost) return;
       updSlot.after(el('div', { 'class': 's-warn' }, [el('span', { text: t('home_patch_lost') }),
@@ -2418,6 +2551,7 @@ html.remote.nofav [data-fav-album], html.remote a[href^="#/edit"], html.remote a
       var s = lastStatus, now = playingAlbum(), tn = !now && tidalPlaying(), last = HISTORY && HISTORY.length ? ALBUMS[HISTORY[0].album] : null;
       var a = now || last;
       resumeBox.textContent = '';
+      if (REMOTE && localActive()) { resumeBox.appendChild(localResumeCard()); return; }       // away from home: what the phone plays, with its live progress
       if (tn) {
         var tal = tn.album || {}, tsrc = tidalCoverUrl(tn);
         var tcard = el('section', { 'class': 'resume' }, [
@@ -2507,20 +2641,21 @@ html.remote.nofav [data-fav-album], html.remote a[href^="#/edit"], html.remote a
     try {
       var f = JSON.parse(localStorage.getItem(FILTER_KEY) || '{}');
       return { fmt: asArr(f.fmt), ch: asArr(f.ch), genre: asArr(f.genre), decade: asArr(f.decade), label: asArr(f.label),
-        dr: f.dr || '', sort: f.sort || 'artist', fav: f.fav || '', hires: f.hires || '', nocover: f.nocover || '' };
-    } catch (e) { return { fmt: [], ch: [], genre: [], decade: [], label: [], dr: '', sort: 'artist', fav: '', hires: '', nocover: '' }; }
+        dr: f.dr || '', sort: f.sort || 'artist', fav: f.fav || '', hires: f.hires || '', nocover: f.nocover || '', dl: f.dl || '' };
+    } catch (e) { return { fmt: [], ch: [], genre: [], decade: [], label: [], dr: '', sort: 'artist', fav: '', hires: '', nocover: '', dl: '' }; }
   })();
   function saveFilter() { try { localStorage.setItem(FILTER_KEY, JSON.stringify(FILTER)); } catch (e) { /* not remembered */ } }
   function toggleFilter(group, value) { var a = FILTER[group], i = a.indexOf(value); if (i >= 0) a.splice(i, 1); else a.push(value); saveFilter(); }
-  function clearFilters() { ['fmt', 'ch', 'genre', 'decade', 'label'].forEach(function (g) { FILTER[g] = []; }); FILTER.dr = ''; FILTER.fav = ''; FILTER.hires = ''; FILTER.nocover = ''; saveFilter(); refresh(); }
+  function clearFilters() { ['fmt', 'ch', 'genre', 'decade', 'label'].forEach(function (g) { FILTER[g] = []; }); FILTER.dr = ''; FILTER.fav = ''; FILTER.hires = ''; FILTER.nocover = ''; FILTER.dl = ''; saveFilter(); refresh(); }
   function inAny(arr, val) { return !arr.length || arr.indexOf(val) >= 0; }
   function passes(a) {
     return inAny(FILTER.fmt, a.format) && (!FILTER.ch.length || (a.layouts || []).some(function (l) { return FILTER.ch.indexOf(l) >= 0; }))
       && (!FILTER.fav || !!FAVS[a.id]) && (!FILTER.hires || !!a.hires) && inAny(FILTER.genre, genreFamily(a.genre))
       && inAny(FILTER.decade, decadeOf(a)) && inAny(FILTER.label, a.label || '')
-      && (!FILTER.dr || (a.dr != null && a.dr >= FILTER.dr)) && (!FILTER.nocover || a.inFolder === false);
+      && (!FILTER.dr || (a.dr != null && a.dr >= FILTER.dr)) && (!FILTER.nocover || a.inFolder === false)
+      && (!FILTER.dl || !REMOTE_DL || !!dlAlbumState(a.id));
   }
-  function activeFilters() { return FILTER.fmt.length + FILTER.ch.length + FILTER.genre.length + FILTER.decade.length + FILTER.label.length + (FILTER.dr ? 1 : 0) + (FILTER.fav ? 1 : 0) + (FILTER.hires ? 1 : 0) + (FILTER.nocover ? 1 : 0); }
+  function activeFilters() { return FILTER.fmt.length + FILTER.ch.length + FILTER.genre.length + FILTER.decade.length + FILTER.label.length + (FILTER.dr ? 1 : 0) + (FILTER.fav ? 1 : 0) + (FILTER.hires ? 1 : 0) + (FILTER.nocover ? 1 : 0) + (FILTER.dl && REMOTE_DL ? 1 : 0); }
   function filtering() { return activeFilters() > 0; }
   var FORMAT_ORDER = ['SACD', 'FLAC', 'DSD'], LAYOUT_ORDER = ['7.1', '6.1', '5.1', '5.0', '4.0', '3.0', '2.0', 'mono'];
   function formatLabel(f) { return f === 'SACD' ? t('f_sacd') : f === 'DSD' ? t('f_dsd') : f === 'MIX' ? t('f_mix') : f; }
@@ -2605,8 +2740,11 @@ html.remote.nofav [data-fav-album], html.remote a[href^="#/edit"], html.remote a
       loadTracks().then(function (all) {
         holder.textContent = '';
         // untitled tracks (some SACDs have no text) go last
-        var ts = all.filter(function (x) { return x.k; }).sort(function (x, y) { return x.k < y.k ? -1 : x.k > y.k ? 1 : 0; }).slice(0, 200);
-        holder.append(el('p', { 'class': 'note', style: 'margin:14px 0 6px', text: t('tracks_note', nf(ts.length), nf(all.length)) }), trackList(ts));
+        var dlOnly = REMOTE_DL && !!FILTER.dl, pool = dlOnly ? all.filter(function (x) { return dlTrackHas(x.a, x.disc, x.n); }) : all;
+        var ts = pool.filter(function (x) { return x.k; }).sort(function (x, y) { return x.k < y.k ? -1 : x.k > y.k ? 1 : 0; }).slice(0, 200);
+        if (REMOTE_DL) holder.append(el('div', { 'class': 'chips-row', role: 'toolbar' }, [el('button', { 'class': 'fchip', type: 'button', 'data-dl-filter': '1', 'aria-pressed': String(dlOnly),
+          onclick: function () { FILTER.dl = dlOnly ? '' : '1'; saveFilter(); refresh(); } }, [svgIcon('dlDone'), t('dl_filter')])]));
+        holder.append(el('p', { 'class': 'note', style: 'margin:14px 0 6px', text: t('tracks_note', nf(ts.length), nf(pool.length)) }), trackList(ts));
         markCurrent();
       }).catch(function (e) { holder.textContent = errText(e); });
     } else body.append.apply(body, albumsBody());
@@ -2713,6 +2851,7 @@ html.remote.nofav [data-fav-album], html.remote a[href^="#/edit"], html.remote a
     chips.appendChild(el('span', { 'class': 'chip-sep' }));
     chip('fav', '1', t('favorites'), 'heart');
     chip('hires', '1', t('hires'));
+    if (REMOTE_DL) chip('dl', '1', t('dl_filter'), 'dlDone');
     if (LIB.albums.some(function (a) { return a.inFolder === false; }) || FILTER.nocover) chip('nocover', '1', t('f_nocover'));
     function select(group, first, values, label) {
       if (values.length < 2 && !FILTER[group]) return null;
@@ -2796,10 +2935,13 @@ html.remote.nofav [data-fav-album], html.remote a[href^="#/edit"], html.remote a
   function trackList(ts, q) {
     return el('div', { 'class': 'rows' }, ts.map(function (x) {
       var a = ALBUMS[x.a];
-      var row = el('button', { 'class': 'lrow', type: 'button', onclick: function () { play(trackReq(x)); } }, [coverEl(a.id, a.title, 300), el('div', { 'class': 'tx' }, [
+      var na = REMOTE && x.p === 0;              // away from home: a track this server cannot stream stays, greyed (as on the album page)
+      var row = el('button', { 'class': 'lrow' + (na ? ' na' : ''), type: 'button', disabled: na ? true : null, title: na ? t(a.format === 'SACD' || x.disc != null ? 'na_sacd' : 'na_generic') : null,
+        onclick: function () { play(trackReq(x)); } }, [coverEl(a.id, a.title, 300), el('div', { 'class': 'tx' }, [
         el('div', { 'class': 't1' }, highlight(x.t || t('track_n', x.n), q)),
         el('div', { 'class': 't2' }, x.byComposer ? [t('composed_by')].concat(highlight(x.c, q)).concat([' · ' + a.title]) : [a.artist + ' · ' + a.title])
-      ]), el('div', { 'class': 'end mono', text: x.d ? fmtTime(x.d) : '' })]);
+      ]), REMOTE_DL ? el('span', { 'class': 'dl-badge', title: t('dl_badge') }, [svgIcon('dlDone')]) : null, el('div', { 'class': 'end mono', text: x.d ? fmtTime(x.d) : '' })]);
+      if (REMOTE_DL && dlTrackHas(a.id, x.disc, x.n)) row.setAttribute('data-dl', 'manual');
       row.setAttribute('data-album', a.id); row.setAttribute('data-disc', x.disc == null ? 'f' : x.disc); row.setAttribute('data-track', x.n);
       return rowMenu(row, localTrackMenu(a.id, trackReq(x), x.t || t('track_n', x.n), function () { play(trackReq(x)); }));
     }));
@@ -2954,9 +3096,11 @@ html.remote.nofav [data-fav-album], html.remote a[href^="#/edit"], html.remote a
     var row = el('button', { 'class': 'trow' + (na ? ' na' : ''), type: 'button', disabled: na ? true : null, onclick: function () { play(req); } }, [
       el('span', { 'class': 'tn' }, [el('span', { 'class': 'num', text: String(n) }), el('span', { 'class': 'eq' }, [el('i'), el('i'), el('i')])]),
       el('span', { 'class': 'tt' }, [el('span', { 'class': 'tt1', text: title || t('track_n', n) }), meta ? el('span', { 'class': 'tt2', text: meta }) : null]),
+      REMOTE_DL ? el('span', { 'class': 'dl-badge', title: t('dl_badge') }, [svgIcon('dlDone')]) : null,
       el('span', { 'class': 'td', text: duration ? fmtTime(duration) : '' })
     ]);
     row.setAttribute('data-album', albumId); row.setAttribute('data-disc', req.disc == null ? 'f' : req.disc); row.setAttribute('data-track', n);
+    if (REMOTE_DL && dlTrackHas(albumId, req.disc, n)) row.setAttribute('data-dl', 'manual');
     return rowMenu(row, localTrackMenu(albumId, req, title || t('track_n', n), function () { play(req); }));
   }
   // Highlight the track being played wherever it is listed.
@@ -3017,7 +3161,8 @@ html.remote.nofav [data-fav-album], html.remote a[href^="#/edit"], html.remote a
       toast(t('starting_pi'));
       api('pi/radio', { album: id, random: true }).then(function () { setTimeout(poll, 1500); setTimeout(poll, 6000); }).catch(function (e) { toast(errText(e), true); });
     } }, [svgIcon('station')]) : null;
-    var actions = el('div', { 'class': 'actions' }, REMOTE ? [playBtn, fav] : [playBtn, fav, radioBtn,
+    var dlBtn = REMOTE && REMOTE_DL ? dlAlbumButton(id) : null, dlCap = dlBtn ? el('div', { 'class': 'dl-cap', 'data-dl-cap': id }) : null;
+    var actions = el('div', { 'class': 'actions' }, REMOTE ? [playBtn, fav, dlBtn, REMOTE && LIB && LIB.radio ? radioHereBtn(id) : null, menuBtn(cover), dlCap] : [playBtn, fav, radioBtn,
       el('a', { 'class': 'round', href: '#/edit/' + id, 'aria-label': t('edit_album_short'), title: t('edit_album_short') }, [editIcon()]), menuBtn(cover)]);
     var hero = el('div', { 'class': 'a-hero' }, [
       cover,
@@ -3052,14 +3197,14 @@ html.remote.nofav [data-fav-album], html.remote a[href^="#/edit"], html.remote a
           ts.forEach(function (tr) { total += tr.duration || 0; trackBox.appendChild(trackRow(id, { album: id, disc: i, track: tr.n }, tr.n, tr.title, tr.duration, tr.dr, composerOf(tr.composer), tr)); });
           if (!ts.length) trackBox.appendChild(trackRow(id, { album: id, disc: i }, i + 1, d.name, null, null, ''));
         });
-        if (discs.length > 1) playBtn.lastChild.textContent = t('play_disc') + ' 1';
+        if (discs.length > 1 && !REMOTE) playBtn.lastChild.textContent = t('play_disc') + ' 1';      // (away from home the queue holds every disc: just "Play")
         if (!REMOTE && (discs[0].areas || []).length > 1) hero.appendChild(sacdSwitch());
       } else {
         sp = fileSpecs(tracks[0], a);
         tracks.forEach(function (tr) { total += tr.duration || 0; trackBox.appendChild(trackRow(id, { album: id, track: tr.n }, tr.n, tr.title, tr.duration, tr.dr, composerOf(tr.composer), tr)); });
       }
       specs.append.apply(specs, specChips(sp));
-      if (REMOTE) { var firstOk = remoteItems(full)[0]; playBtn.disabled = !firstOk; if (!firstOk) playBtn.title = t('na_sacd'); }
+      if (REMOTE) { var firstOk = remoteItems(full)[0]; playBtn.disabled = !firstOk; if (!firstOk) playBtn.title = t('na_sacd'); if (REMOTE_DL) dlWatch(); }
       meta.textContent = [plural(a.n || discs.reduce(function (n, d) { return n + (d.tracks || []).length; }, 0) || tracks.length, 'one_track', 'n_tracks'),
         discs.length > 1 ? t('n_discs', discs.length) : null, total ? durationText(total) : null].filter(Boolean).join(' · ');
       tiles.append(
@@ -3104,12 +3249,16 @@ html.remote.nofav [data-fav-album], html.remote a[href^="#/edit"], html.remote a
       if (info.pending) { left.appendChild(el('div', { 'class': 'help', text: t('ai_loading') })); setTimeout(function () { if (document.body.contains(box)) load(false); }, 4000); return; }
       if (info.error) {
         left.appendChild(el('section', { 'class': 'card' }, [el('div', { 'class': 'help', text: errText({ code: info.error }) }),
-          el('button', { 'class': 'btn', type: 'button', style: 'margin-top:12px', text: t('ai_retry'), onclick: function () { load(true); } })]));
+          REMOTE ? null : el('button', { 'class': 'btn', type: 'button', style: 'margin-top:12px', text: t('ai_retry'), onclick: function () { load(true); } })]));
+        return;
+      }
+      if (info.notCached) {                       // the remote port is rate-limited: this one was not looked up now
+        left.appendChild(el('section', { 'class': 'card' }, [el('div', { 'class': 'help', text: t('ai_not_found') })]));
         return;
       }
       if (info.notFound) {
         left.appendChild(el('section', { 'class': 'card' }, [el('div', { 'class': 'help', text: t('ai_not_found') }),
-          el('a', { 'class': 'btn', href: '#/edit/' + a.id, style: 'margin-top:12px', text: t('ai_identify') })]));
+          REMOTE ? null : el('a', { 'class': 'btn', href: '#/edit/' + a.id, style: 'margin-top:12px', text: t('ai_identify') })]));
         return;
       }
       var about = info.about && (info.about[LANG] || info.about.fr || info.about.en);
@@ -3263,8 +3412,8 @@ html.remote.nofav [data-fav-album], html.remote a[href^="#/edit"], html.remote a
           location.hash = '#/album/' + a.id;
           play(a.format === 'SACD' ? { album: a.id, disc: 0 } : { album: a.id, track: 1 });
         } }, [svgIcon('shuffle'), t('a_random_album')]),
-        LIB && LIB.pi && !composerOnly ? el('button', { 'class': 'btn', type: 'button', onclick: function () { artistRadio(id); } }, [svgIcon('station'), t('artist_radio')]) : null,
-        el('a', { 'class': 'round', href: '#/artist-edit/' + id, 'aria-label': t('a_edit'), title: t('a_edit') }, [editIcon()])
+        (LIB && LIB.pi || REMOTE && LIB && LIB.radio) && !composerOnly ? el('button', { 'class': 'btn', type: 'button', onclick: function () { if (REMOTE) radioRemote('artist:' + id); else artistRadio(id); } }, [svgIcon('station'), t('artist_radio')]) : null,
+        REMOTE ? null : el('a', { 'class': 'round', href: '#/artist-edit/' + id, 'aria-label': t('a_edit'), title: t('a_edit') }, [editIcon()])
       ]));
       if (info && (info.genres || []).length) body.appendChild(el('div', { 'class': 'gpills' }, info.genres.slice(0, 8).map(function (g) { return el('a', { 'class': 'chip', href: '#/library', onclick: function (e) { e.preventDefault(); genreGo(g); }, text: mbGenre(g) }); })));
       var grid = el('div', { 'class': 'person-body' });
@@ -3273,7 +3422,7 @@ html.remote.nofav [data-fav-album], html.remote a[href^="#/edit"], html.remote a
         var text = el('p', { 'class': 'bio short', text: bio.text });
         var more = el('button', { 'class': 'link-btn', type: 'button', text: t('a_more'), onclick: function () { var s = text.classList.toggle('short'); more.textContent = s ? t('a_more') : t('a_less'); } });
         grid.appendChild(el('section', { 'class': 'card' }, [el('h3', { text: t('bio') }), text, more, el('div', { 'class': 'source' }, [t('a_source', ''), el('a', { href: bio.url, target: '_blank', rel: 'noopener', text: bio.source })])]));
-      } else if (info && !info.pending) grid.appendChild(el('section', { 'class': 'card' }, [el('div', { 'class': 'help', text: info.error ? errText({ code: info.error }) : t('a_not_found') })]));
+      } else if (info && !info.pending) grid.appendChild(el('section', { 'class': 'card' }, [el('div', { 'class': 'help', text: info && info.error ? errText({ code: info.error }) : t('a_not_found') })]));
       var dl = el('dl', { 'class': 'facts stack' });
       function f(k, v) { if (v) dl.append(el('div', {}, [el('dt', { text: k }), el('dd', {}, [v])])); }
       var composed = ((info && info.composed) || []).map(function (x) { return ALBUMS[x]; }).filter(Boolean);
@@ -3317,10 +3466,14 @@ html.remote.nofav [data-fav-album], html.remote a[href^="#/edit"], html.remote a
     }
     drawHero(null);
     body.appendChild(el('div', { 'class': 'help', style: 'margin-top:18px', text: t('a_loading') }));
-    api('artist/' + id).then(function (info) {
-      if (location.hash !== '#/artist/' + id) return;
-      drawHero(info); drawBody(info);
-    }).catch(function (e) { drawBody(null); toast(errText(e), true); });
+    function loadArtist(n) {
+      api('artist/' + id).then(function (info) {
+        if (location.hash !== '#/artist/' + id) return;
+        drawHero(info); drawBody(info);
+        if (info.pending && n < 30) setTimeout(function () { if (location.hash === '#/artist/' + id && document.body.contains(body)) loadArtist(n + 1); }, 4000);   // looked up by the server: asked again
+      }).catch(function (e) { drawBody(null); toast(errText(e), true); });
+    }
+    loadArtist(0);
   }
   function viewArtistEdit(main, id) {
     var ar = ARTISTS[id] || COMPOSERS[id];
@@ -3830,8 +3983,10 @@ html.remote.nofav [data-fav-album], html.remote a[href^="#/edit"], html.remote a
     LYR.on = !LYR.on;
     try { localStorage.setItem('oppoMusic.lyrics', LYR.on ? '1' : '0'); } catch (e) { /* not remembered */ }
     LYR.key = null;
-    if (lastStatus) updateLyrics(lastStatus);
+    if (REMOTE) updateLyricsRemote(); else if (lastStatus) updateLyrics(lastStatus);
   }
+  // The page that shows the lyrics: the home player's (NP) or the phone's (RNP, away from home)
+  function lyHost() { return REMOTE ? RNP : NP; }
   function updateLyrics(s) {
     if (!NP) return;
     NP.lyricsBtn.classList.toggle('on', LYR.on);
@@ -3839,45 +3994,70 @@ html.remote.nofav [data-fav-album], html.remote a[href^="#/edit"], html.remote a
     LYR.base = s.elapsed || 0; LYR.at = Date.now(); LYR.playing = s.state === 'PLAY';
     if (!LYR.on) return;
     var key = s.now && s.track ? s.now.album + '/' + (s.now.disc != null ? s.now.disc : 'f') + '/' + s.track : '-';
+    lyricsLoad(key, s.now && s.now.album, s.now && s.now.disc, s.track);
+  }
+  // Away from home: the playing track's key (f:N, dK:N) is the lyrics' album / disc / track
+  function updateLyricsRemote() {
+    var R = RNP;
+    if (!R || !LS || !LS.item) return;
+    R.lyricsBtn.classList.toggle('on', LYR.on);
+    R.lyrics.hidden = !LYR.on; R.cover.hidden = false;           // away from home the cover stays: the lyrics are under it
+    if (!LYR.on) return;
+    var m = /^(?:f|d(\d+)):(\d+)$/.exec(LS.item.key || '');
+    var disc = m && m[1] !== undefined ? m[1] : null;
+    lyricsLoad(m ? LS.item.album + '/' + (disc !== null ? disc : 'f') + '/' + m[2] : '-', LS.item.album, disc, m ? m[2] : 0);
+  }
+  function lyricsLoad(key, album, disc, track) {
+    var host = lyHost();
     if (key === LYR.key) { syncLyrics(); return; }
-    LYR.key = key; LYR.lines = []; LYR.cur = -1;
-    NP.lyrics.textContent = '';
-    if (key === '-') { NP.lyrics.appendChild(el('div', { 'class': 'ly-note', text: t('ly_none') })); return; }
-    NP.lyrics.appendChild(el('div', { 'class': 'ly-note', text: t('ly_loading') }));
-    api('lyrics?album=' + encodeURIComponent(s.now.album) + '&disc=' + (s.now.disc != null ? s.now.disc : '') + '&track=' + s.track).then(function (r) {
-      if (NP && LYR.key === key) drawLyrics(r);
+    LYR.key = key; LYR.lines = []; LYR.cur = -1; LYR.album = album; LYR.disc = disc; LYR.track = track;
+    host.lyrics.textContent = '';
+    if (key === '-') { host.lyrics.appendChild(el('div', { 'class': 'ly-note', text: t('ly_none') })); return; }
+    host.lyrics.appendChild(el('div', { 'class': 'ly-note', text: t('ly_loading') }));
+    api('lyrics?album=' + encodeURIComponent(album) + '&disc=' + (disc != null ? disc : '') + '&track=' + track).then(function (r) {
+      if (lyHost() === host && LYR.key === key) drawLyrics(r);
     }).catch(function (e) {
-      if (NP && LYR.key === key) { NP.lyrics.textContent = ''; NP.lyrics.appendChild(el('div', { 'class': 'ly-note', text: errText(e) })); LYR.key = null; }
+      if (lyHost() === host && LYR.key === key) { host.lyrics.textContent = ''; host.lyrics.appendChild(el('div', { 'class': 'ly-note', text: errText(e) })); LYR.key = null; }
     });
   }
   function drawLyrics(r) {
-    NP.lyrics.textContent = ''; LYR.lines = []; LYR.cur = -1;
-    if (r.error) { NP.lyrics.appendChild(el('div', { 'class': 'ly-note', text: errText({ code: r.error }) })); LYR.key = null; return; }
-    if (r.instrumental) NP.lyrics.appendChild(el('div', { 'class': 'ly-note', text: t('ly_instrumental') }));
+    var host = lyHost();
+    host.lyrics.textContent = ''; LYR.lines = []; LYR.cur = -1;
+    if (r.error) { host.lyrics.appendChild(el('div', { 'class': 'ly-note', text: errText({ code: r.error }) })); LYR.key = null; return; }
+    if (r.pending) {                                                       // the server is looking them up: asked again in a few seconds
+      host.lyrics.appendChild(el('div', { 'class': 'ly-note', text: t('ly_loading') }));
+      var key = LYR.key, tries = (LYR.tries = (LYR.key === LYR.triesKey ? LYR.tries : 0) + 1); LYR.triesKey = key;
+      if (tries <= 30) setTimeout(function () { if (LYR.key === key && lyHost() === host) { LYR.key = null; lyricsLoad(key, LYR.album, LYR.disc, LYR.track); } }, 4000);
+      return;
+    }
+    if (r.notCached) { host.lyrics.appendChild(el('div', { 'class': 'ly-note', text: t('ly_none') })); return; }
+    if (r.instrumental) host.lyrics.appendChild(el('div', { 'class': 'ly-note', text: t('ly_instrumental') }));
     else if (r.synced && r.synced.length) {
       r.synced.forEach(function (x) {
         var line = el('div', { 'class': 'ly-line', text: x[1] || '♪', onclick: function () {
+          if (REMOTE) { localCall('seek', Math.floor(x[0])); return; }
           api('seek', { position: Math.floor(x[0]) }).then(function () { setTimeout(poll, 600); }).catch(function (e) { toast(errText(e), true); });
         } });
         line.setAttribute('data-t', x[0]);
-        LYR.lines.push(line); NP.lyrics.appendChild(line);
+        LYR.lines.push(line); host.lyrics.appendChild(line);
       });
-    } else if (r.plain) NP.lyrics.appendChild(el('div', { 'class': 'ly-plain', text: r.plain }));
-    else NP.lyrics.appendChild(el('div', { 'class': 'ly-note', text: t('ly_none') }));
-    if (r.found) NP.lyrics.appendChild(el('div', { 'class': 'source', text: t('ly_source', r.source || 'LRCLIB') }));
-    if (!LYR.lines.length) NP.lyrics.scrollTop = 0;
+    } else if (r.plain) host.lyrics.appendChild(el('div', { 'class': 'ly-plain', text: r.plain }));
+    else host.lyrics.appendChild(el('div', { 'class': 'ly-note', text: t('ly_none') }));
+    if (r.found) host.lyrics.appendChild(el('div', { 'class': 'source', text: t('ly_source', r.source || 'LRCLIB') }));
+    if (!LYR.lines.length) host.lyrics.scrollTop = 0;
     syncLyrics();
   }
   function syncLyrics() {
-    if (!NP || !LYR.lines.length || NP.lyrics.hidden || !document.body.contains(NP.lyrics)) return;
-    var pos = LYR.base + (LYR.playing ? (Date.now() - LYR.at) / 1000 : 0), cur = -1;
+    var host = lyHost();
+    if (!host || !LYR.lines.length || host.lyrics.hidden || !document.body.contains(host.lyrics)) return;
+    var pos = REMOTE ? localPos() : LYR.base + (LYR.playing ? (Date.now() - LYR.at) / 1000 : 0), cur = -1;
     for (var i = 0; i < LYR.lines.length && +LYR.lines[i].getAttribute('data-t') <= pos + 0.25; i++) cur = i;
     if (cur === LYR.cur) return;
     if (LYR.cur >= 0 && LYR.lines[LYR.cur]) LYR.lines[LYR.cur].classList.remove('on');
     LYR.cur = cur;
     var line = LYR.lines[Math.max(0, cur)];
     if (cur >= 0) line.classList.add('on');
-    NP.lyrics.scrollTo({ top: line.offsetTop - NP.lyrics.clientHeight / 2 + line.offsetHeight / 2, behavior: 'smooth' });
+    host.lyrics.scrollTo({ top: line.offsetTop - host.lyrics.clientHeight / 2 + line.offsetHeight / 2, behavior: 'smooth' });
   }
   setInterval(syncLyrics, 250);
 
@@ -4037,8 +4217,10 @@ html.remote.nofav [data-fav-album], html.remote a[href^="#/edit"], html.remote a
   Object.assign(I18N.fr, { jobs_info: 'Infos en ligne (MusicBrainz)', jobs_info_artists: 'Artistes', jobs_info_albums: 'Albums', jobs_info_composers: 'Compositeurs',
     jobs_info_wait: 'MusicBrainz occupé, nouvel essai dans 5 min', jobs_mpd: 'Indexation sur le lecteur USB', jobs_learn: 'Apprentissage de la radio', jobs_learn_1: 'Artistes similaires (ListenBrainz)',
     jobs_learn_2: 'Artistes similaires (Tidal)', jobs_learn_3: 'Radio de tes favoris Tidal', jobs_learn_4: 'Radio d’un morceau par album' });
-  Object.assign(I18N.en, { artist_radio: 'Radio from this artist', album_radio: 'Radio from this album' });
-  Object.assign(I18N.fr, { artist_radio: 'Radio à partir de cet artiste', album_radio: 'Radio à partir de cet album' });
+  Object.assign(I18N.en, { artist_radio: 'Radio from this artist', album_radio: 'Radio from this album', rr_track_radio: 'Radio from this track', rr_start_radio: 'Start radio', rr_starting: 'Starting the radio…',
+    rr_live: 'Live radio', rr_live_badge: 'Live', rp_err_station_format: 'This station\'s format cannot be played by the phone.', rp_err_station_unknown: 'This station is no longer listed on the server.', rp_err_station_refused: 'This station refuses the connection for now (too many listeners). Tap play to try again later.', rp_err_station_timeout: 'No sound came from this station. Tap play to try again.', rp_err_station_alt: 'A lower-quality version is available: {0}.', rp_err_radio_empty: 'The radio found nothing to play.', rr_unavailable: 'Radio is not available on this server.', rr_station_help: 'Played by this phone, straight from the station.' });
+  Object.assign(I18N.fr, { artist_radio: 'Radio à partir de cet artiste', album_radio: 'Radio à partir de cet album', rr_track_radio: 'Radio à partir de ce titre', rr_start_radio: 'Lancer une radio', rr_starting: 'Lancement de la radio…',
+    rr_live: 'Radio en direct', rr_live_badge: 'En direct', rp_err_station_format: 'Le format de cette station ne peut pas être lu par le téléphone.', rp_err_station_unknown: 'Cette station n’est plus listée sur le serveur.', rp_err_station_refused: 'Cette station refuse la connexion pour le moment (trop d’auditeurs). Touchez lecture pour réessayer plus tard.', rp_err_station_timeout: 'Aucun son n’est venu de cette station. Touchez lecture pour réessayer.', rp_err_station_alt: 'Une version de moindre qualité existe : {0}.', rp_err_radio_empty: 'La radio n’a rien trouvé à jouer.', rr_unavailable: 'La radio n’est pas disponible sur ce serveur.', rr_station_help: 'Jouée par ce téléphone, directement depuis la station.' });
   Object.assign(I18N.en, { rmix_title: 'Radios and endless play', rmix_help: 'What follows a radio from a track, an album or an artist, and the endless play (∞). Tidal keeps teaching the similarity graph in every mode.',
     rmix_label: 'Tracks added', rmix_library: 'Library only', rmix_mix: 'Mix: half library, half Tidal', rmix_discover: 'Discovery: mostly Tidal, some library',
     rmix_no_tidal: 'Tidal is not connected: only library tracks are added for now.', rmix_saved: 'Saved.' });
@@ -5648,17 +5830,7 @@ html.remote.nofav [data-fav-album], html.remote a[href^="#/edit"], html.remote a
       remoteSettings(box);
 
       // 6b. Language of the page, on this device: automatic (the device's), Français or English
-      box.appendChild(el('h2', { text: t('s_language') }));
-      var langSeg = el('div', { 'class': 'seg', role: 'group', 'aria-label': t('s_language') });
-      [['', t('s_lang_auto')], ['fr', 'Français'], ['en', 'English']].forEach(function (o) {
-        langSeg.appendChild(el('button', { type: 'button', 'aria-pressed': String((LANG_PREF === 'fr' || LANG_PREF === 'en' ? LANG_PREF : '') === o[0]), text: o[1],
-          onclick: function () {
-            try { if (o[0]) localStorage.setItem('oppoMusic.lang', o[0]); else localStorage.removeItem('oppoMusic.lang'); } catch (e) { /* not kept */ }
-            location.reload();
-          } }));
-      });
-      box.appendChild(el('div', { style: 'margin-top:-6px' }, [langSeg]));
-      box.appendChild(el('div', { 'class': 'help', style: 'margin-top:8px', text: t('s_lang_help') }));
+      languageSetting(box);
 
       box.appendChild(updBottom);
       // 7. Advanced: this server's address
@@ -6954,10 +7126,16 @@ html.remote.nofav [data-fav-album], html.remote a[href^="#/edit"], html.remote a
         var hello = el('div', { 'class': 'result', id: 's-ph-hello', text: t('ph_check') });
         body.appendChild(el('div', { 'class': 'result ok', id: 's-ph-state', text: t('ph_paired', s.server || '') }));
         body.appendChild(hello);
+        var appVer = ''; try { appVer = (JSON.parse(OppoMusic.appInfo() || '{}').name) || ''; } catch (e) { appVer = ''; }
+        var serverVer = el('dd', { id: 's-ph-sver', text: '…' });
+        body.appendChild(el('dl', { 'class': 'facts', style: 'margin-top:10px' }, [
+          el('div', {}, [el('dt', { text: t('ph_app_version') }), el('dd', { id: 's-ph-aver', text: appVer || '—' })]),
+          el('div', {}, [el('dt', { text: t('ph_server_version') }), serverVer])]));
         window.onRemoteHello = function (json) {
           var r; try { r = JSON.parse(json); } catch (e) { r = { ok: false, error: 'bad_answer' }; }
           if (r.ok) result(hello, true, t('ph_hello_ok', r.ms, (r.server && r.server.name) || '') + (r.via ? ' · ' + t('ph_via_' + r.via) : ''));
           else result(hello, false, t('ph_hello_ko', r.error || '?'));
+          serverVer.textContent = (r.ok && r.server && r.server.version) || '—';
         };
         try { OppoMusic.remoteHello(); } catch (e) { result(hello, false, t('ph_hello_ko', '?')); }
         body.appendChild(el('button', { 'class': 'btn', type: 'button', id: 's-ph-unpair', text: t('ph_unpair'), onclick: function () {
@@ -6967,13 +7145,33 @@ html.remote.nofav [data-fav-album], html.remote a[href^="#/edit"], html.remote a
       }
       drawDiag(body);
       drawPlayback(body);
-      // the next milestone: downloads (ARC model), shown so the page's shape is known
-      body.appendChild(el('div', { 'class': 'field', style: 'opacity:.5;margin-top:14px' }, [el('label', { text: t('ph_downloads') }), el('div', { 'class': 'ro', text: t('ph_soon') })]));
+      if (REMOTE_DL) {                       // downloads: the app's own screen (it works with no server)
+        var dsec = el('div', { 'class': 'field', id: 's-ph-downloads', style: 'margin-top:14px' }, [el('label', { text: t('ph_downloads') })]);
+        var sum = el('div', { 'class': 'help' });
+        var ds = dlState(''), mb = function (b) { return b >= 1073741824 ? (b / 1073741824).toFixed(1) + ' GB' : Math.round(b / 1048576) + ' MB'; };
+        sum.textContent = t('dl_summary', mb(ds.used || 0), mb(ds.limit || 0));
+        dsec.append(sum, el('button', { 'class': 'btn', type: 'button', id: 's-ph-dl-open', style: 'margin-top:8px', text: t('dl_open'), onclick: function () { try { OppoMusic.openDownloads(); } catch (e) { toast(t('err_generic', 'bridge'), true); } } }));
+        body.appendChild(dsec);
+      } else body.appendChild(el('div', { 'class': 'field', style: 'opacity:.5;margin-top:14px' }, [el('label', { text: t('ph_downloads') }), el('div', { 'class': 'ro', text: t('ph_soon') })]));
     }
     draw();
   }
   // Away from home Settings is only "This phone": pairing state, the server, a connection test, unpairing (quality and downloads
   // come later). The server's own settings are at home.
+  // The language of the page, on this device: automatic (the device's), Français or English (the server's settings and the phone's alike)
+  function languageSetting(box) {
+    box.appendChild(el('h2', { text: t('s_language') }));
+    var langSeg = el('div', { 'class': 'seg', role: 'group', 'aria-label': t('s_language'), id: 's-language' });
+    [['', t('s_lang_auto')], ['fr', 'Français'], ['en', 'English']].forEach(function (o) {
+      langSeg.appendChild(el('button', { type: 'button', 'aria-pressed': String((LANG_PREF === 'fr' || LANG_PREF === 'en' ? LANG_PREF : '') === o[0]), text: o[1],
+        onclick: function () {
+          try { if (o[0]) localStorage.setItem('oppoMusic.lang', o[0]); else localStorage.removeItem('oppoMusic.lang'); } catch (e) { /* not kept */ }
+          location.reload();
+        } }));
+    });
+    box.appendChild(el('div', { style: 'margin-top:-6px' }, [langSeg]));
+    box.appendChild(el('div', { 'class': 'help', style: 'margin-top:8px', text: t('s_lang_help') }));
+  }
   function viewSettingsRemote(main) {
     $('title').textContent = t('settings');
     var box = el('div', { 'class': 'settings' });
@@ -6987,6 +7185,7 @@ html.remote.nofav [data-fav-album], html.remote a[href^="#/edit"], html.remote a
         el('div', {}, [el('dt', { text: t('ph_mode') }), el('dd', { text: t('ph_mode_remote') })])]);
       sec.appendChild(dl);
     }
+    languageSetting(box);
     box.appendChild(el('p', { 'class': 'help', style: 'margin-top:22px', text: t('ph_home_only') }));
   }
   function remoteSettings(box) {
@@ -7139,10 +7338,13 @@ html.remote.nofav [data-fav-album], html.remote a[href^="#/edit"], html.remote a
       body.appendChild(el('h2', { text: t('rm_devices') }));
       var list = s.devices || [];
       if (!list.length) { body.appendChild(el('div', { 'class': 'help', text: t('rm_no_devices') })); return; }
+      var me = ''; try { me = String(OppoMusic.deviceId() || ''); } catch (e) { /* in a browser: no bridge */ }     // inside the app, at home: this phone's id
+      function when(ts) { return ts ? new Date(ts * 1000).toLocaleString(LANG === 'fr' ? 'fr-FR' : 'en-GB', { dateStyle: 'medium', timeStyle: 'short' }) : '?'; }
       list.forEach(function (d) {
-        var name = el('span', { 'class': 'rm-name', text: d.name, style: 'font-weight:600' });
+        var name = el('span', { 'class': 'rm-name', text: d.name + (me && d.id === me ? ' · ' + t('rm_this_phone') : ''), style: 'font-weight:600' });
         var row = el('div', { 'class': 'rm-device', 'data-id': d.id, style: 'display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:8px 0' }, [
-          el('span', { style: 'flex:1;min-width:150px' }, [name, el('div', { 'class': 'help', text: (d.live ? t('rm_live') + ' · ' : '') + t('rm_seen', d.lastSeen ? ago(d.lastSeen) : '?') + (d.lastIp ? ' · ' + d.lastIp : '') })]),
+          el('span', { style: 'flex:1;min-width:150px' }, [name, el('div', { 'class': 'help', text: (d.live ? t('rm_live') + ' · ' : '') + t('rm_seen', d.lastSeen ? ago(d.lastSeen) : '?') + (d.lastIp ? ' · ' + d.lastIp : '') }),
+            el('div', { 'class': 'help', 'data-paired': '1', text: t('rm_paired_on', when(d.created)) + ' · ' + t('rm_seen_on', when(d.lastSeen)) })]),
           el('button', { 'class': 'btn', type: 'button', text: t('rm_rename'), onclick: function () {
             var input = el('input', { type: 'text', value: d.name, maxlength: '40', 'aria-label': t('rm_rename') });
             var ok = el('button', { 'class': 'btn primary', type: 'button', text: t('rm_ok'), onclick: function () {
@@ -7151,7 +7353,7 @@ html.remote.nofav [data-fav-album], html.remote a[href^="#/edit"], html.remote a
             row.textContent = ''; row.append(input, ok);
           } }),
           el('button', { 'class': 'btn', type: 'button', text: t('rm_revoke'), onclick: function (ev) {
-            actionBar(t('rm_revoke_confirm', d.name), t('rm_revoke'), function () {
+            actionBar(t('rm_revoke_confirm', d.name, when(d.created)), t('rm_revoke'), function () {
               remoteApi('device/' + d.id + '/revoke', {}).then(function () { toast(t('rm_revoked')); load(); }).catch(fail);
             }, ev.currentTarget);
           } })]);
@@ -7187,11 +7389,11 @@ html.remote.nofav [data-fav-album], html.remote a[href^="#/edit"], html.remote a
   // what it did. Nothing is prevented when a touch starts: scrolling, the shelves' sideways swipe and text selection go
   // on as before (a move or a scroll cancels the long press).
   var MENUS = new WeakMap(), SHEET = null;
-  function menuOn(node, make) { if (REMOTE) return node; MENUS.set(node, make); node.setAttribute('data-menu', ''); return node; }
+  function menuOn(node, make) { if (REMOTE && !make.remote) return node; MENUS.set(node, make); node.setAttribute('data-menu', ''); return node; }
   // A row with its menu and its "⋯" (none on a row that cannot be played). The "⋯" is inside the row's own button or link
   // (a span with the button role: the rows keep their place in their list); its clicks are caught before the row's own
   // (see the click listener below)
-  function rowMenu(row, make) { return row.disabled || REMOTE ? row : rowMore(menuOn(row, make)); }
+  function rowMenu(row, make) { return row.disabled || (REMOTE && !make.remote) ? row : rowMore(menuOn(row, make)); }
   function rowMore(row) {
     var m = el('span', { 'class': 'row-more', role: 'button', tabindex: '0', 'aria-haspopup': 'dialog', 'aria-label': t('more_actions'), title: t('more_actions') }, [svgIcon('more')]);
     m.addEventListener('keydown', function (e) {
@@ -7204,7 +7406,7 @@ html.remote.nofav [data-fav-album], html.remote a[href^="#/edit"], html.remote a
   }
   // The "⋯" of a header, next to its play button: the menu of the header's cover
   function menuBtn(host) {
-    if (REMOTE) return null;
+    if (REMOTE && !MENUS.has(host)) return null;
     var b = roundBtn('more', t('more_actions'), function () { openMenu(host, b); });
     b.setAttribute('aria-haspopup', 'dialog');
     return b;
@@ -7346,9 +7548,10 @@ html.remote.nofav [data-fav-album], html.remote a[href^="#/edit"], html.remote a
     toast(on ? t('fav_add') : t('fav_remove'));
   }
   function localTrackMenu(albumId, req, title, playNow) {
-    return function () {
+    var make = function () {
       var a = ALBUMS[albumId];
       if (!a) return null;
+      if (REMOTE) return remoteMenu('track', a, req, title, playNow);
       var ok = req.track != null && localQueueable(a, req);
       return { title: title, sub: a.artist + ' · ' + a.title, cover: coverEl(a.id, a.title, 300), note: ok ? null : t('m_no_queue'),
         items: [mPlay(playNow)].concat(LIB && LIB.pi && req.track != null ? [mItem('radio', 'station', t('td_track_radio'), null, function () {
@@ -7358,11 +7561,14 @@ html.remote.nofav [data-fav-album], html.remote a[href^="#/edit"], html.remote a
         })] : [], LIB && LIB.pi && a.artistId ? [mItem('aradio', 'station', t('artist_radio'), a.artist, function () { artistRadio(a.artistId); })] : [], ok ? mQueue({ local: Object.assign({ album: a.id, track: req.track }, req.disc != null ? { disc: req.disc } : {}) }, title) : [],
           [mGo('album', 'album', t('m_view_album'), '#/album/' + a.id), mGo('artist', 'person', t('m_view_artist'), a.artistId ? '#/artist/' + a.artistId : null)]) };
     };
+    make.remote = true;                        // the only makers with a flavour for the phone (remoteMenu): the others stay home-only
+    return make;
   }
   function localAlbumMenu(id) {
-    return function () {
+    var make = function () {
       var a = ALBUMS[id];
       if (!a) return null;
+      if (REMOTE) return remoteMenu('album', a, null, a.title, function () { play(a.format === 'SACD' ? { album: a.id, disc: 0 } : { album: a.id, track: 1 }); });
       var ok = localQueueable(a), on = !!FAVS[a.id];
       return { title: a.title, sub: a.artist + (a.year ? ' · ' + a.year : ''), cover: coverEl(a.id, a.title, 300), note: ok ? null : t('m_no_queue'),
         items: [mPlay(function () { play(a.format === 'SACD' ? { album: a.id, disc: 0 } : { album: a.id, track: 1 }); })].concat(
@@ -7371,6 +7577,8 @@ html.remote.nofav [data-fav-album], html.remote a[href^="#/edit"], html.remote a
           [mFav(on, function () { localFav(a.id, !on); }), mGo('album', 'album', t('m_view_album'), '#/album/' + a.id),
             mGo('artist', 'person', t('m_view_artist'), a.artistId ? '#/artist/' + a.artistId : null)]) };
     };
+    make.remote = true;
+    return make;
   }
   // Tidal favourites as far as the page knows them: an opened page's answer, what was changed or listed here, the
   // favourite mixes (Tidal's answer for a mix does not say whether it is one). null: not known
@@ -7530,6 +7738,7 @@ html.remote.nofav [data-fav-album], html.remote a[href^="#/edit"], html.remote a
   var RADIO = { home: null, at: 0, hq: true, fav: {}, favKnown: false, favBox: null, query: '' };
   try { RADIO.hq = localStorage.getItem('oppoMusic.radioHq') !== '0'; } catch (e) { /* default: high quality only */ }
   function radioOn() { return !!(LIB && LIB.pi); }
+  function remoteRadioOn() { return !!(REMOTE && LIB && LIB.radio); }       // away from home: the server lists stations and picks radio tracks
   // The countries offered in the settings: code, French name and "in" form, English name and "in" form ("": worldwide)
   var RCOUNTRIES = [['FR', 'France', 'en France', 'France', 'in France'], ['BE', 'Belgique', 'en Belgique', 'Belgium', 'in Belgium'],
     ['CH', 'Suisse', 'en Suisse', 'Switzerland', 'in Switzerland'], ['LU', 'Luxembourg', 'au Luxembourg', 'Luxembourg', 'in Luxembourg'],
@@ -8447,6 +8656,136 @@ html.remote.nofav [data-fav-album], html.remote a[href^="#/edit"], html.remote a
     LS_TIMER = setTimeout(localPoll, localActive() ? 5000 : 15000);
   }
   document.addEventListener('visibilitychange', function () { if (REMOTE && !document.hidden) localPoll(); });
+  // ---------------------------------------------------------------- away from home: the phone's queue, downloads and menus
+  function rKey(req) { return (req.disc != null ? 'd' + req.disc : 'f') + ':' + req.track; }
+  function rFull(id) { return ALBUM_FULL[id] ? Promise.resolve(ALBUM_FULL[id]) : api('album/' + id).then(function (f) { ALBUM_FULL[id] = f; return f; }); }
+  // the queue items of an album, or of the one track req names
+  function rItems(id, req) {
+    return rFull(id).then(function (full) {
+      var list = remoteItems(Object.assign({}, full, { id: id }));
+      if (req && req.track != null) { var k = rKey(req); list = list.filter(function (x) { return x.key === k; }); }
+      return list;
+    });
+  }
+  // "Play next" (where = 'next') and "Add to the queue" ('end') in the phone's own queue
+  function rQueue(where, id, req) {
+    rItems(id, req).then(function (items) {
+      if (!items.length) { toast(t('na_sacd'), true); return; }
+      try { OppoMusic.queueAdd(JSON.stringify({ items: items }), where); } catch (e) { toast(t('err_generic', 'bridge'), true); return; }
+      toast(t(where === 'next' ? 'rq_next_done' : 'rq_end_done'));
+      setTimeout(localPoll, 400);
+    }).catch(function (e) { toast(errText(e), true); });
+  }
+  // What the app holds: {albums: {id: {n}}, keys: {id: {key: origin}}}. One bridge call (downloadedMap), or the older downloadState for an app without it.
+  var DLM = null, DLM_AT = 0;
+  function dlMap(fresh) {
+    if (!REMOTE_DL) return { albums: {}, keys: {} };
+    if (DLM && !fresh && Date.now() - DLM_AT < 1500) return DLM;
+    var m = null;
+    try { if (typeof OppoMusic.downloadedMap === 'function') m = JSON.parse(OppoMusic.downloadedMap() || '{}'); } catch (e) { m = null; }
+    if (!m) { var st = dlState(''); m = { albums: st.albums || {}, keys: {} }; }
+    DLM = { albums: m.albums || {}, keys: m.keys || {} }; DLM_AT = Date.now();
+    return DLM;
+  }
+  // 'full' (every track of the album is on the phone), 'part' or '' (none)
+  function dlAlbumState(id) {
+    var h = dlMap().albums[id];
+    if (!h || !(h.n > 0)) return '';
+    var a = ALBUMS[id], total = a && (a.n || a.count);
+    return total && h.n < total ? 'part' : 'full';
+  }
+  function dlTrackHas(album, disc, n) { var k = dlMap().keys[album]; return !!k && (k.indexOf ? k.indexOf((disc == null ? 'f' : 'd' + disc) + ':' + n) >= 0 : !!k[(disc == null ? 'f' : 'd' + disc) + ':' + n]); }
+  function dlTile(id) {
+    var st = REMOTE_DL ? dlAlbumState(id) : '';
+    if (!st) return null;
+    var h = dlMap().albums[id], a = ALBUMS[id];
+    return el('span', { 'class': 'dl-tile ' + st, 'data-dl-tile': st, title: st === 'full' ? t('dl_tile_full') : t('dl_tile_part', h.n, a && (a.n || a.count) || '?'), 'aria-label': st === 'full' ? t('dl_tile_full') : t('dl_tile_part', h.n, a && (a.n || a.count) || '?') }, [svgIcon(st === 'full' ? 'dlDone' : 'download')]);
+  }
+  function dlState(album) { try { return JSON.parse(OppoMusic.downloadState(album || '') || '{}'); } catch (e) { return {}; } }
+  function dlWant(album, key) {
+    try { OppoMusic.download(album, key || ''); } catch (e) { toast(t('err_generic', 'bridge'), true); return; }
+    toast(t('dl_started')); setTimeout(dlRefresh, 500); dlWatch();
+  }
+  function dlDrop(album, key) {
+    try { OppoMusic.downloadRemove(album, key || ''); } catch (e) { toast(t('err_generic', 'bridge'), true); return; }
+    toast(t('dl_removed')); setTimeout(dlRefresh, 600); setTimeout(dlRefresh, 1800);
+  }
+  function dlKeep(album) {
+    try { OppoMusic.downloadKeep(album); } catch (e) { return; }
+    toast(t('dl_kept')); setTimeout(dlRefresh, 300);
+  }
+  function dlAlbumButton(id) {
+    return el('button', { 'class': 'round', type: 'button', 'data-dl-album': id, 'aria-pressed': 'false', 'aria-label': t('dl_btn'), title: t('dl_btn'), onclick: function () {
+      var st = dlState(id), n = Object.keys(st.tracks || {}).length;
+      var busy = (st.queue || []).some(function (q) { return q.album === id; }) || !!(st.active && st.active.album === id);
+      if (n > 0 || busy) dlDrop(id, ''); else dlWant(id, '');
+    } }, [svgIcon('download')]);
+  }
+  var DL_TIMER = null;
+  function dlWatch() { if (!DL_TIMER) DL_TIMER = setInterval(dlRefresh, 2500); dlRefresh(); }
+  // The album page's download button, its caption and the badges of its track rows follow the app's downloads
+  function dlRefresh() {
+    var btn = document.querySelector('[data-dl-album]');
+    if (!btn) { clearInterval(DL_TIMER); DL_TIMER = null; return; }
+    if (document.hidden) return;
+    var id = btn.getAttribute('data-dl-album'), st = dlState(id), tr = st.tracks || {}, n = Object.keys(tr).length;
+    var active = st.active && st.active.album === id ? st.active : null;
+    var busy = !!active || (st.queue || []).some(function (q) { return q.album === id; });
+    var smartOnly = n > 0 && Object.keys(tr).every(function (k) { return tr[k] === 'smart'; });
+    var state = (n > 0 ? 'on' : 'off') + (busy ? '+' : '');
+    if (btn.getAttribute('data-state') !== state) {
+      btn.setAttribute('data-state', state);
+      btn.setAttribute('aria-pressed', String(n > 0)); btn.classList.toggle('on', n > 0);
+      var lbl = t(n > 0 || busy ? 'dl_btn_remove' : 'dl_btn'); btn.setAttribute('aria-label', lbl); btn.title = lbl;
+      btn.replaceChildren(svgIcon(n > 0 ? 'dlDone' : 'download'));
+    }
+    var cap = document.querySelector('[data-dl-cap]'), text = '';
+    if (busy) text = active ? t('dl_busy', active.albumTotal ? Math.min(100, Math.round(active.albumDone * 100 / active.albumTotal)) : 0) : t('dl_waiting');
+    if (st.error && (st.errorAlbum === id || (!st.errorAlbum && busy))) text = t(I18N.en['dl_e_' + st.error.replace(/^refused_.*/, 'other')] ? 'dl_e_' + st.error.replace(/^refused_.*/, 'other') : 'dl_e_other');
+    else if (!busy && n > 0) text = t(smartOnly ? 'dl_done_smart' : 'dl_done', n);
+    if (cap) cap.textContent = text;
+    Array.prototype.forEach.call(document.querySelectorAll('.trow[data-album="' + id + '"]'), function (r) {
+      var d = r.getAttribute('data-disc'), origin = tr[(d === 'f' ? 'f' : 'd' + d) + ':' + r.getAttribute('data-track')];
+      if (origin) r.setAttribute('data-dl', origin); else r.removeAttribute('data-dl');
+    });
+  }
+  // Download / Remove download (and Keep, for a smart one) for an album (key null) or a track
+  function dlMenuItems(id, key) {
+    var st = dlState(id), tr = st.tracks || {}, keys = Object.keys(tr);
+    var have = key ? !!tr[key] : keys.length > 0, smart = key ? tr[key] === 'smart' : keys.some(function (k) { return tr[k] === 'smart'; });
+    var out = [have ? mItem('dldrop', 'trash', t('dl_btn_remove'), null, function () { dlDrop(id, key); }) : mItem('dl', 'download', t('dl_btn'), null, function () { dlWant(id, key); })];
+    if (have && smart) out.push(mItem('dlkeep', 'dlDone', t('dl_keep'), null, function () { dlKeep(id); }));
+    return out;
+  }
+  // The menu of an album, a track row (kind 'track', req names it) or the playing track (kind 'now'): what works away from home
+  function remoteMenu(kind, a, req, title, playNow) {
+    var on = !!FAVS[a.id], items = [];
+    if (kind !== 'now') {
+      items.push(mPlay(playNow));
+      if (REMOTE_Q) items.push(mItem('next', 'playNext', t('m_play_next'), null, function () { rQueue('next', a.id, req); }),
+        mItem('end', 'add', t('m_add_end'), null, function () { rQueue('end', a.id, req); }));
+    }
+    if (REMOTE_FAV) items.push(mFav(on, function () { localFav(a.id, !on); }));
+    items.push(mGo('album', 'album', t('m_view_album'), '#/album/' + a.id), mGo('artist', 'person', t('m_view_artist'), a.artistId ? '#/artist/' + a.artistId : null));
+    if (REMOTE_DL) Array.prototype.push.apply(items, dlMenuItems(a.id, kind === 'album' ? null : req ? rKey(req) : null));
+    var ctx = { kind: kind, albumId: a.id, req: req || null, title: title };
+    REMOTE_MENU_EXTRA.forEach(function (f) { try { var x = f(ctx); if (x) Array.prototype.push.apply(items, [].concat(x)); } catch (e) { /* an extra must not break the menu */ } });
+    return { title: title, sub: kind === 'album' ? a.artist + (a.year ? ' · ' + a.year : '') : a.artist + ' · ' + a.title, cover: coverEl(a.id, a.title, 300), items: items };
+  }
+  // With no server: albums that are not on the phone are shown dimmed
+  function dlMarkOffline() {
+    if (!REMOTE_DL || !document.documentElement.classList.contains('offline')) return;
+    var have = dlState('').albums || {};
+    Array.prototype.forEach.call(document.querySelectorAll('a.acard[href^="#/album/"]'), function (n) {
+      var id = n.getAttribute('href').slice(8);
+      n.classList.toggle('dl-no', !have[id]);
+      if (!have[id]) n.title = t('off_unavailable'); else n.removeAttribute('title');
+    });
+  }
+  try {
+    var dlMarkTimer = null;
+    new MutationObserver(function () { clearTimeout(dlMarkTimer); dlMarkTimer = setTimeout(dlMarkOffline, 120); }).observe(document.getElementById('main'), { childList: true, subtree: true });
+  } catch (e) { /* no observer */ }
   // every playable track of an album, in the order of its page: [{tr, disc}], the SACD's (not playable yet) first as on the page
   function remoteItems(full) {
     var out = [];
@@ -8473,6 +8812,99 @@ html.remote.nofav [data-fav-album], html.remote a[href^="#/edit"], html.remote a
       setTimeout(localPoll, 800);
     }).catch(function (e) { toast(errText(e), true); }).then(function () { busy = false; if (btn) btn.disabled = false; });
   }
+  // ---------------------------------------------------------------- remote mode: the endless radio and internet radio, played by the phone
+  // "Radio from ...": the app asks the server (GET /r/v1/radio/next) for library tracks like the seed's artist, and again whenever its queue runs
+  // low, so it never ends. Stations are played by the phone straight from their public address (nothing goes through the server).
+  function radioRemote(seed, first) {
+    toast(t('rr_starting'));
+    try { OppoMusic.playLocal(JSON.stringify({ items: first ? [first] : [], index: 0, radio: seed })); } catch (e) { toast(t('err_generic', 'bridge'), true); return; }
+    setTimeout(localPoll, 800);
+  }
+  function radioHereBtn(id) {
+    return el('button', { 'class': 'round', type: 'button', 'aria-label': t('album_radio'), title: t('album_radio'), onclick: function () {
+      (ALBUM_FULL[id] ? Promise.resolve(ALBUM_FULL[id]) : api('album/' + id).then(function (f) { ALBUM_FULL[id] = f; return f; })).then(function (full) {
+        var list = remoteItems(Object.assign({}, full, { id: id }));
+        if (!list.length) { toast(t('na_sacd'), true); return; }
+        radioRemote(id + ':' + list[0].key, list[0]);
+      }).catch(function (e) { toast(errText(e), true); });
+    } }, [svgIcon('station')]);
+  }
+  // "Start radio" in the "..." menus (hidden when the server has no radio, and for stations): track -> radio seeded on the track, album -> on the
+  // album's first track, artist -> on the artist; the playing item -> the app's own "radio here".
+  REMOTE_MENU_EXTRA.push(function (ctx) {
+    if (!LIB || !LIB.radio || !REMOTE || !ALBUMS[ctx.albumId]) return null;
+    var a = ALBUMS[ctx.albumId], out = [];
+    if (ctx.kind === 'now') out.push(mItem('rradio', 'station', t('rr_start_radio'), null, function () { localCall('radio'); toast(t('rr_starting')); }));
+    else if (ctx.kind === 'track' && ctx.req && ctx.req.track != null) out.push(mItem('rradio', 'station', t('rr_start_radio'), null, function () {
+      (ALBUM_FULL[a.id] ? Promise.resolve(ALBUM_FULL[a.id]) : api('album/' + a.id).then(function (f) { ALBUM_FULL[a.id] = f; return f; })).then(function (full) {
+        var key = rKey(ctx.req), list = remoteItems(Object.assign({}, full, { id: a.id })), at = list.map(function (x) { return x.key; }).indexOf(key);
+        if (at < 0) { toast(t('na_sacd'), true); return; }
+        radioRemote(a.id + ':' + key, list[at]);
+      }).catch(function (e) { toast(errText(e), true); });
+    }));
+    else if (ctx.kind === 'album') out.push(mItem('rradio', 'station', t('rr_start_radio'), null, function () {
+      (ALBUM_FULL[a.id] ? Promise.resolve(ALBUM_FULL[a.id]) : api('album/' + a.id).then(function (f) { ALBUM_FULL[a.id] = f; return f; })).then(function (full) {
+        var list = remoteItems(Object.assign({}, full, { id: a.id }));
+        if (!list.length) { toast(t('na_sacd'), true); return; }
+        radioRemote(a.id + ':' + list[0].key, list[0]);
+      }).catch(function (e) { toast(errText(e), true); });
+    }));
+    if (out.length && a.artistId) out.push(mItem('rradio_a', 'station', t('artist_radio'), a.artist, function () { radioRemote('artist:' + a.artistId); }));
+    return out;
+  });
+  function rapi(path) {
+    return fetch('r/v1/radio/' + path).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (j) {
+        setReach(!(r.status === 503 && j.error === 'unreachable'));
+        if (!r.ok) { var e = new Error(j.error || ('http_' + r.status)); e.code = j.error || ''; throw e; }
+        return j;
+      });
+    }, function (e) { setReach(false); throw e; });
+  }
+  function radioStationPlay(st) {
+    var sub = [st.label, st.country].filter(Boolean).join(' · ');
+    toast(t('rd_starting'));
+    try { OppoMusic.playLocal(JSON.stringify({ items: [{ url: st.url, sid: st.id || '', codec: st.codec || '', bitrate: st.bitrate || 0, relay: !!st.relay, title: st.name, artist: sub, albumTitle: '', cover: st.logo || '', mode: 'radio' }], index: 0 })); }
+    catch (e) { toast(t('err_generic', 'bridge'), true); return; }
+    setTimeout(localPoll, 800);
+  }
+  function radioCardRemote(st) {
+    return el('button', { 'class': 'acard rcard', type: 'button', onclick: function () { radioStationPlay(st); } }, [radioCover(st),
+      el('span', { 'class': 't', text: st.name }),
+      el('span', { 'class': 's', text: [st.countrycode || st.country, (st.tags || []).slice(0, 2).join(', ')].filter(Boolean).join(' · ') })]);
+  }
+  function viewRadioRemote(main) {
+    setTitle(t('rd_title'));
+    var input = el('input', { type: 'search', placeholder: t('rd_search_ph'), autocomplete: 'off', 'aria-label': t('search') });
+    var body = el('div'), results = el('div'), timer = null, at = VIEW_N;
+    main.append(el('h1', { 'class': 'page-h display', text: t('rd_title') }), el('p', { 'class': 'help', style: 'margin:-4px 0 12px', text: t('rr_station_help') }),
+      el('label', { 'class': 'searchbox' }, [svgIcon('search'), input]), results, body);
+    function note(box, e) { box.replaceChildren(el('p', { 'class': 'note', text: e && e.code === 'radio_unavailable' ? t('rr_unavailable') : errText(e) })); }
+    function search() {
+      var q = input.value.trim();
+      if (q.length < 2) { results.textContent = ''; body.hidden = false; return; }
+      body.hidden = true;
+      rapi('stations?list=search&q=' + encodeURIComponent(q)).then(function (r) {
+        if (VIEW_N === at && input.value.trim() === q) results.replaceChildren(radioGridRemote(r.stations || []));
+      }).catch(function (e) { if (VIEW_N === at) note(results, e); });
+    }
+    input.addEventListener('input', function () { clearTimeout(timer); timer = setTimeout(search, 350); });
+    var cc = radioCountry();
+    body.appendChild(el('div', { 'class': 'empty', text: t('loading') }));
+    rapi('stations?list=home' + (cc ? '&country=' + cc : '') + '&lang=' + (LANG === 'fr' ? 'fr' : 'en')).then(function (d) {
+      if (VIEW_N !== at) return;
+      body.textContent = '';
+      var S = d.sections || {};
+      [['favorites', t('rd_favorites')], ['localLossless', t('rd_local_lossless', rcIn(cc))], ['hires', t('rd_hires')], ['radioFrance', t('rd_radio_france')],
+        ['local', cc && cc !== 'FR' ? t('rd_big_country', rcIn(cc)) : t('rd_big_fr')], ['lossless', t('rd_lossless')], ['high', t('rd_high_world')]].forEach(function (x) {
+        if ((S[x[0]] || []).length) section(body, x[1], tshelf(S[x[0]].map(radioCardRemote)));
+      });
+      if (!body.firstChild) body.appendChild(el('p', { 'class': 'note', text: t('rd_none') }));
+    }).catch(function (e) { if (VIEW_N === at) note(body, e); });
+  }
+  function radioGridRemote(list) {
+    return list.length ? el('div', { 'class': 'grid', style: 'margin-top:18px' }, list.map(radioCardRemote)) : el('p', { 'class': 'note', style: 'margin-top:18px', text: t('rd_none') });
+  }
   var CH_LABEL = { 1: 'mono', 2: '2.0', 3: '3.0', 4: '4.0', 5: '5.0', 6: '5.1', 7: '6.1', 8: '7.1' };
   function sigText(sg) {
     if (!sg || !sg.format) return '';
@@ -8494,6 +8926,9 @@ html.remote.nofav [data-fav-album], html.remote a[href^="#/edit"], html.remote a
       else if (x === 'dither') out.push(t('rp_dither'));
       else if (x === 'flac') out.push('FLAC' + (sg.dBits ? ' ' + sg.dBits + '/' + tkHz(sg.dRate) : ''));
       else if (x === 'opus') out.push('Opus ' + Math.round((sg.dBitrate || 0) / 1000) + ' kbit/s');
+      else if (x === 'mp3') out.push('MP3 ' + Math.round((sg.dBitrate || 0) / 1000) + ' kbit/s');
+      else if (x === 'aac') out.push('AAC ' + Math.round((sg.dBitrate || 0) / 1000) + ' kbit/s');
+      else if (x === 'wav') out.push('WAV' + (sg.dBits ? ' ' + sg.dBits + '/' + tkHz(sg.dRate) : ''));
     });
     return out;
   }
@@ -8505,22 +8940,24 @@ html.remote.nofav [data-fav-album], html.remote a[href^="#/edit"], html.remote a
   }
   function sigPath(box, sg) {
     var steps = [[t('rp_source'), sigText(sg) || '—', false]];
-    if (sg && sg.delivered === 'orig') steps.push([t('rp_server'), t('rp_original'), false]);
-    else if (sg && (sg.delivered === 'flac' || sg.delivered === 'opus')) {
+    if (sg && sg.delivered === 'direct') { /* a station played straight from its own address: no server in between */ }
+    else if (sg && sg.delivered === 'orig') steps.push([t('rp_server'), t('rp_original'), false]);
+    else if (sg && (sg.delivered === 'flac' || sg.delivered === 'opus' || sg.delivered === 'mp3' || sg.delivered === 'aac' || sg.delivered === 'wav')) {
       var conv = sigSteps(sg);
-      if (!conv.length) conv = [sg.delivered === 'opus' ? 'Opus ' + Math.round((sg.dBitrate || 0) / 1000) + ' kbit/s' : 'FLAC'];
-      conv.forEach(function (x, i) { steps.push([i ? '' : t('rp_server'), x, i === conv.length - 1]); });
+      if (!conv.length) conv = [sg.delivered === 'flac' ? 'FLAC' : sg.delivered === 'wav' ? 'WAV' : sg.delivered.toUpperCase() + ' ' + Math.round((sg.dBitrate || 0) / 1000) + ' kbit/s'];
+      conv.forEach(function (x, i) { steps.push([i === 0 ? t('rp_server') : i === conv.length - 1 ? t('rp_delivered') : t('rp_process'), x, i === conv.length - 1]); });   // every box has its label
     } else steps.push([t('rp_server'), '…', false]);
     var ph = sigPhone(sg);
     steps.push([t('rp_phone'), ph[0], false]);
     var kids = [];
-    steps.forEach(function (x, i) {
-      if (i) kids.push(el('span', { 'class': 'arr', 'aria-hidden': 'true', text: '→' }));
-      kids.push(el('span', { 'class': 'step' + (x[2] ? ' warn' : '') }, [el('small', { text: x[0] || '\u00a0' }), el('b', { text: x[1] })]));
+    steps.forEach(function (x, i) {            // an arrow stays with its box: the chain wraps between the pairs, never after a lone arrow
+      var step = el('span', { 'class': 'step' + (x[2] ? ' warn' : '') }, [el('small', { text: x[0] }), el('b', { text: x[1] })]);
+      kids.push(i ? el('span', { 'class': 'pair' }, [el('span', { 'class': 'arr', 'aria-hidden': 'true', text: '→' }), step]) : step);
     });
     var notes = [];
     if (sg && sg.cache === 'hit') notes.push(t('rp_cached'));
     else if (sg && sg.cache === 'live' && sg.delivered !== 'orig') notes.push(t('rp_live'));
+    if (sg && sg.liveFailed && sg.liveFailed.length) notes.push(t('rp_live_fb', sg.liveFailed.map(function (x) { return x.toUpperCase(); }).join(', '), String(sg.delivered || '').toUpperCase()));
     if (sg && sg.realtime && sg.realtime < 1.3) notes.push(t('rp_slow', (+sg.realtime).toFixed(1)));
     if (sg && sg.auto && sg.autoSteps > 0) notes.push(t('ph_stepped', levelName(sg.level), autoReason(sg.autoReason)));
     if (ph.length > 1) notes.push(ph.slice(1).join(' · '));
@@ -8528,15 +8965,36 @@ html.remote.nofav [data-fav-album], html.remote a[href^="#/edit"], html.remote a
     if (notes.length) kids.push(el('div', { 'class': 'rp-notes', style: 'flex-basis:100%;text-align:center;font-size:11.5px;color:var(--faint);margin-top:2px', text: notes.join(' · ') }));
     box.replaceChildren.apply(box, kids);
   }
+  // Home's "Now playing" card for the phone's own player: its track, live progress (drawMini fills the ids), a play/pause button
+  function localResumeCard() {
+    var it = LS.item, a = ALBUMS[it.album];
+    var card = el('section', { 'class': 'resume', 'data-local-resume': '1' }, [
+      el('div', { 'class': 'resume-bg', style: a ? 'background-image:url("' + (a.bg || 'api/cover/' + a.id) + '")' : null }),
+      a ? coverEl(a.id, a.title, 300, { eager: true }) : el('div', { 'class': 'cv' }, [el('span', { 'class': 'ini', text: '♪' })]),
+      el('div', { 'class': 'resume-text' }, [
+        el('div', { 'class': 'eyebrow', text: t('now_card') }),
+        el('div', { 'class': 'resume-title display', text: it.title }),
+        el('div', { 'class': 'resume-sub', text: [it.artist, it.albumTitle].filter(Boolean).join(' — ') }),
+        el('div', { 'class': 'resume-prog mono' }, [el('span', { 'class': 'bar' }, [el('i', { id: 'resume-bar' })]), el('span', { id: 'resume-time' })])
+      ]),
+      el('button', { 'class': 'fab', type: 'button', 'aria-label': t('play_pause'), 'data-ltoggle': '1', onclick: function (e) { e.stopPropagation(); localCall('toggle'); } },
+        [svgIcon(LS.state === 'playing' ? 'pause' : 'play')])
+    ]);
+    card.addEventListener('click', function () { location.hash = '#/now'; });
+    return card;
+  }
+  var HOME_RK = null;
   function localNote() {
     if (!LS) return ['', false];
-    if (LS.error) return [I18N.en['rp_err_' + LS.error] ? t('rp_err_' + LS.error) : String(LS.error), true];
+    if (LS.error) return [(I18N.en['rp_err_' + LS.error] ? t('rp_err_' + LS.error) : String(LS.error)) + (LS.errorNote ? ' ' + t('rp_err_station_alt', LS.errorNote) : ''), true];
     if (LS.buffering && LS.retry) return [t('rp_retry', LS.retry), true];
     if (LS.buffering) return [t('rp_buffering'), false];
     return ['', false];
   }
   function renderLocal() {
     markCurrent();
+    var rk = localActive() ? LS.item.album + '|' + LS.item.key + '|' + LS.item.title : '-';
+    if (rk !== HOME_RK) { HOME_RK = rk; if (HOME_RESUME && $('home-resume')) HOME_RESUME(); }        // the home card follows the phone's track
     renderMiniRemote();
     renderNowRemote();
     drawLocalLive();
@@ -8556,7 +9014,7 @@ html.remote.nofav [data-fav-album], html.remote a[href^="#/edit"], html.remote a
     m.hidden = !act;
     if (!act) { m.removeAttribute('data-key'); return; }
     var it = LS.item, a = ALBUMS[it.album];
-    var key = [it.album, it.key, it.title].join('|');
+    var key = [it.album, it.key, it.url || '', it.title].join('|');
     if (m.getAttribute('data-key') === key) return;
     m.setAttribute('data-key', key);
     m.textContent = '';
@@ -8564,7 +9022,7 @@ html.remote.nofav [data-fav-album], html.remote a[href^="#/edit"], html.remote a
     var btn = function (icon, label, fn, cls) { return el('button', { 'class': 'm-btn' + (cls ? ' ' + cls : ''), type: 'button', 'aria-label': label, title: label, onclick: function (e) { e.stopPropagation(); fn(); } }, [svgIcon(icon)]); };
     var toggle = function (cls) { var b = btn('play', t('play_pause'), function () { localCall('toggle'); }, cls); b.setAttribute('data-ltoggle', '1'); return b; };
     m.append(
-      el('div', { onclick: open }, [a ? coverEl(a.id, a.title, 300) : el('div', { 'class': 'cv' }, [el('span', { 'class': 'ini', text: '♪' })])]),
+      el('div', { onclick: open }, [a ? coverEl(a.id, a.title, 300) : it.url && it.cover ? el('div', { 'class': 'cv' }, [el('img', { src: it.cover, alt: '' })]) : el('div', { 'class': 'cv' }, [el('span', { 'class': 'ini', text: '♪' })])]),
       el('div', { 'class': 'm-text', onclick: open }, [el('div', { 'class': 'm-title', text: it.title }), el('div', { 'class': 'm-sub', text: [it.artist, it.albumTitle].filter(Boolean).join(' · ') })]),
       el('div', { 'class': 'm-wide m-center' }, [
         el('div', { 'class': 'm-transport' }, [btn('stop', t('stop'), function () { localCall('stop'); }, 'stop'), btn('prev', t('prev'), function () { localCall('prev'); }), toggle('big'), btn('next', t('next'), function () { localCall('next'); })]),
@@ -8578,28 +9036,114 @@ html.remote.nofav [data-fav-album], html.remote a[href^="#/edit"], html.remote a
   }
   function viewNowRemote(main) {
     setTitle(t('now_playing'));
+    var tool = function (icon, label, fn, path) { return el('button', { 'class': 'tool', type: 'button', 'aria-label': label, title: label, onclick: fn }, [svgIcon(icon, path)]); };
     var R = RNP = {
       cover: el('div', { 'class': 'np-cover' }), title: el('h1', { 'class': 'np-title display' }), sub: el('div', { 'class': 'np-sub' }),
       path: el('div', { 'class': 'sigpath', id: 'rp-path' }), note: el('div', { 'class': 'rp-note' }),
       range: el('input', { type: 'range', min: '0', max: '1', step: 'any', value: '0', 'aria-label': t('seek') }),
       elapsed: el('span', { text: '0:00' }), total: el('span', { text: '' }),
       toggle: el('button', { 'class': 't-btn t-main', type: 'button', 'aria-label': t('play_pause'), 'data-ltoggle': '1', onclick: function () { localCall('toggle'); } }, [svgIcon('play')]),
-      empty: el('div', { 'class': 'empty', text: t('rp_nothing') }), coverKey: null
+      empty: el('div', { 'class': 'empty', text: t('rp_nothing') }), coverKey: null,
+      lyrics: el('div', { 'class': 'lyrics under', hidden: true }), lyricsBtn: tool('lyrics', t('lyrics'), toggleLyrics, ICONS.lyrics),
+      pos: el('div', { 'class': 'np-sub', 'data-np-pos': '1' }),
+      list: el('section', { 'class': 'card tracks np-list', hidden: true }), listFor: null,
+      queue: el('section', { 'class': 'card rq-list', hidden: true, 'data-rq': '1' }), qv: null, queueOpen: false,
+      radioBtn: el('button', { 'class': 'btn', type: 'button', hidden: true, onclick: function () { localCall('radio'); toast(t('rr_starting')); } }, [svgIcon('station'), t('rr_track_radio')])
     };
+    R.heart = el('button', { 'class': 'tool', type: 'button', 'aria-label': t('favorite'), title: t('favorite'), 'aria-pressed': 'false', onclick: function () { if (R.favId) localFav(R.favId, !FAVS[R.favId]); } }, [heartIcon(false)]);
+    R.heart.hidden = !REMOTE_FAV;
+    R.more = tool('more', t('more_actions'), function () { openMenu(R.more, R.more); });
+    R.more.setAttribute('aria-haspopup', 'dialog');
+    MENUS.set(R.more, (function () {
+      var make = function () {
+        var it = LS && LS.item, a = it && ALBUMS[it.album];
+        if (!a) return null;
+        var m = /^(?:f|d(\d+)):(\d+)$/.exec(it.key || '');
+        return remoteMenu('now', a, m ? { album: a.id, disc: m[1] !== undefined ? +m[1] : null, track: +m[2] } : null, it.title, null);
+      };
+      make.remote = true;
+      return make;
+    })());
+    R.shuffle = tool('shuffle', t('rq_shuffle'), function () { try { OppoMusic.queueEdit('shuffle', 0, 0); toast(t('rq_shuffled')); setTimeout(localPoll, 300); } catch (e) { toast(t('err_generic', 'bridge'), true); } }, ICONS.shuffle);
+    R.repeat = tool('', t('rq_repeat_off'), function () {
+      var next = { off: 1, all: 2, one: 0 }[(LS && LS.repeat) || 'off'];
+      try { OppoMusic.queueEdit('repeat', next, 0); setTimeout(localPoll, 200); } catch (e) { toast(t('err_generic', 'bridge'), true); }
+    }, ICONS.repeat);
+    R.queueBtn = tool('queue', t('rq_queue'), function () { R.queueOpen = !R.queueOpen; R.qv = null; renderNowRemote(); });
     R.range.addEventListener('input', function () { seeking = true; R.elapsed.textContent = fmtTime(+R.range.value); R.range.style.setProperty('--p', (+R.range.value / Math.max(1, +R.range.max) * 100) + '%'); });
     R.range.addEventListener('change', function () { localCall('seek', +R.range.value); setTimeout(function () { seeking = false; }, 600); });
-    var info = el('div', { 'class': 'np' }, [R.title, R.sub, R.path,
-      el('div', { 'class': 'np-seek' }, [R.range, el('div', { 'class': 'np-times mono' }, [R.elapsed, R.total])]),
+    var tools = [R.heart, R.shuffle, R.repeat, R.lyricsBtn, REMOTE_Q ? R.queueBtn : null, R.more];
+    if (!REMOTE_Q) { R.shuffle.hidden = R.repeat.hidden = true; }
+    var info = el('div', { 'class': 'np' }, [R.lyrics, R.title, R.sub, R.pos, R.path,
+      el('div', { 'class': 'np-seek', 'data-rnp': 'seek' }, [R.range, el('div', { 'class': 'np-times mono' }, [R.elapsed, R.total])]),
       el('div', { 'class': 'np-transport' }, [
         el('button', { 'class': 't-btn t-side', type: 'button', 'aria-label': t('stop'), title: t('stop'), onclick: function () { localCall('stop'); } }, [svgIcon('stop', 'M5 5h14v14H5z')]),
-        el('button', { 'class': 't-btn', type: 'button', 'aria-label': t('prev'), onclick: function () { localCall('prev'); } }, [svgIcon('prev')]), R.toggle,
-        el('button', { 'class': 't-btn', type: 'button', 'aria-label': t('next'), onclick: function () { localCall('next'); } }, [svgIcon('next')]),
+        el('button', { 'class': 't-btn', type: 'button', 'data-rnp': 'prev', 'aria-label': t('prev'), onclick: function () { localCall('prev'); } }, [svgIcon('prev')]), R.toggle,
+        el('button', { 'class': 't-btn', type: 'button', 'data-rnp': 'next', 'aria-label': t('next'), onclick: function () { localCall('next'); } }, [svgIcon('next')]),
         el('span', { 'class': 't-btn t-side', 'aria-hidden': 'true' })]),
-      R.note]);
-    R.body = el('div', {}, [el('div', { 'class': 'np-wrap' }, [el('div', { style: 'display:flex;justify-content:center' }, [R.cover]), info])]);
+      el('div', { 'class': 'np-tools' }, tools),
+      R.note, el('div', { style: 'display:flex;justify-content:center;margin-top:10px' }, [R.radioBtn])]);
+    R.body = el('div', {}, [el('div', { 'class': 'np-wrap' }, [el('div', { style: 'display:flex;justify-content:center' }, [R.cover]), info]), R.queue, R.list]);
     main.append(R.empty, R.body);
     localPoll();
     renderNowRemote();
+  }
+  // The phone's queue: the playing item marked, a tap plays it, each row can move up or down and be removed
+  function renderRemoteQueue() {
+    var R = RNP;
+    if (!R || !R.queueOpen) { if (R) R.queue.hidden = true; return; }
+    R.queue.hidden = false;
+    if (R.qv === LS.qv) return;
+    R.qv = LS.qv;
+    var q; try { q = JSON.parse(OppoMusic.localQueue() || '{}'); } catch (e) { q = {}; }
+    var items = q.items || [], at = q.index || 0;
+    var rows = [el('h3', { text: t('rq_queue') })];
+    if (!items.length) rows.push(el('div', { 'class': 'empty', text: t('rq_empty') }));
+    items.forEach(function (it, i) {
+      var act = function (label, glyph, fn, off) { return el('button', { 'class': 'rq-act', type: 'button', 'aria-label': label, title: label, disabled: off ? true : null, onclick: function (e) { e.stopPropagation(); fn(); } }, [glyph]); };
+      var edit = function (op, a, b) { try { OppoMusic.queueEdit(op, a, b); } catch (e) { toast(t('err_generic', 'bridge'), true); } setTimeout(localPoll, 250); };
+      rows.push(el('div', { 'class': 'rq-row' + (i === at ? ' cur' : ''), 'data-rq-row': String(i) }, [
+        el('button', { 'class': 'rq-go', type: 'button', onclick: function () { edit('jump', i, 0); } }, [el('b', { text: it.title || t('track_n', i + 1) }), el('small', { text: [it.artist, it.albumTitle].filter(Boolean).join(' · ') })]),
+        act(t('rq_up'), '↑', function () { edit('move', i, i - 1); }, i === 0), act(t('rq_down'), '↓', function () { edit('move', i, i + 1); }, i === items.length - 1),
+        act(t('rq_remove'), '✕', function () { edit('remove', i, 0); })]));
+    });
+    R.queue.replaceChildren.apply(R.queue, rows);
+  }
+  // The tracks of the album (or disc) being played, as on the home player; a tap plays from there
+  function renderRemoteList(it, a) {
+    var R = RNP, m = /^(?:f|d(\d+)):(\d+)$/.exec(it.key || ''), disc = m && m[1] !== undefined ? +m[1] : null;
+    var listKey = a ? a.id + '/' + (disc !== null ? disc : 'f') : null;
+    if (listKey === R.listFor) return;
+    R.listFor = listKey; R.list.textContent = ''; R.list.hidden = !listKey;
+    if (!listKey) return;
+    rFull(a.id).then(function (f) {
+      if (!RNP || RNP.listFor !== listKey) return;
+      var multi = (f.discs || []).length > 1;
+      R.list.appendChild(el('h3', { text: disc !== null && multi ? t('disc_n', disc + 1) + ' · ' + ((f.discs[disc] || {}).name || '') : a.title }));
+      ((disc !== null ? (f.discs[disc] || {}) : f).tracks || []).forEach(function (tr) {
+        R.list.appendChild(trackRow(a.id, disc !== null ? { album: a.id, disc: disc, track: tr.n } : { album: a.id, track: tr.n }, tr.n, tr.title, tr.duration, tr.dr, '', tr));
+      });
+      markCurrent(); renderNowRemote();
+      if (REMOTE_DL) dlWatch();
+    }).catch(function () { /* list unavailable */ });
+  }
+  // "Track 3 of 12", and the disc line of a disc image or a multi-disc album
+  function remotePosText(it, a) {
+    var m = /^(?:f|d(\d+)):(\d+)$/.exec(it.key || ''), disc = m && m[1] !== undefined ? +m[1] : null, full = a && ALBUM_FULL[a.id];
+    var n = m ? +m[2] : (LS.index || 0) + 1, total = LS.count || 0, line = [];
+    if (full) {
+      var ts = (disc !== null ? (full.discs[disc] || {}) : full).tracks || [];
+      if (ts.length) total = ts.length;
+      if (disc !== null && full.discs.length > 1) line.push(t('disc_n', disc + 1));
+    }
+    return [total ? t('track_x', n, total) : t('track_n', n)].concat(line).join(' · ');
+  }
+  // A live station has no previous/next, shuffle, repeat, queue, lyrics, heart or seek bar: hidden while one plays
+  function rnpLive(R, on) {
+    ['prev', 'next', 'seek'].forEach(function (k) { var n = R.body.querySelector('[data-rnp="' + k + '"]'); if (n) n.hidden = on; });
+    R.shuffle.hidden = on || !REMOTE_Q; R.repeat.hidden = on || !REMOTE_Q; R.queueBtn.hidden = on; R.lyricsBtn.hidden = on; R.more.hidden = on;
+    R.heart.hidden = on || !REMOTE_FAV;
+    R.body.classList.toggle('np-live', on);
   }
   function renderNowRemote() {
     if (!RNP || !document.body.contains(RNP.body)) { RNP = null; return; }
@@ -8610,15 +9154,39 @@ html.remote.nofav [data-fav-album], html.remote a[href^="#/edit"], html.remote a
       return;
     }
     R.wasActive = true;
-    var it = LS.item, a = ALBUMS[it.album], ck = it.album;
+    var it = LS.item, a = ALBUMS[it.album], ck = it.album || it.url;
     setBackdrop(a || null);
-    if (R.coverKey !== ck) { R.coverKey = ck; R.cover.replaceChildren(a ? coverEl(a.id, a.title, 600, { eager: true }) : el('div', { 'class': 'cv' }, [el('span', { 'class': 'ini', text: '♪' })])); }
+    if (R.coverKey !== ck) { R.coverKey = ck; R.cover.replaceChildren(a ? coverEl(a.id, a.title, 600, { eager: true }) : it.url && it.cover ? el('div', { 'class': 'cv' }, [el('img', { src: it.cover, alt: '' })]) : el('div', { 'class': 'cv' }, [el('span', { 'class': 'ini', text: '♪' })])); }
     R.title.textContent = it.title;
+    R.radioBtn.hidden = !!it.url || !(LIB && LIB.radio);
+    R.radioBtn.setAttribute('aria-pressed', String(!!LS.radio));
+    rnpLive(R, !!it.url);
+    if (it.url) {                                               // a live station: no queue, no seek, no lyrics; the signal path and what failed
+      R.sub.textContent = it.artist || t('rr_live');
+      R.pos.textContent = t('rr_live_badge');
+      R.path.hidden = false; sigPath(R.path, LS.signal);
+      var ns = localNote(); R.note.textContent = ns[0] || t('rr_live'); R.note.classList.toggle('err', ns[1]);
+      R.list.hidden = true; R.listFor = null; R.queue.hidden = true; R.lyrics.hidden = true; R.cover.hidden = false; R.queueOpen = false;
+      return;
+    }
+    R.path.hidden = false;
     R.sub.replaceChildren.apply(R.sub, [a ? el('a', { href: '#/artist/' + a.artistId, text: it.artist || a.artist }) : document.createTextNode(it.artist || ''), document.createTextNode(' — '),
       a ? el('a', { href: '#/album/' + a.id, text: it.albumTitle || a.title }) : document.createTextNode(it.albumTitle || '')]);
+    R.pos.textContent = remotePosText(it, a);
+    R.favId = a ? a.id : null;
+    R.heart.setAttribute('data-fav-album', a ? a.id : '');
+    var fav = a ? !!FAVS[a.id] : false;
+    R.heart.setAttribute('aria-pressed', String(fav)); R.heart.classList.toggle('on', fav); R.heart.replaceChildren(heartIcon(fav));
+    var rep = LS.repeat || 'off';
+    R.repeat.classList.toggle('on', rep !== 'off');
+    R.repeat.replaceChildren(svgIcon('', rep === 'one' ? ICONS.repeat_one : ICONS.repeat));
+    var repLabel = t('rq_repeat_' + rep); R.repeat.title = repLabel; R.repeat.setAttribute('aria-label', repLabel);
     sigPath(R.path, LS.signal);
     var n = localNote(); R.note.textContent = n[0]; R.note.classList.toggle('err', n[1]);
     R.range.disabled = !(+LS.duration);
+    if (a) renderRemoteList(it, a); else { R.list.hidden = true; R.listFor = null; }
+    renderRemoteQueue();
+    updateLyricsRemote();
   }
 
   // ---------------------------------------------------------------- player status (mini-player, player bar)
