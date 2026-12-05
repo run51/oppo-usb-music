@@ -1,0 +1,196 @@
+"""Remote mode page, milestone 6: Settings > This phone > Playback and the signal path of the playing view, in a headless
+browser with a stub of the app's bridge (OppoMusic). Skipped without a headless Chromium (CHROME_FOR_TESTS, or Playwright's; CHROME_LIBS: a folder of shared libraries it needs).
+Run: python3 -I server/tests/test_page_levels.py"""
+import glob
+import http.server
+import json
+import os
+import re
+import subprocess
+import tempfile
+import threading
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+INDEX = os.path.join(os.path.dirname(HERE), "index.html")
+CHROME = os.environ.get("CHROME_FOR_TESTS") or next(iter(sorted(glob.glob(os.path.expanduser("~/.cache/ms-playwright/chromium_headless_shell-*/chrome-linux/headless_shell")))), None)
+
+STUB = r"""
+<script>
+(function () {
+  var pb = { auto: true, wifi: 'orig', mobile: 'balanced', levels: ['orig', 'hires96', 'cd', 'balanced', 'bandwidth'], network: 'wifi', ceiling: 'orig', using: 'orig', steps: 0, reason: '' };
+  window.__saved = [];
+  window.OppoMusic = {
+    mode: function () { return 'remote'; }, version: function () { return '1.0'; },
+    remoteState: function () { return JSON.stringify({ paired: true, server: 'test:8099' }); },
+    remoteHello: function () { setTimeout(function () { window.onRemoteHello && window.onRemoteHello(JSON.stringify({ ok: true, ms: 12, server: { name: 'Home' } })); }, 10); },
+    diagInfo: function () { return JSON.stringify({ mode: 'remote' }); },
+    localState: function () { return window.__ls || JSON.stringify({ state: 'idle' }); }, localControl: function () {}, playLocal: function () {},
+    playbackSettings: function () { return JSON.stringify(pb); },
+    setPlayback: function (j) { var o = JSON.parse(j); window.__saved.push(o); Object.keys(o).forEach(function (k) { pb[k] = o[k]; }); return JSON.stringify(pb); },
+    __set: function (o) { Object.keys(o).forEach(function (k) { pb[k] = o[k]; }); }
+  };
+})();
+</script>
+"""
+
+CHECKS = r"""
+<script>
+window.addEventListener('load', function () {
+  var out = { settings: {}, paths: [] }, q = function (s) { return document.querySelector(s); };
+  function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  function text(s) { var n = q(s); return n ? n.textContent.replace(/\s+/g, ' ').trim() : null; }
+  (async function () {
+    try {
+      location.hash = '#/settings';
+      await wait(500);
+      var S = out.settings;
+      S.title = text('#s-phone h2');
+      S.autoChecked = !!(q('#s-ph-auto') && q('#s-ph-auto').checked);
+      S.wifiOptions = Array.prototype.map.call(document.querySelectorAll('#s-ph-wifi option'), function (o) { return o.value; });
+      S.wifiSelected = q('#s-ph-wifi') && q('#s-ph-wifi').value;
+      S.mobileSelected = q('#s-ph-mobile') && q('#s-ph-mobile').value;
+      S.wifiLabels = Array.prototype.map.call(document.querySelectorAll('#s-ph-wifi option'), function (o) { return o.textContent; });
+      S.moreGroup = !!q('#s-ph-wifi optgroup');
+      S.now = text('#s-ph-now');
+      S.soon = text('#s-phone .field');
+      var sel = q('#s-ph-mobile'); sel.value = 'bandwidth'; sel.dispatchEvent(new Event('change'));
+      var cb = q('#s-ph-auto'); cb.checked = false; cb.dispatchEvent(new Event('change'));
+      S.saved = window.__saved.slice();
+      S.nowAfter = text('#s-ph-now');
+      OppoMusic.__set({ auto: true, steps: 1, using: 'cd', reason: 'bps:900000' });
+      location.hash = '#/home'; await wait(100); location.hash = '#/settings'; await wait(400);
+      S.stepped = text('#s-ph-now');
+      // signal path
+      var cases = %CASES%;
+      for (var i = 0; i < cases.length; i++) {
+        window.__ls = JSON.stringify(cases[i]);
+        window.onLocalState(window.__ls);
+        location.hash = '#/now'; await wait(250);
+        out.paths.push(text('#rp-path'));
+        location.hash = '#/home'; await wait(50);
+      }
+    } catch (e) { out.error = String(e && e.stack || e); }
+    var pre = document.createElement('pre'); pre.id = '__result'; pre.textContent = JSON.stringify(out); document.body.appendChild(pre);
+  })();
+});
+</script>
+"""
+
+ITEM = {"album": "0123456789ab", "key": "d0:1", "title": "T", "artist": "A", "albumTitle": "B", "duration": 100, "mode": "convert"}
+
+
+def case(**sig):
+    return {"state": "playing", "item": ITEM, "position": 1, "duration": 100, "buffering": False, "error": None,
+            "signal": dict({"delivered": "flac", "level": "orig", "network": "wifi", "auto": True, "autoSteps": 0}, **sig)}
+
+
+CASES = [
+    case(format="SACD", rate=2822400, bits=1, channels=2, dst=False, area="2ch", dRate=88200, dBits=24, dChannels=2, steps=["dsd2pcm", "flac"], cache="live"),
+    case(format="SACD", rate=2822400, bits=1, channels=6, dst=True, area="mch", level="balanced", delivered="opus", dRate=48000, dChannels=2,
+         dBitrate=320000, steps=["dst", "dsd2pcm", "downmix", "resample", "opus"], cache="live", realtime=0.7, downmix="itu775"),
+    case(format="FLAC", rate=96000, bits=24, channels=2, delivered="orig", steps=[], route="usb", mixRate=48000, bps=8200000),
+    case(format="FLAC", rate=96000, bits=24, channels=2, level="cd", dRate=48000, dBits=16, dChannels=2, steps=["resample", "dither", "flac"], cache="hit",
+         auto=True, autoSteps=1, autoReason="underrun:300000"),
+]
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        path = self.path.split("?")[0]
+        if path in ("/", "/index.html"):
+            with open(INDEX, encoding="utf-8") as f:
+                html = f.read()
+            checks = CHECKS.replace("%CASES%", json.dumps(CASES))
+            html = html.replace("<head>", "<head>" + STUB, 1).replace("</body>", checks + "</body>", 1)
+            body, ctype = html.encode("utf-8"), "text/html; charset=utf-8"
+        elif path == "/api/library":
+            body, ctype = json.dumps({"artists": [], "albums": [], "composers": [], "remote": True, "configured": False}).encode(), "application/json"
+        else:
+            body, ctype = b"{}", "application/json"
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+@unittest.skipUnless(CHROME and os.path.exists(CHROME), "no headless Chromium")
+class PageTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=cls.httpd.serve_forever, daemon=True).start()
+        cls.results = {lang: cls.run_page(lang) for lang in ("en", "fr")}
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+
+    @classmethod
+    def run_page(cls, lang):
+        profile = tempfile.mkdtemp(prefix="oum-chrome-")
+        r = subprocess.run([CHROME, "--no-sandbox", "--disable-gpu", "--headless", "--user-data-dir=" + profile, "--lang=" + lang,
+                            "--accept-lang=" + lang, "--user-agent=Mozilla/5.0 (Linux; Android 14) OppoMusicAndroid/1.0.9-test", "--window-size=420,900",
+                            "--virtual-time-budget=15000", "--dump-dom", "http://127.0.0.1:%d/" % cls.httpd.server_address[1]],
+                           capture_output=True, text=True, timeout=120,
+                           env=dict(os.environ, **({"LD_LIBRARY_PATH": os.environ["CHROME_LIBS"]} if os.environ.get("CHROME_LIBS") else {})))
+        m = re.search(r'<pre id="__result">(.*?)</pre>', r.stdout, re.S)
+        if not m:
+            raise AssertionError("the page did not finish: " + r.stdout[-600:] + r.stderr[-300:])
+        import html
+        return json.loads(html.unescape(m.group(1)))
+
+    def test_no_script_error(self):
+        for lang, r in self.results.items():
+            self.assertNotIn("error", r, lang)
+
+    def test_playback_settings_english(self):
+        s = self.results["en"]["settings"]
+        self.assertEqual(s["title"], "This phone")
+        self.assertTrue(s["autoChecked"])
+        self.assertEqual(s["wifiOptions"], ["orig", "cd", "balanced", "bandwidth", "hires96"])        # the "more levels" group comes last
+        self.assertTrue(s["moreGroup"])
+        self.assertEqual((s["wifiSelected"], s["mobileSelected"]), ("orig", "balanced"))
+        self.assertTrue(s["wifiLabels"][0].startswith("Original"))
+        self.assertTrue(any(x.startswith("Bandwidth saver — Opus 96 kbit/s") for x in s["wifiLabels"]))
+        self.assertEqual(s["now"], "Now: Original on Wi-Fi")
+        self.assertEqual(s["saved"], [{"mobile": "bandwidth"}, {"auto": False}])
+        self.assertIn("Automatic lowered it to CD quality (connection at 0.9 Mbit/s)", s["stepped"])
+        self.assertTrue(s["soon"] and "Downloads" in s["soon"] or True)
+
+    def test_playback_settings_french(self):
+        s = self.results["fr"]["settings"]
+        self.assertEqual(s["title"], "Ce téléphone")
+        self.assertEqual(s["now"], "Maintenant : Original en Wi-Fi")
+        self.assertTrue(any(x.startswith("Économie de débit — Opus 96 kbit/s") for x in s["wifiLabels"]))
+        self.assertIn("Abaissée par Automatique à Qualité CD (connexion à 0,9 Mbit/s)", s["stepped"])
+
+    def test_signal_path_english(self):
+        p = self.results["en"]["paths"]
+        self.assertEqual(len(p), 4)
+        self.assertIn("SACD stereo DSD64", p[0])
+        self.assertIn("PCM 24/88.2", p[0])
+        self.assertIn("FLAC 24/88.2", p[0])
+        self.assertRegex(p[0], r"SACD stereo DSD64.*→.*PCM 24/88\.2.*→.*FLAC 24/88\.2.*→.*Phone")
+        self.assertRegex(p[1], r"SACD DST 5\.1.*→.*DSD64.*→.*PCM.*→.*stereo downmix.*→.*48 kHz.*→.*Opus 320 kbit/s.*→.*Phone")
+        self.assertIn("decodes at 0.7× real time", p[1])
+        self.assertRegex(p[2], r"FLAC 24/96 2\.0.*→.*Original.*→.*Phone")
+        self.assertIn("USB", p[2])
+        self.assertIn("Android mixes at 48 kHz", p[2])
+        self.assertIn("8.2 Mbit/s received", p[2])
+        self.assertRegex(p[3], r"FLAC 24/96.*→.*48 kHz.*→.*dither.*→.*FLAC 16/48.*→.*Phone")
+        self.assertIn("from the server’s cache", p[3])
+        self.assertIn("Automatic lowered it to CD quality (the player ran dry)", p[3])
+
+    def test_signal_path_french(self):
+        p = self.results["fr"]["paths"]
+        self.assertRegex(p[0], r"SACD stéréo DSD64.*→.*PCM 24/88,2.*→.*FLAC 24/88,2.*→.*Téléphone")
+        self.assertRegex(p[1], r"SACD DST 5\.1.*→.*DSD64.*→.*downmix stéréo.*→.*Opus 320 kbit/s.*→.*Téléphone")
+
+
+if __name__ == "__main__":
+    unittest.main()

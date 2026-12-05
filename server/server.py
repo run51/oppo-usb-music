@@ -36,13 +36,17 @@ service starts anyway and the page opens its settings.
   TIDAL_CACHE    folder (in the container) for the Tidal tracks the USB player plays (default /cache)
   TIDAL_CACHE_GB   size cap of that folder in GB (default 10, 2 to 200)
 """
+import atexit
 import base64
 import collections
 import concurrent.futures
 import datetime
 import difflib
+import gzip
 import hashlib
+import hmac
 import html
+import http.client
 import importlib
 import io
 import ipaddress
@@ -52,8 +56,12 @@ import math
 import random
 import re
 import shutil
+import secrets
+import select
+import selectors
 import signal
 import socket
+import ssl
 import sqlite3
 import shlex
 import struct
@@ -61,8 +69,10 @@ import tarfile
 import uuid
 import subprocess
 import sys
+import tempfile
 import threading
 import time
+import types
 import unicodedata
 import urllib.error
 import urllib.parse
@@ -71,7 +81,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.0.26-beta"
+VERSION = "1.0.27-beta"
 ENV = os.environ.get
 MUSIC_ROOT = os.path.abspath(ENV("MUSIC_ROOT", "/music"))
 PORT = int(ENV("PORT", "8098"))
@@ -122,6 +132,21 @@ DEFAULTS = {
     "tidal_cache_dir": ENV("TIDAL_CACHE", "").strip() or "/cache",
     "tidal_cache_nfs": ENV("TIDAL_CACHE_NFS", "").strip().strip("/") or "OPPO USB Music cache",
     "tidal_cache_gb": ENV("TIDAL_CACHE_GB", "10"),
+    # Remote access from the Android app (off by default): the listener's port (mutual TLS, always) and the pairing
+    # listener's (opened for 5 minutes when a phone is being paired).
+    "remote_enabled": ENV("REMOTE_ENABLED", "0") == "1",
+    "remote_port": int(ENV("REMOTE_PORT", "8099")),
+    "remote_pair_port": int(ENV("REMOTE_PAIR_PORT", "8100")),
+    # From the Internet (milestone 3): open the port on the router by UPnP, PCP or NAT-PMP; the router's address when the
+    # container cannot find it (bridged Docker); a public name or address of this home (a DDNS name) the phone tries; the
+    # IPv6 firewall pinhole (off by default).
+    "remote_autoopen": ENV("REMOTE_AUTOOPEN", "1") != "0",
+    "remote_gateway": ENV("REMOTE_GATEWAY", "").strip(),
+    "remote_public_host": ENV("REMOTE_PUBLIC_HOST", "").strip(),
+    # DuckDNS (https://www.duckdns.org): the sub-domain this server keeps pointed at its Internet address; the token is
+    # kept in a private file (REMOTE_DUCKDNS_TOKEN only seeds it)
+    "remote_duckdns_domain": ENV("REMOTE_DUCKDNS_DOMAIN", "").strip(),
+    "remote_ipv6": ENV("REMOTE_IPV6", "0") == "1",
 }
 try:
     DEFAULTS["tidal_cache_gb"] = max(2, min(200, int(float(DEFAULTS["tidal_cache_gb"]))))
@@ -579,6 +604,7 @@ class Library:
         self.composers = []
         self.albums = {}
         self._tracks = None      # tracks index (search), built on demand
+        self.gen = 0             # bumped whenever the albums, artists or tracks change (the remote port's caches)
         self.scanned_at = None
         self.scanning = False
         self.error = None
@@ -603,6 +629,7 @@ class Library:
                 if not self.albums:
                     self.artists, self.albums, self.composers = artists, albums, composers
                     self.scanned_at = data.get("scannedAt")
+                    self.gen += 1
             log("library: %d albums of the last scan shown while this one runs" % len(albums))
         except FileNotFoundError:
             pass
@@ -656,6 +683,7 @@ class Library:
             with self.lock:
                 self.artists, self.albums, self.composers = artist_list, albums, composer_list
                 self._tracks = None
+                self.gen += 1
                 self.scanned_at = time.time()
                 self.error = None
                 self.problems = problems
@@ -768,6 +796,7 @@ class Library:
             self.artists = group_artists(self.albums)
             self.composers = group_composers(self.albums, self.artists)
             self._tracks = None
+            self.gen += 1
 
     def refresh_people(self):
         """After an album was looked up online: its composers (when the tags give none), regrouped."""
@@ -776,6 +805,7 @@ class Library:
                 album["composers"] = album["tagComposers"] or AlbumInfo.composers_of(album["id"])
             self.composers = group_composers(self.albums, self.artists)
             self._tracks = None
+            self.gen += 1
 
     def tracks_index(self):
         """Every track, for the search and the tracks list: [album id, disc (-1: audio files), number, title,
@@ -1076,7 +1106,7 @@ def sacd_toc(path):
                     genre = SACD_GENRES[master[43]] if master[40] == 1 and master[43] < len(SACD_GENRES) else ""
                     text = sectors(511)
                     catalog = master[24:40].split(b"\0")[0].decode("latin-1", "replace").strip()
-                    result = {"area": area, "areas": formats, "names": names, "tracks": areas[area], "genre": genre,
+                    result = {"area": area, "areas": formats, "names": names, "tracks": areas[area], "areaTracks": areas, "genre": genre,
                               "label": sacd_publisher(text), "catalog": catalog if re.search(r"[0-9A-Za-z]{3}", catalog) else "",
                               "textTitle": sacd_text(text, (16, 32)), "textArtist": sacd_text(text, (18, 34))}
     except (OSError, ValueError, IndexError) as ex:
@@ -1921,8 +1951,23 @@ FAVORITES = Store("favorites.json")          # album ids
 HISTORY = Store("history.json", limit=60)    # [{"album": id, "at": time}], most recent first
 
 
-def remember_played(album_id):
-    HISTORY.put([{"album": album_id, "at": int(time.time())}] + [h for h in HISTORY.get() if h.get("album") != album_id])
+HISTORY_LOCK = threading.Lock()
+
+
+def remember_played(album_id, at=None):
+    """The album goes first in the listening history. `at` (a phone telling later what it played): put at its time, and
+    an album already there at that time or later is left alone (the same report twice changes nothing); returns
+    whether the history changed."""
+    with HISTORY_LOCK:
+        if at is None:
+            HISTORY.put([{"album": album_id, "at": int(time.time())}] + [h for h in HISTORY.get() if h.get("album") != album_id])
+            return True
+        items = HISTORY.get()
+        if any(h.get("album") == album_id and h.get("at", 0) >= at for h in items):
+            return False
+        items = [h for h in items if h.get("album") != album_id] + [{"album": album_id, "at": int(at)}]
+        HISTORY.put(sorted(items, key=lambda h: -h.get("at", 0)))
+        return True
 
 
 # ------------------------------------------------------------------------------------ covers found online
@@ -3506,10 +3551,9 @@ class SacdImage:
         lengths = [int.from_bytes(toc[trl1 + 1028 + 4 * i:trl1 + 1032 + 4 * i], "big") for i in range(count)]
         return {"channels": toc[32], "dst": (toc[21] & 0x0F) == 0, "tracks": list(zip(starts, lengths))}
 
-    def frames(self, start, length):
-        """Audio frames of a track (1/75 s each): the audio packets of its sectors, a frame starting at each packet
-        flagged frame_start. Sector header byte: packet count (bits 7-5), frame info count (4-2), DST (0)."""
-        current, started = bytearray(), False
+    def packets(self, start, length, payload=True):
+        """The audio packets of a track's sectors, in order: (sector, frame_start, bytes) (bytes is b"" without
+        `payload`). Sector header byte: packet count (bits 7-5), frame info count (4-2), DST (0)."""
         for first in range(start, start + length, 256):
             data = self.sectors(first, min(256, start + length - first))
             for off in range(0, len(data), 2048):
@@ -3523,33 +3567,98 @@ class SacdImage:
                 p += frame_infos * (4 if dst else 3)
                 for frame_start, data_type, size in infos:
                     if data_type == 2:                  # audio (3: supplementary data, 7: padding)
-                        if frame_start:
-                            if started and current:
-                                yield bytes(current)
-                            current, started = bytearray(), True
-                        if started:
-                            current += s[p:p + size]
+                        yield first + off // 2048, frame_start, s[p:p + size] if payload else b""
                     p += size
+
+    def frames(self, start, length):
+        """Audio frames of a track (1/75 s each): a frame starts at each packet flagged frame_start."""
+        current, started = bytearray(), False
+        for _sector, frame_start, data in self.packets(start, length):
+            if frame_start:
+                if started and current:
+                    yield bytes(current)
+                current, started = bytearray(), True
+            if started:
+                current += data
         if current:
             yield bytes(current)
 
+    def frame_index(self, start, length):
+        """The sector where each frame of a track starts: frame n begins in sector index[n] (several small DST frames
+        can share one). One read of the track, no copy of the sound. Duration = len(index) / 75, and a seek to frame n
+        reads from index[n] and drops the frames that start earlier in that same sector."""
+        return [sector for sector, frame_start, _d in self.packets(start, length, False) if frame_start]
 
-def dff(channels, dst, frames):
-    """A DSDIFF file (DSD or DST) holding these frames, for ffmpeg."""
-    def chunk(cid, body):
-        return cid + struct.pack(">Q", len(body)) + body + (b"\0" if len(body) % 2 else b"")
+    def frames_from(self, start, length, index, n):
+        """Frames n, n+1... of a track, using its frame index."""
+        if n <= 0:
+            yield from self.frames(start, length)
+            return
+        sector = index[n]
+        skip = n - index.index(sector)                  # frames that start earlier in the same sector
+        for frame in self.frames(sector, start + length - sector):
+            if skip:
+                skip -= 1
+                continue
+            yield frame
+
+
+def dff_chunk(cid, body):
+    return cid + struct.pack(">Q", len(body)) + body + (b"\0" if len(body) % 2 else b"")
+
+
+def dff_prop(channels, dst):
+    """The PROP chunk of a DSDIFF file (2.8224 MHz, the channel ids, DSD or DST)."""
     ids = {2: [b"SLFT", b"SRGT"], 5: [b"MLFT", b"MRGT", b"C   ", b"LS  ", b"RS  "],
            6: [b"MLFT", b"MRGT", b"C   ", b"LFE ", b"LS  ", b"RS  "]}.get(channels) or [b"C%03d" % i for i in range(channels)]
     name = b"DST Encoded" if dst else b"not compressed"
     cmpr = (b"DST " if dst else b"DSD ") + bytes([len(name)]) + name + (b"\0" if (len(name) + 1) % 2 else b"")
-    prop = b"SND " + chunk(b"FS  ", struct.pack(">I", 2822400)) + chunk(b"CHNL", struct.pack(">H", channels) + b"".join(ids)) \
-        + chunk(b"CMPR", cmpr)
+    prop = b"SND " + dff_chunk(b"FS  ", struct.pack(">I", 2822400)) + dff_chunk(b"CHNL", struct.pack(">H", channels) + b"".join(ids)) \
+        + dff_chunk(b"CMPR", cmpr)
+    return dff_chunk(b"PROP", prop)
+
+
+def dff(channels, dst, frames):
+    """A DSDIFF file (DSD or DST) holding these frames, for ffmpeg."""
     if dst:
-        audio = chunk(b"DST ", chunk(b"FRTE", struct.pack(">IH", len(frames), 75)) + b"".join(chunk(b"DSTF", x) for x in frames))
+        audio = dff_chunk(b"DST ", dff_chunk(b"FRTE", struct.pack(">IH", len(frames), 75)) + b"".join(dff_chunk(b"DSTF", x) for x in frames))
     else:
-        audio = chunk(b"DSD ", b"".join(frames))
-    body = b"DSD " + chunk(b"FVER", struct.pack(">I", 0x01050000)) + chunk(b"PROP", prop) + audio
+        audio = dff_chunk(b"DSD ", b"".join(frames))
+    body = b"DSD " + dff_chunk(b"FVER", struct.pack(">I", 0x01050000)) + dff_prop(channels, dst) + audio
     return b"FRM8" + struct.pack(">Q", len(body)) + body
+
+
+REV_BITS = bytes(int("{:08b}".format(i)[::-1], 2) for i in range(256))
+
+
+def dsf_stream_header(channels, nframes):
+    """The start of a DSF file piped into ffmpeg (`-f dsf -i pipe:0`: the DSDIFF reader cannot read an unseekable input).
+    Its sizes claim `nframes` frames, exactly (ffmpeg trims the padding of the last block by them; a stream that ends
+    sooner just ends)."""
+    block = 4096
+    per_channel = ((nframes * 4704 + block - 1) // block) * block
+    fmt = b"fmt " + struct.pack("<Q", 52) + struct.pack("<IIIIIIQII", 1, 0, {1: 1, 2: 2, 3: 3, 4: 4, 5: 6, 6: 7}.get(channels, 2),
+                                                       channels, 2822400, 1, nframes * 4704 * 8, block, 0)
+    data = 12 + per_channel * channels
+    return b"DSD " + struct.pack("<QQQ", 28, 28 + 52 + data, 0) + fmt + b"data" + struct.pack("<Q", data)
+
+
+def dsf_stream_blocks(channels, frames):
+    """DSF audio blocks from DSDIFF frames (4704 bytes per channel, channels interleaved byte by byte, first bit in the
+    MSB): each channel in turn, 4096 bytes at a time, bits reversed (DSF is LSB first). The last block is padded with
+    the DSD silence pattern."""
+    block = 4096
+    bufs = [bytearray() for _ in range(channels)]
+    for frame in frames:
+        for c in range(channels):
+            bufs[c] += frame[c::channels]
+        while len(bufs[0]) >= block:
+            yield b"".join(bytes(b[:block]) for b in bufs).translate(REV_BITS)
+            for b in bufs:
+                del b[:block]
+    if bufs[0]:
+        pad = block - len(bufs[0])
+        yield b"".join(bytes(b) + b"\x69" * pad for b in bufs).translate(REV_BITS)
 
 
 # ------------------------------------------------------------------------------------ dynamic range
@@ -4501,6 +4610,22 @@ class Lyrics:
         return sorted(lines, key=lambda x: x[0]) or None
 
     @classmethod
+    def cached(cls, album, disc, n):
+        """What is already kept for a track (the remote port never asks LRCLIB): the lyrics or {"found": False}."""
+        track = cls.describe(album, disc, n)
+        if not track or not track["title"]:
+            return {"found": False}
+        path = os.path.join(cls.DIR, "%s-%s-%d.json" % (album["id"], "f" if disc is None else "d%d" % disc, n))
+        try:
+            with open(path, encoding="utf-8") as f:
+                cached = json.load(f)
+            if cached.get("title") == track["title"] and cached.get("found"):
+                return cached
+        except (OSError, ValueError):
+            pass
+        return {"found": False}
+
+    @classmethod
     def get(cls, album, disc, n):
         track = cls.describe(album, disc, n)
         if not track or not track["title"]:
@@ -4999,6 +5124,21 @@ def in_folder(album):
     return bool(cover) and not str(cover).startswith(COVERS_DIR)
 
 
+def library_folders():
+    """GET /api/folders (the page, and the remote port with the same answer): the library as folders, from the albums'
+    own folder: {"folders": [{"dir": "Jazz/Kind of Blue (1959)", "album": "<id>"}, ...]}, slash-separated paths relative to
+    the music folder, sorted; the page builds the tree. An album at the root has an empty dir. Cheap: no disk access."""
+    with LIB.lock:
+        rows = [{"dir": (a.get("dir") or "").replace(os.sep, "/").strip("/"), "album": a["id"]} for a in LIB.albums.values()]
+    rows.sort(key=lambda r: (r["dir"].casefold(), r["album"]))
+    return {"folders": rows}
+
+
+def library_playlists():
+    """GET /api/playlists: the library's playlists. None exist yet; Listen Later and the smart lists come later ("soon")."""
+    return {"playlists": [], "soon": ["listen_later"]}
+
+
 class AlbumFiles:
     """Writes an album's cover into the music folder itself, so every player sees it (the user's choice, 2026-11-23):
     "folder.jpg" in the album's folder and the same picture in the tags of its FLAC and DSF files (mutagen, installed
@@ -5462,6 +5602,17 @@ def clean_settings(body):
     return out, None
 
 
+def save_settings_quiet(settings):
+    """Saves some settings without restarting (the ones that apply live); the in-memory copy follows."""
+    os.makedirs(DATA_DIR, exist_ok=True)
+    merged = dict(read_json_file(SETTINGS_FILE, None) or {}, **settings)
+    tmp = SETTINGS_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(merged, f, indent=1, ensure_ascii=False)
+    os.replace(tmp, SETTINGS_FILE)
+    SETTINGS.update({k: v for k, v in settings.items() if k in DEFAULTS})
+
+
 def save_settings_and_restart(settings):
     os.makedirs(DATA_DIR, exist_ok=True)
     # what the file holds besides what was checked (keys this page does not show) stays
@@ -5474,6 +5625,8 @@ def save_settings_and_restart(settings):
 
     def restart():
         time.sleep(1.0)   # let the answer reach the page
+        if not settings.get("remote_enabled") or not settings.get("remote_autoopen", True):
+            REMOTE.shutdown()                  # execv runs no exit hooks: the router's mapping is taken away first
         os.execv(sys.executable, [sys.executable] + sys.argv)
     threading.Thread(target=restart, daemon=True).start()
 
@@ -12682,6 +12835,4318 @@ def setup_save(body):
     return settings, None
 
 
+def _build_x509lite():
+    """X509Lite: a minimal stdlib-only X.509 for P-256 / ECDSA-SHA256 (RFC 6979 nonces): the server's identity, the device CA and
+    the devices' certificates (no openssl binary, no pip package: Docker, Synology and the rest all run it the same way).
+    Built inside a function so that its short names (P, N, seq, sign...) stay out of the server's namespace."""
+    import hashlib, hmac, os, base64, time, datetime
+
+    P = 0xFFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF
+    N = 0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551
+    A = P - 3
+    B = 0x5AC635D8AA3A93E7B3EBBD55769886BC651D06B0CC53B0F63BCE3C3E27D2604B
+    G = (0x6B17D1F2E12C4247F8BCE6E563A440F277037D812DEB33A0F4A13945D898C296,
+         0x4FE342E2FE1A7F9B8EE7EB4A7C0F9E162BCE33576B315ECECBB6406837BF51F5)
+
+    def _dbl(p):
+        x, y, z = p
+        if not y: return (0, 1, 0)
+        ys = y * y % P
+        s = 4 * x * ys % P
+        m = (3 * x * x + A * pow(z, 4, P)) % P
+        x2 = (m * m - 2 * s) % P
+        return (x2, (m * (s - x2) - 8 * ys * ys) % P, 2 * y * z % P)
+
+    def _add(p, q):
+        if not p[2]: return q
+        if not q[2]: return p
+        x1, y1, z1 = p; x2, y2, z2 = q
+        z1s = z1 * z1 % P; z2s = z2 * z2 % P
+        u1 = x1 * z2s % P; u2 = x2 * z1s % P
+        s1 = y1 * z2 * z2s % P; s2 = y2 * z1 * z1s % P
+        if u1 == u2:
+            return _dbl(p) if s1 == s2 else (0, 1, 0)
+        h = u2 - u1; r = s2 - s1
+        h2 = h * h % P; h3 = h * h2 % P; v = u1 * h2 % P
+        x3 = (r * r - h3 - 2 * v) % P
+        return (x3, (r * (v - x3) - s1 * h3) % P, h * z1 * z2 % P)
+
+    def _mul(k, pt):
+        r = (0, 1, 0); q = (pt[0], pt[1], 1)
+        while k:
+            if k & 1: r = _add(r, q)
+            q = _dbl(q); k >>= 1
+        return _aff(r)
+
+    def _aff(p):
+        if not p[2]: return None
+        zi = pow(p[2], -1, P)
+        return (p[0] * zi * zi % P, p[1] * zi ** 3 % P)
+
+    def on_curve(pt):
+        x, y = pt
+        return 0 < x < P and 0 < y < P and (y * y - (x ** 3 + A * x + B)) % P == 0
+
+    def gen_key():
+        while True:
+            d = int.from_bytes(os.urandom(32), "big")
+            if 1 <= d < N: return d
+
+    def pub_of(d):
+        return _mul(d, G)
+
+    def _bits2int(b):
+        return int.from_bytes(b, "big")
+
+    def _rfc6979_k(d, h):
+        x = d.to_bytes(32, "big")
+        h1 = (_bits2int(h) % N).to_bytes(32, "big")
+        V = b"\x01" * 32; K = b"\x00" * 32
+        K = hmac.new(K, V + b"\x00" + x + h1, hashlib.sha256).digest()
+        V = hmac.new(K, V, hashlib.sha256).digest()
+        K = hmac.new(K, V + b"\x01" + x + h1, hashlib.sha256).digest()
+        V = hmac.new(K, V, hashlib.sha256).digest()
+        while True:
+            V = hmac.new(K, V, hashlib.sha256).digest()
+            k = _bits2int(V)
+            if 1 <= k < N: return k
+            K = hmac.new(K, V + b"\x00", hashlib.sha256).digest()
+            V = hmac.new(K, V, hashlib.sha256).digest()
+
+    def sign(d, msg):
+        h = hashlib.sha256(msg).digest()
+        z = _bits2int(h)
+        k = _rfc6979_k(d, h)
+        r = _mul(k, G)[0] % N
+        s = pow(k, -1, N) * (z + r * d) % N
+        assert r and s
+        return r, s
+
+    def verify(pub, msg, r, s):
+        if not (0 < r < N and 0 < s < N and on_curve(pub)): return False
+        z = _bits2int(hashlib.sha256(msg).digest())
+        w = pow(s, -1, N)
+        pt = _aff(_add(_to_j(_mul(z * w % N, G)), _to_j(_mul(r * w % N, pub))))
+        return pt is not None and pt[0] % N == r
+
+    def _to_j(p):
+        return (0, 1, 0) if p is None else (p[0], p[1], 1)
+
+    # ---- DER ----
+    def _len(n):
+        if n < 0x80: return bytes([n])
+        b = n.to_bytes((n.bit_length() + 7) // 8, "big")
+        return bytes([0x80 | len(b)]) + b
+    def tlv(t, c): return bytes([t]) + _len(len(c)) + c
+    def seq(*c): return tlv(0x30, b"".join(c))
+    def sset(*c): return tlv(0x31, b"".join(c))
+    def integer(n):
+        b = n.to_bytes(max(1, (n.bit_length() + 8) // 8), "big")
+        return tlv(0x02, b)
+    def oid(s):
+        a = [int(x) for x in s.split(".")]
+        out = bytes([a[0] * 40 + a[1]])
+        for v in a[2:]:
+            e = [v & 0x7F]; v >>= 7
+            while v: e.append(0x80 | (v & 0x7F)); v >>= 7
+            out += bytes(reversed(e))
+        return tlv(0x06, out)
+    def octets(b): return tlv(0x04, b)
+    def bitstr(b): return tlv(0x03, b"\x00" + b)
+    def utf8(s): return tlv(0x0C, s.encode())
+    def boolean(v): return tlv(0x01, b"\xff" if v else b"\x00")
+    def gtime(t): return tlv(0x18, t.strftime("%Y%m%d%H%M%SZ").encode())
+    def ctx(n, c, constructed=True): return tlv((0xA0 if constructed else 0x80) | n, c)
+
+    OID_EC = "1.2.840.10045.2.1"; OID_P256 = "1.2.840.10045.3.1.7"
+    OID_ECDSA_SHA256 = "1.2.840.10045.4.3.2"; OID_CN = "2.5.4.3"
+
+    def spki(pub):
+        return seq(seq(oid(OID_EC), oid(OID_P256)),
+                   bitstr(b"\x04" + pub[0].to_bytes(32, "big") + pub[1].to_bytes(32, "big")))
+
+    def parse_spki(der):
+        """Sanity check of a P-256 SubjectPublicKeyInfo; returns the point."""
+        hdr = bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d030107034200")
+        if len(der) != 91 or der[:26] != hdr or der[26] != 4:
+            raise ValueError("not a P-256 SPKI")
+        pt = (int.from_bytes(der[27:59], "big"), int.from_bytes(der[59:91], "big"))
+        if not on_curve(pt): raise ValueError("point not on curve")
+        return pt
+
+    def _name(cn): return seq(sset(seq(oid(OID_CN), utf8(cn))))
+    def _sig(r, s): return seq(integer(r), integer(s))
+
+    def make_cert(subject_cn, subject_spki_der, issuer_cn, issuer_d, *, ca=False,
+                  days=365, san=None, serial=None, server=False, client=False, now=None):
+        parse_spki(subject_spki_der)
+        now = now or datetime.datetime.now(datetime.timezone.utc)
+        nb = now - datetime.timedelta(hours=1); na = now + datetime.timedelta(days=days)
+        serial = serial or int.from_bytes(os.urandom(16), "big") >> 2 | 1 << 120
+        ski = hashlib.sha1(subject_spki_der[26 + 1:]).digest()  # hash of the point
+        ext = [seq(oid("2.5.29.19"), boolean(True), octets(seq(boolean(True)) if ca else seq())),
+               seq(oid("2.5.29.15"), boolean(True),
+                   octets(bitstr_ku(0x06 if ca else 0x80))),
+               seq(oid("2.5.29.14"), octets(octets(ski)))]
+        if server or client:
+            ext.append(seq(oid("2.5.29.37"), octets(seq(oid("1.3.6.1.5.5.7.3.1" if server else "1.3.6.1.5.5.7.3.2")))))
+        if san:
+            ext.append(seq(oid("2.5.29.17"), octets(seq(tlv(0x82, san.encode())))))
+        sigalg = seq(oid(OID_ECDSA_SHA256))
+        tbs = seq(ctx(0, integer(2)), integer(serial), sigalg, _name(issuer_cn),
+                  seq(gtime(nb), gtime(na)), _name(subject_cn), subject_spki_der,
+                  ctx(3, seq(*ext)))
+        r, s = sign(issuer_d, tbs)
+        return seq(tbs, sigalg, bitstr(_sig(r, s)))
+
+    def bitstr_ku(byte):
+        # keyUsage: 0x80 digitalSignature; 0x06 keyCertSign|cRLSign; unused bits: trailing zeros
+        unused = (byte & -byte).bit_length() - 1
+        return bytes([3, 2, unused, byte])
+
+    def pem(label, der):
+        b = base64.b64encode(der).decode()
+        return f"-----BEGIN {label}-----\n" + "\n".join(b[i:i+64] for i in range(0, len(b), 64)) + f"\n-----END {label}-----\n"
+
+    def key_pem(d):
+        """SEC1 ECPrivateKey PEM."""
+        pub = pub_of(d)
+        der = seq(integer(1), octets(d.to_bytes(32, "big")),
+                  ctx(0, oid(OID_P256)), ctx(1, bitstr(b"\x04" + pub[0].to_bytes(32, "big") + pub[1].to_bytes(32, "big"))))
+        return pem("EC PRIVATE KEY", der)
+
+    def new_ca(cn=None, days=3650):
+        d = gen_key(); cn = cn or os.urandom(8).hex()
+        return d, make_cert(cn, spki(pub_of(d)), cn, d, ca=True, days=days), cn
+
+    def new_server(cn=None, days=365, d=None):
+        d = d or gen_key(); cn = cn or os.urandom(8).hex()
+        return d, make_cert(cn, spki(pub_of(d)), cn, d, server=True, san="oppomusic.invalid", days=days)
+
+    def issue_device(ca_d, ca_cn, dev_spki_der, cn=None, days=365):
+        return make_cert(cn or os.urandom(8).hex(), dev_spki_der, ca_cn, ca_d, client=True, days=days)
+
+    def spki_sha256(cert_der):
+        """SHA-256 over the SPKI of a cert produced by this module (found by header)."""
+        hdr = bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d030107034200")
+        i = cert_der.find(hdr)
+        return hashlib.sha256(cert_der[i:i+91]).hexdigest()
+
+    return types.SimpleNamespace(**{k: v for k, v in locals().items() if not k.startswith("__")})
+
+
+X509Lite = _build_x509lite()
+
+
+# ---------------------------------------------------------------- views shared by the page (8098) and the remote port
+# The page's Handler and the remote listener's handler both call these: same JSON, one place. `remote=True` is the
+# phone's flavour: no edit flags, no file or folder names, the stream key and source of every track.
+
+def album_detail(album, remote=False):
+    """GET /api/album/<id>: the album, its disc images' tracks and its files' tracks, with edits applied."""
+    names = Edits.get(album["id"]).get("tracks") or {}
+    info = {k: v for k, v in album.items() if k not in ("dir", "discs", "folder_cover")} | {"cover": bool(album["cover"])}
+    if not remote:
+        info["customCover"] = bool(Edits.get(album["id"]).get("cover"))
+        info["inFolder"] = in_folder(album)       # no cover in the folder: the page offers the one of the tags
+        info["tagCover"] = bool(not info["inFolder"] and AlbumFiles.embedded(album))
+    info["discs"] = []
+    # Composers of the tracks: tags or SACD texts, else MusicBrainz (when its tracks match the album's)
+    mb = AlbumInfo.cached(album["id"]) or {}
+    mb_tracks = mb.get("trackComposers") or []
+    mb_flat = [names_ for medium in mb_tracks for names_ in medium]
+
+    def mb_composers(disc, n):
+        if album["discs"] and disc is not None:      # a track of a disc image
+            if [len(m) for m in mb_tracks] == AlbumInfo.our_counts(album) and 0 < n <= len(mb_tracks[disc]):
+                return ", ".join(mb_tracks[disc][n - 1])
+        elif len(mb_flat) == len(album["tracks"]) and 0 < n <= len(mb_flat):
+            return ", ".join(mb_flat[n - 1])
+        return ""
+    for i, d in enumerate(album["discs"]):
+        toc = sacd_toc(os.path.join(MUSIC_ROOT, album["dir"], d["file"])) or {}
+        drs = DR.disc(os.path.join(MUSIC_ROOT, album["dir"], d["file"])) or []
+        tracks = [tr | {"origTitle": tr.get("title"), "title": names.get("d%d:%d" % (i, tr["n"])) or tr.get("title"),
+                        "dr": drs[tr["n"] - 1] if tr["n"] - 1 < len(drs) else None,
+                        "composer": ", ".join(composer_names([tr.get("composer")])) or mb_composers(i, tr["n"])}
+                  for tr in (((toc.get("areaTracks") or {}).get(remote_sacd_area(toc)) if remote else None) or toc.get("tracks") or [])]
+        info["discs"].append(d | {"tracks": tracks, "areas": toc.get("areas") or []})
+    tracks = []
+    for t in album["tracks"]:
+        tag = audio_info(os.path.join(MUSIC_ROOT, album["dir"], t["file"]))
+        title = tag.get("title") or t["title"]
+        tracks.append(t | {"title": names.get("f:%d" % t["n"]) or title, "origTitle": title, "duration": tag.get("duration"),
+                           "dr": DR.track(os.path.join(MUSIC_ROOT, album["dir"], t["file"])),
+                           "channels": channel_label(tag.get("channels")), "rate": tag.get("rate"),
+                           "bits": tag.get("bits"),
+                           "composer": ", ".join(composer_names(tag.get("composer"))) or mb_composers(None, t["n"])})
+    info["tracks"] = tracks
+    if remote:
+        remote_album_view(album, info)
+    return info
+
+
+def artist_detail(artist, cached=False):
+    """GET /api/artist/<id>. cached: only what is already known (the remote port never looks anything up online)."""
+    info = (Artists.cached(artist["id"]) if cached else Artists.get(artist)) or {}
+    return info | {"id": artist["id"], "name": artist["name"], "albums": artist["albums"],
+                   "composed": artist.get("composed") or [], "composer": bool(artist.get("composer")),
+                   "custom": os.path.isfile(Artists.path(artist["id"], "custom.jpg"))}
+
+
+def artist_image_file(artist, kind):
+    """The picture file of an artist ("fanart" or the photo), or None."""
+    name = "fanart.jpg" if kind == "fanart" else ("custom.jpg" if os.path.isfile(Artists.path(artist["id"], "custom.jpg")) else "photo.jpg")
+    path = Artists.path(artist["id"], name)
+    return path if os.path.isfile(path) else None
+
+
+def album_info_view(album, cached=False):
+    """GET /api/album/<id>/info. cached: no MusicBrainz lookup."""
+    info = (AlbumInfo.cached(album["id"]) if cached else AlbumInfo.get(album)) or {}
+    return info | {"tagLabel": album.get("label") or "", "tagged": bool(album.get("mbRelease"))}
+
+
+def album_cover_file(album, size_arg):
+    """(path, content type) of an album's thumbnail ("600" or the default 300), or (None, None)."""
+    path, _ = Thumbs.path(album, 600 if size_arg == "600" else 300)
+    if not path:
+        return None, None
+    return path, "image/png" if os.path.splitext(path)[1].lower() == ".png" else "image/jpeg"
+
+
+# What a phone can play as it is (Android's own decoders) and the type it is sent as. Anything else is converted.
+REMOTE_NATIVE = {".flac": "audio/flac", ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".aac": "audio/aac",
+                 ".ogg": "audio/ogg", ".wav": "audio/wav"}
+REMOTE_KEY_PATH_RE = re.compile(r"^(f|d\d{1,2}):(\d{1,3})$")
+
+
+def wav_info(path):
+    """Channels, rate, bits and duration from a WAV header (RIFF chunks), or {}."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(12)
+            if head[:4] != b"RIFF" or head[8:12] != b"WAVE":
+                return {}
+            fmt = None
+            for _ in range(64):
+                h = f.read(8)
+                if len(h) < 8:
+                    break
+                cid, size = h[:4], struct.unpack("<I", h[4:])[0]
+                if cid == b"fmt ":
+                    fmt = struct.unpack("<HHIIHH", f.read(16)[:16])
+                    f.seek(size - 16 + (size & 1), 1)
+                elif cid == b"data" and fmt:
+                    ch, rate, bits = fmt[1], fmt[2], fmt[5]
+                    dur = round(size / (rate * ch * bits / 8), 2) if rate and ch and bits else None
+                    return {"channels": ch, "rate": rate, "bits": bits, "duration": dur}
+                else:
+                    f.seek(size + (size & 1), 1)
+    except (OSError, struct.error):
+        pass
+    return {}
+
+
+class RemoteProbe:
+    """What `ffmpeg -i` says of a file (codec, rate, channels, duration): for the formats whose header the server does
+    not read itself (MP3, M4A, Ogg…). Run only when a stream is asked for; the page's views use what is already known."""
+    memo, lock = {}, threading.Lock()
+    LAYOUTS = {"mono": 1, "stereo": 2, "2.1": 3, "3.0": 3, "3.0(back)": 3, "4.0": 4, "quad": 4, "quad(side)": 4, "5.0": 5,
+               "5.0(side)": 5, "5.1": 6, "5.1(side)": 6, "6.0": 6, "6.1": 7, "7.0": 7, "7.1": 8, "7.1(wide)": 8}
+
+    @classmethod
+    def key(cls, path):
+        st = os.stat(path)
+        return (path, st.st_size, int(st.st_mtime))
+
+    @classmethod
+    def cached(cls, path):
+        try:
+            return cls.memo.get(cls.key(path)) or {}
+        except OSError:
+            return {}
+
+    @classmethod
+    def get(cls, path):
+        try:
+            k = cls.key(path)
+        except OSError:
+            return {}
+        with cls.lock:
+            if k in cls.memo:
+                return cls.memo[k]
+        info = {}
+        if DR.ffmpeg:
+            try:
+                r = subprocess.run([DR.ffmpeg, "-nostdin", "-hide_banner", "-i", path], capture_output=True, text=True,
+                                   timeout=20, errors="replace")
+                m = re.search(r"Audio: (\w+)[^,\n]*, (\d+) Hz, ([^,\n]+)", r.stderr)
+                if m:
+                    lay = m.group(3).strip()
+                    n = cls.LAYOUTS.get(lay) or cls.LAYOUTS.get(re.sub(r"\(.*\)$", "", lay))
+                    if n is None:
+                        c = re.match(r"(\d+) channels", lay)
+                        n = int(c.group(1)) if c else None
+                    info = {"codec": m.group(1), "rate": int(m.group(2)), "channels": n}
+                d = re.search(r"Duration: (\d+):(\d+):(\d+(?:\.\d+)?)", r.stderr)
+                if d:
+                    info["duration"] = round(int(d.group(1)) * 3600 + int(d.group(2)) * 60 + float(d.group(3)), 2)
+            except (OSError, subprocess.SubprocessError) as ex:
+                log("remote: probe failed for", path, repr(ex))
+        with cls.lock:
+            if len(cls.memo) > 5000:
+                cls.memo.clear()
+            cls.memo[k] = info
+        return info
+
+
+def remote_plan(album, key, probe=False):
+    """How a track goes to a phone, from the library index only: {"path", "format", "rate", "bits", "channels",
+    "duration", "mode": "orig" | "convert" | "sacd", "ctype"} or None when the key names no track. `probe`: run
+    ffmpeg on formats whose channel count is not in the index (MP3, M4A, Ogg); without it only what is cached counts."""
+    m = REMOTE_KEY_PATH_RE.match(key or "")
+    if not m or not album:
+        return None
+    n = int(m.group(2))
+    if m.group(1) != "f":                                  # a disc image: converted from the SACD (stereo area when it has one)
+        i = int(m.group(1)[1:])
+        if i >= len(album["discs"]) or n < 1:
+            return None
+        d = album["discs"][i]
+        path = os.path.join(MUSIC_ROOT, album["dir"], d["file"])
+        real = remote_safe_path(path)
+        if not real:
+            return None
+        toc = sacd_toc(path) or {}
+        area = remote_sacd_area(toc)
+        tracks = (toc.get("areaTracks") or {}).get(area) or toc.get("tracks") or []
+        tr = next((t for t in tracks if t.get("n") == n), None)
+        if not tr:
+            return None
+        names = toc.get("names") or [toc.get("area")]
+        fmt = (toc.get("areas") or [{}] * len(names))[names.index(area)] if area in names else {}
+        channels = REMOTE_CHANNELS.get(fmt.get("channels")) or (2 if area == "2ch" else 6)
+        return {"path": real, "format": "SACD", "rate": SACD_RATE, "bits": 1, "channels": channels, "duration": tr.get("duration"),
+                "mode": "sacd", "ctype": None, "area": area, "track": n, "dst": bool(fmt.get("dst")), "lossy": False}
+    tr = next((t for t in album["tracks"] if t["n"] == n), None)
+    if not tr:
+        return None
+    path = os.path.join(MUSIC_ROOT, album["dir"], tr["file"])
+    real = remote_safe_path(path)                          # resolved and checked before anything reads or probes the file
+    if not real:
+        return None
+    ext = os.path.splitext(tr["file"])[1].lower()
+    tag = audio_info(path) if ext in (".flac", ".dsf", ".dff") else wav_info(path) if ext == ".wav" else {}
+    probed = {}
+    if not tag.get("channels") or not tag.get("duration"):
+        probed = RemoteProbe.get(real) if probe else RemoteProbe.cached(real)
+    info = {"path": real, "format": ext[1:].upper(), "rate": tag.get("rate") or probed.get("rate"), "bits": tag.get("bits"),
+            "channels": tag.get("channels") or probed.get("channels"), "duration": tag.get("duration") or probed.get("duration")}
+    if ext in (".dsf", ".dff"):
+        info["bits"] = 1
+    channels = info["channels"] or 2
+    native = ext in REMOTE_NATIVE and channels <= 2
+    info.update(mode="orig" if native else "convert", ctype=REMOTE_NATIVE.get(ext) if native else "audio/flac",
+                lossy=ext in REMOTE_LOSSY or (ext == ".m4a" and (probed.get("codec") or "") != "alac"), track=n)
+    return info
+
+
+REMOTE_CHANNELS = {"mono": 1, "2.0": 2, "3.0": 3, "4.0": 4, "5.0": 5, "5.1": 6, "6.1": 7, "7.1": 8}
+
+
+def remote_sacd_area(toc):
+    """The area of a disc image a phone is sent: the stereo one when there is one (the producer's own stereo mix), else
+    the multichannel one, folded to stereo."""
+    names = toc.get("names") or [toc.get("area")]
+    return "2ch" if "2ch" in names else toc.get("area")
+
+
+def remote_source_view(plan):
+    return {"format": plan["format"], "rate": plan["rate"], "bits": plan["bits"], "channels": plan["channels"]}
+
+
+def remote_album_view(album, info):
+    """The phone's flavour of an album page (in place): the edit flags, the folders and the file names are gone, each
+    track gets its stream key and what it is made of, and says whether this server can stream it and how."""
+    for k in ("orig", "lib", "edited"):
+        info.pop(k, None)
+    can_convert = bool(DR.ffmpeg)
+    caps = RemoteCaps.get(DR.ffmpeg) if can_convert else {}
+    for i, d in enumerate(info["discs"]):
+        d.pop("file", None)
+        d["name"] = "Disc %d" % (i + 1)                    # the image's file name is not for the phone
+        for t in d["tracks"]:
+            t["key"] = "d%d:%d" % (i, t["n"])
+            plan = remote_plan(album, t["key"])
+            if not plan:
+                t["source"] = {"format": "SACD", "rate": None, "bits": None, "channels": None}
+                t["remotePlayable"], t["remoteMode"] = False, "convert"
+                continue
+            t["source"] = {"format": "SACD", "rate": plan["rate"], "bits": 1, "channels": plan["channels"], "dst": plan["dst"],
+                           "area": plan["area"]}
+            t["remoteMode"] = "convert"
+            t["remotePlayable"] = bool(can_convert and caps.get("dsd") and (caps.get("dst") or not plan["dst"]))
+    for t in info["tracks"]:
+        t.pop("file", None)
+        t["key"] = "f:%d" % t["n"]
+        plan = remote_plan(album, t["key"])                # None too when the file is not inside the music folder
+        if not plan:
+            t["remotePlayable"], t["remoteMode"] = False, "convert"
+            continue
+        t["source"] = remote_source_view(plan)
+        t["remoteMode"] = plan["mode"]
+        t["remotePlayable"] = plan["mode"] == "orig" or can_convert
+        t["lossy"] = bool(plan.get("lossy"))
+
+
+def remote_downmix(channels):
+    """An ffmpeg `pan` that folds N channels into stereo with ITU-R BS.775 coefficients (centre and surrounds at
+    -3 dB, LFE dropped) and 6 dB of headroom, by channel index (FLAC/WAVE order: FL FR FC LFE BL BR SL SR)."""
+    g, h = 0.5, 0.354                          # -6 dB, and -6 dB - 3 dB
+    layouts = {3: ("FL=%s*c0+%s*c2", "FR=%s*c1+%s*c2"),
+               4: ("FL=%s*c0+%s*c2", "FR=%s*c1+%s*c3"),
+               5: ("FL=%s*c0+%s*c2+%s*c3", "FR=%s*c1+%s*c2+%s*c4"),
+               6: ("FL=%s*c0+%s*c2+%s*c4", "FR=%s*c1+%s*c2+%s*c5"),
+               7: ("FL=%s*c0+%s*c2+%s*c4+%s*c5", "FR=%s*c1+%s*c2+%s*c4+%s*c6"),
+               8: ("FL=%s*c0+%s*c2+%s*c4+%s*c6", "FR=%s*c1+%s*c2+%s*c5+%s*c7")}
+    if channels == 1:
+        return "pan=stereo|FL=c0|FR=c0"
+    if channels not in layouts:
+        return "pan=stereo|FL=0.35*c0|FR=0.35*c1" if channels > 2 else None
+    left, right = layouts[channels]
+    return "pan=stereo|" + left % ((g,) + (h,) * (left.count("%s") - 1)) + "|" + right % ((g,) + (h,) * (right.count("%s") - 1))
+
+
+# Playback levels (identical to Roon ARC's): what a phone is sent for each, and the ffmpeg chain that makes it.
+REMOTE_LEVELS = ("orig", "cd", "balanced", "bandwidth", "hires96")
+REMOTE_LEVEL_ALIASES = {"original": "orig", "opus256": "balanced", "opus320": "balanced", "opus96": "bandwidth", "hires": "hires96"}
+REMOTE_OPUS_BITRATE = {"balanced": 320000, "bandwidth": 96000}
+REMOTE_PIPELINE = 2          # part of every cache key: raise it when a chain changes what it produces
+REMOTE_LOSSY = {".mp3", ".ogg", ".aac"}          # (.m4a: AAC unless ffmpeg says ALAC)
+SACD_RATE = 2822400
+
+
+def remote_level(q):
+    """The level id for a requested name (an id, or an older alias), None when unknown."""
+    q = REMOTE_LEVEL_ALIASES.get(q, q)
+    return q if q in REMOTE_LEVELS else None
+
+
+class RemoteCaps:
+    """What the installed ffmpeg can do, asked once per binary: {"libopus", "soxr", "dst", "dsd", "flac"}. A missing or
+    unrunnable ffmpeg gives all False."""
+    memo, lock = {}, threading.Lock()
+
+    @classmethod
+    def get(cls, ffmpeg):
+        if not ffmpeg:
+            return {}
+        with cls.lock:
+            if ffmpeg in cls.memo:
+                return cls.memo[ffmpeg]
+        caps = {"libopus": False, "soxr": False, "dst": False, "dsd": False, "flac": False}
+        try:
+            def run(*a):
+                return subprocess.run([ffmpeg, "-hide_banner", *a], capture_output=True, text=True, timeout=15, errors="replace").stdout
+            enc, dec, conf = run("-encoders"), run("-decoders"), run("-buildconf")
+            caps = {"libopus": bool(re.search(r"^\s*A\S*\s+libopus\b", enc, re.M)),
+                    "flac": bool(re.search(r"^\s*A\S*\s+flac\b", enc, re.M)),
+                    "dst": bool(re.search(r"^\s*A\S*\s+dst\b", dec, re.M)),
+                    "dsd": bool(re.search(r"^\s*A\S*\s+dsd_lsbf_planar\b", dec, re.M)),
+                    "soxr": "enable-libsoxr" in conf}
+        except (OSError, subprocess.SubprocessError):
+            pass
+        with cls.lock:
+            cls.memo[ffmpeg] = caps
+        return caps
+
+
+def remote_levels_available(caps, ffmpeg=True):
+    """Level ids this server offers: without ffmpeg only passthrough ("orig"); the Opus ones need libopus."""
+    if not ffmpeg:
+        return ["orig"]
+    return [lv for lv in REMOTE_LEVELS if lv not in REMOTE_OPUS_BITRATE or (caps or {}).get("libopus")]
+
+
+def remote_halve(rate, ceiling):
+    while rate > ceiling:
+        rate //= 2
+    return rate
+
+
+def remote_delivery(plan, level):
+    """What the phone receives for this track at this level, from the plan alone:
+    {"level", "kind": "orig" | "flac" | "opus", "rate", "bits", "channels", "bitrate", "downmix", "dsd", "dst",
+     "steps": [...], "ctype"}. Rules (Roon ARC):
+    - orig: a natively playable stereo file as it is. Else FLAC: same rate and depth (rates above 192 kHz halved, bits
+      16 or 24), DSD -> 24-bit PCM at 88.2 kHz (176.4 kHz from DSD128), more than two channels folded to stereo.
+    - cd: FLAC 16-bit, 44.1 kHz for the 44.1 family and 48 kHz for the 48 family (TPDF dither), DSD -> 44.1 kHz; a lossless
+      stereo file that is already that or less is sent as it is; lossy files are sent as they are.
+    - balanced / bandwidth: lossy files as they are, anything else Opus 320 / 96 kbit/s, 48 kHz stereo.
+    - hires96: like orig with at most 24 bit / 96 kHz (rates above halved), DSD -> 24/88.2."""
+    fmt = plan["format"]
+    dsd = fmt in ("DSF", "DFF", "SACD")
+    dst = bool(plan.get("dst"))
+    channels = plan["channels"] or 2
+    rate = plan.get("rate")
+    bits = plan.get("bits")
+    lossy = bool(plan.get("lossy"))
+    native = plan["mode"] == "orig"                      # a format and a channel count Android plays
+    base = {"level": level, "rate": rate, "bits": bits, "channels": channels, "bitrate": None, "downmix": False,
+            "dsd": dsd, "dst": dst, "steps": [], "ctype": plan.get("ctype")}
+    same = dict(base, kind="orig")
+    deep = bits is None or bits > 16                     # unknown depth counts as deep
+    if native:
+        if level == "orig" or lossy:
+            return same
+        if level == "cd" and not deep and rate and rate <= 48000:
+            return same
+        if level == "hires96" and rate and rate <= 96000 and (bits or 24) <= 24:
+            return same
+    opus = level in REMOTE_OPUS_BITRATE
+    steps = []
+    if dst:
+        steps.append("dst")
+    if dsd:
+        steps.append("dsd2pcm")
+    downmix = channels > 2
+    if downmix:
+        steps.append("downmix")
+    if opus:
+        target, out_bits = 48000, None
+        if rate != target or dsd:
+            steps.append("resample")
+        steps.append("opus")
+        return dict(base, kind="opus", rate=target, bits=None, channels=2, bitrate=REMOTE_OPUS_BITRATE[level], downmix=downmix,
+                    steps=steps, ctype="audio/ogg")
+    src_rate = rate or 44100
+    if level == "cd":
+        if dsd:
+            target = 44100
+        elif src_rate % 44100 == 0:
+            target = 44100
+        else:
+            target = 48000
+        if not dsd and src_rate < target and src_rate in (8000, 11025, 16000, 22050, 24000, 32000):
+            target = src_rate
+        out_bits = 16
+    elif level == "hires96":
+        target = 88200 if dsd else remote_halve(src_rate, 96000)
+        out_bits = 16 if (bits and bits <= 16 and not dsd) else 24
+    else:
+        target = (176400 if src_rate >= 5644800 else 88200) if dsd else remote_halve(src_rate, 192000)
+        out_bits = 16 if (bits and bits <= 16 and not dsd) else 24
+    if not dsd and target != src_rate:
+        steps.append("resample")
+    if dsd and level == "cd":
+        steps.append("resample")
+    if out_bits == 16 and (deep or dsd):
+        steps.append("dither")
+    steps.append("flac")
+    return dict(base, kind="flac", rate=target, bits=out_bits, channels=2, downmix=downmix, steps=steps, ctype="audio/flac")
+
+
+def remote_filter_chain(plan, spec, caps=None):
+    """The ffmpeg -af chain for a conversion: downmix (index-based pan, ITU-R BS.775, -6 dB), DSD low-pass 30 kHz twice
+    (the shaped noise rises above 20 kHz), resample (soxr when ffmpeg has it), +6 dB for DSD (its nominal level sits
+    about 6 dB under a PCM full scale), a look-ahead limiter, and TPDF dither last when the depth is reduced."""
+    caps = caps or {}
+    channels = plan["channels"] or 2
+    dsd = spec["dsd"]
+    target = spec["rate"]
+    chain = []
+    if channels != 2:
+        chain.append(remote_downmix(channels))
+    soxr = ":resampler=soxr:precision=28" if caps.get("soxr") else ""
+    if dsd:
+        chain += ["lowpass=f=30000", "lowpass=f=30000", "aresample=%d%s" % (target, soxr), "volume=6dB"]
+    elif plan.get("rate") and plan["rate"] != target:
+        chain.append("aresample=%d%s" % (target, soxr))
+    if dsd or channels > 2:
+        chain.append("alimiter=limit=0.97:level=0")
+    if spec["kind"] == "flac" and "dither" in spec["steps"]:
+        chain += ["aresample=dither_method=triangular", "aformat=sample_fmts=s16"]
+    return chain
+
+
+def remote_convert_args(plan, start=0.0, ffmpeg=None, spec=None, out="pipe:1", inp=None, caps=None):
+    """The ffmpeg command line of a conversion into `out` (a file, or pipe:1). `inp`: input arguments instead of the file
+    (the SACD feeds), `start`: seconds in (-ss), for a file input."""
+    spec = spec or remote_delivery(dict(plan, mode=plan.get("mode") or "convert"), "orig")
+    args = ["nice", "-n", "10"] if shutil.which("nice") else []
+    args += [ffmpeg or DR.ffmpeg, "-nostdin", "-y", "-hide_banner", "-loglevel", "error", "-nostats", "-progress", "pipe:1", "-threads", "1"]
+    if inp is not None:
+        args += inp
+    else:
+        if start:
+            args += ["-ss", "%.3f" % start]
+        args += ["-i", plan["path"]]
+    args += ["-map", "0:a:0", "-vn", "-map_metadata", "-1"]
+    chain = remote_filter_chain(plan, spec, caps)
+    if chain:
+        args += ["-af", ",".join(chain)]
+    if spec["kind"] == "opus":
+        args += ["-c:a", "libopus", "-b:a", "%dk" % (spec["bitrate"] // 1000), "-vbr", "on", "-application", "audio",
+                 "-ar", "48000", "-ac", "2", "-flush_packets", "1", "-page_duration", "100000", "-f", "ogg"]
+    else:
+        args += ["-c:a", "flac", "-compression_level", "5", "-ac", "2", "-sample_fmt", "s16" if spec["bits"] == 16 else "s32"]
+        if spec["bits"] != 16:
+            args += ["-bits_per_raw_sample", "24"]
+        args += ["-flush_packets", "1", "-f", "flac"]
+    args.append(out)
+    return args
+
+
+def remote_copy_args(path, kind, start, ffmpeg=None, out="pipe:1"):
+    """A stream copy of a cached complete file from `start` seconds (no new encoding): how a seek is served from the cache."""
+    args = ["nice", "-n", "10"] if shutil.which("nice") else []
+    return args + [ffmpeg or DR.ffmpeg, "-nostdin", "-y", "-hide_banner", "-loglevel", "error", "-nostats", "-progress", "pipe:1", "-ss", "%.3f" % start, "-i", path,
+                   "-map", "0:a:0", "-c:a", "copy", "-flush_packets", "1", "-f", "ogg" if kind == "opus" else "flac", out]
+
+
+def remote_safe_path(path, roots=None, exts=None):
+    """The real path of a file when it lies inside one of the allowed folders (the music folder by default), symbolic
+    links resolved, and is a regular file (with one of `exts` when given); else None."""
+    real = os.path.realpath(path)
+    for root in (roots or [MUSIC_ROOT]):
+        root = os.path.realpath(root)
+        if real.startswith(root + os.sep) and os.path.isfile(real):
+            return real if exts is None or os.path.splitext(real)[1].lower() in exts else None
+    return None
+
+
+def remote_track_path(album, plan):
+    """The file of a plan, checked to be inside the music folder (symbolic links resolved), or None."""
+    return remote_safe_path(plan["path"])
+
+
+REMOTE_IMAGES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png"}
+
+
+def remote_image(path):
+    """(real path, content type) of a picture the phone may be given: a thumbnail, a cover, an artist's picture, inside
+    the folders the server keeps them in and a real image type; else (None, None). A raw file of another type is never sent."""
+    if not path:
+        return None, None
+    real = remote_safe_path(path, [MUSIC_ROOT, COVERS_DIR, Artists.DIR, os.path.join(DATA_DIR, "thumbs")], REMOTE_IMAGES)
+    return (real, REMOTE_IMAGES[os.path.splitext(real)[1].lower()]) if real else (None, None)
+
+
+# ---------------------------------------------------------------- remote access (milestone 1)
+# Reaching the library from outside the home network, from the Android app only. Nothing here touches the page's own
+# server (port 8098): the remote listener is a separate server with its own tiny handler and a whitelist of exact
+# paths. A device is a phone that paired at home: its key lives in the Android Keystore, the server signs a certificate
+# for it, and every connection is mutual TLS (no certificate: a TLS alert and nothing else, no HTTP is ever read).
+REMOTE_MAX_DEVICES = 10
+REMOTE_IDLE_DAYS = 180
+REMOTE_PAIR_WINDOW = 300          # seconds the pairing listener stays open
+REMOTE_PAIR_TRIES = 5
+REMOTE_PIN_TRIES = 5              # per source address
+REMOTE_PIN_GLOBAL_TRIES = 20      # from all addresses together
+REMOTE_LOOPBACK = ("127.0.0.1", "::1")
+REMOTE_PIN_LOCK = 15 * 60
+REMOTE_PIN_ITER = 200000
+REMOTE_ADMIN_TOKEN_TTL = 15 * 60
+
+
+_PAIR_NETS = {}
+
+
+def remote_pair_networks(spec=None):
+    """REMOTE_PAIR_NETWORKS: extra networks (CIDRs, comma-separated) the pairing listener accepts besides the home
+    network, for the owner's own VPN (Tailscale: 100.64.0.0/10). Invalid entries are ignored with a log line; so are
+    0.0.0.0/0, ::/0 and anything shorter than /8."""
+    spec = ENV("REMOTE_PAIR_NETWORKS", "") if spec is None else spec
+    if spec in _PAIR_NETS:
+        return _PAIR_NETS[spec]
+    nets = []
+    for part in spec.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            net = ipaddress.ip_network(part, strict=False)
+        except ValueError:
+            log("remote: REMOTE_PAIR_NETWORKS: ignoring invalid network", repr(part))
+            continue
+        if net.prefixlen < 8:
+            log("remote: REMOTE_PAIR_NETWORKS: ignoring %s (shorter than /8)" % part)
+            continue
+        nets.append(net)
+    _PAIR_NETS[spec] = nets
+    return nets
+
+
+def remote_pair_source_ok(ip):
+    """May this source address pair? The home network (private, link-local, loopback) or a network listed in
+    REMOTE_PAIR_NETWORKS."""
+    if remote_private_address(ip):
+        return True
+    try:
+        a = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    if isinstance(a, ipaddress.IPv6Address) and a.ipv4_mapped:
+        a = a.ipv4_mapped
+    return any(a.version == n.version and a in n for n in remote_pair_networks())
+
+
+def remote_private_address(ip):
+    """True for a LAN source: private, link-local or loopback (not the public internet, not the 100.64/10 range)."""
+    try:
+        a = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    if isinstance(a, ipaddress.IPv6Address) and a.ipv4_mapped:
+        a = a.ipv4_mapped
+    return a.is_private or a.is_link_local or a.is_loopback
+
+
+def remote_host_ok(host):
+    """Host header of the admin API: an IP address, localhost, a name without dots (a LAN name), the usual local
+    suffixes, this machine's own names, or one listed in REMOTE_ALLOWED_HOSTS. A public name pointing at the server
+    (DNS rebinding) is refused."""
+    host = str(host or "").strip().lower()
+    if host.startswith("["):
+        host = host[1:].split("]")[0]
+    elif host.count(":") == 1:
+        host = host.rsplit(":", 1)[0]
+    if not host:
+        return False
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        pass
+    own = {socket.gethostname().lower(), urllib.parse.urlsplit(DLNA_BASE).hostname or "", str(APP_ADDRESS or "").lower()}
+    own |= {x.strip().lower() for x in ENV("REMOTE_ALLOWED_HOSTS", "").split(",") if x.strip()}
+    return (host == "localhost" or "." not in host or host in own
+            or host.endswith((".local", ".lan", ".home.arpa", ".localdomain", ".internal")))
+
+
+def remote_request_problem(method, headers):
+    """Why an /api/remote request is refused before it is looked at (CSRF and DNS rebinding), or None."""
+    if not remote_host_ok(headers.get("Host")):
+        return "bad_host"
+    origin = headers.get("Origin")
+    if origin is not None and (origin.lower() == "null" or urllib.parse.urlsplit(origin).netloc.lower() != str(headers.get("Host") or "").lower()):
+        return "bad_origin"
+    if method == "POST" and not str(headers.get("Content-Type") or "").lower().startswith("application/json"):
+        return "bad_content_type"
+    return None
+
+
+def remote_write_private(path, text):
+    """A file only the service can read (0600), written atomically."""
+    folder = os.path.dirname(path)
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    os.chmod(folder, 0o700)
+    tmp = "%s.%d.tmp" % (path, threading.get_ident())
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    os.fchmod(fd, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+class RemoteDevices:
+    """The registry: the server's key and certificate, the device CA, the paired devices (public hashes only), the
+    optional admin PIN. Everything is under DATA_DIR/remote (0700), files 0600. `now` can be replaced by the tests."""
+    def __init__(self, folder, now=time.time):
+        self.dir = folder
+        self.now = now
+        self.lock = threading.RLock()
+        self.devices = []
+        self.state = {}
+        self.admin = {}
+        self.tokens = {}
+        self.ip_fails = {}
+        self.ip_locks = {}
+        self.inflight = {}
+        self._flushed = 0
+        self.load()
+
+    def path(self, name):
+        return os.path.join(self.dir, name)
+
+    def load(self):
+        with self.lock:
+            self.devices = read_json_file(self.path("devices.json"), []) or []
+            self.state = read_json_file(self.path("state.json"), {}) or {}
+            self.admin = read_json_file(self.path("admin.json"), {}) or {}
+
+    def save_devices(self):
+        write_private(self.path("devices.json"), self.devices)
+        self._flushed = self.now()
+
+    def save_state(self):
+        write_private(self.path("state.json"), self.state)
+
+    # ---- identity
+    @staticmethod
+    def _key_from_pem(text):
+        der = base64.b64decode("".join(l for l in text.splitlines() if not l.startswith("-----")))
+        if der[:7] != b"\x30\x77\x02\x01\x01\x04\x20":
+            raise ValueError("unexpected key layout")
+        d = int.from_bytes(der[7:39], "big")
+        if X509Lite.pub_of(d) is None:
+            raise ValueError("bad key")
+        return d
+
+    @staticmethod
+    def _der_from_pem(text):
+        return base64.b64decode("".join(l for l in text.splitlines() if not l.startswith("-----")))
+
+    def _read(self, name):
+        with open(self.path(name), encoding="ascii") as f:
+            return f.read()
+
+    def ensure_identity(self):
+        """Creates the device CA and the server key and certificate on the first use; renews the certificate (same
+        key, so the phones' pin stays valid) when it has less than 60 days left."""
+        with self.lock:
+            os.makedirs(self.dir, mode=0o700, exist_ok=True)
+            os.chmod(self.dir, 0o700)
+            if not (os.path.isfile(self.path("device-ca.key")) and os.path.isfile(self.path("device-ca.crt")) and self.state.get("caCn")):
+                d, cert, cn = X509Lite.new_ca(days=7300)
+                remote_write_private(self.path("device-ca.key"), X509Lite.key_pem(d))
+                remote_write_private(self.path("device-ca.crt"), X509Lite.pem("CERTIFICATE", cert))
+                self.state["caCn"] = cn
+                self.save_state()
+            have_key = os.path.isfile(self.path("server.key"))
+            if not (have_key and os.path.isfile(self.path("server.crt"))) or self.state.get("serverNotAfter", 0) < self.now() + 60 * 86400:
+                d = self._key_from_pem(self._read("server.key")) if have_key else None
+                d, cert = X509Lite.new_server(d=d, days=3650)
+                if not have_key:
+                    remote_write_private(self.path("server.key"), X509Lite.key_pem(d))
+                remote_write_private(self.path("server.crt"), X509Lite.pem("CERTIFICATE", cert))
+                self.state["serverNotAfter"] = int(self.now() + 3650 * 86400)
+                self.save_state()
+
+    def server_spki(self):
+        """SHA-256 (hex) of the server certificate's public key: what the phones pin."""
+        self.ensure_identity()
+        return X509Lite.spki_sha256(self._der_from_pem(self._read("server.crt")))
+
+    def ca_cert_b64(self):
+        self.ensure_identity()
+        return base64.b64encode(self._der_from_pem(self._read("device-ca.crt"))).decode()
+
+    def server_context(self):
+        """Port 8099: TLS 1.2 or later, forward-secret AEAD suites, a client certificate signed by the device CA."""
+        self.ensure_identity()
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        ctx.set_ciphers("ECDHE+AESGCM:ECDHE+CHACHA20")
+        ctx.load_cert_chain(self.path("server.crt"), self.path("server.key"))
+        ctx.verify_mode = ssl.CERT_REQUIRED
+        ctx.load_verify_locations(cadata=self._read("device-ca.crt"))
+        return ctx
+
+    def pairing_context(self):
+        """The pairing listener: the same server certificate (the phone pins it), no client certificate."""
+        self.ensure_identity()
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        ctx.set_ciphers("ECDHE+AESGCM:ECDHE+CHACHA20")
+        ctx.load_cert_chain(self.path("server.crt"), self.path("server.key"))
+        ctx.verify_mode = ssl.CERT_NONE
+        return ctx
+
+    # ---- devices
+    def active(self):
+        return [d for d in self.devices if not d.get("revoked")]
+
+    def add_device(self, name, spki_der, ip, replace=""):
+        """Signs a certificate for the phone's public key. ValueError("bad_spki"), RuntimeError("max_devices").
+        `replace`: the id of the device entry this phone had (a re-pairing): it is revoked and does not use a new slot."""
+        try:
+            X509Lite.parse_spki(spki_der)
+        except ValueError:
+            raise ValueError("bad_spki")
+        with self.lock:
+            old = next((d for d in self.active() if replace and d["id"] == replace), None)
+            if len(self.active()) - (1 if old else 0) >= REMOTE_MAX_DEVICES:
+                raise RuntimeError("max_devices")
+            self.ensure_identity()
+            ca_d = self._key_from_pem(self._read("device-ca.key"))
+            cert = X509Lite.issue_device(ca_d, self.state["caCn"], spki_der, days=3650)
+            now = int(self.now())
+            dev = {"id": os.urandom(8).hex(), "name": name, "certSha256": hashlib.sha256(cert).hexdigest(),
+                   "spkiSha256": hashlib.sha256(spki_der).hexdigest(), "created": now, "lastSeen": now, "lastIp": ip,
+                   "revoked": False}
+            if old:
+                old["revoked"] = True
+                old["revokedAt"] = now
+            self.devices.append(dev)
+            self.save_devices()
+            return dict(dev, replaced=old["id"] if old else None), cert
+
+    def _expired(self, dev):
+        return self.now() - (dev.get("lastSeen") or dev.get("created") or 0) > REMOTE_IDLE_DAYS * 86400
+
+    def authorize(self, cert_der, ip):
+        """The device that owns this certificate, or None (unknown, revoked, or idle for more than 180 days)."""
+        h = hashlib.sha256(cert_der).hexdigest()
+        with self.lock:
+            for dev in self.devices:
+                if dev["certSha256"] == h:
+                    if dev.get("revoked") or self._expired(dev):
+                        return None
+                    return self._touch(dev, ip)
+        return None
+
+    def check(self, device_id, ip=None):
+        """Re-checks a device between two requests of a kept-alive connection."""
+        with self.lock:
+            for dev in self.devices:
+                if dev["id"] == device_id:
+                    if dev.get("revoked") or self._expired(dev):
+                        return None
+                    return self._touch(dev, ip)
+        return None
+
+    def _touch(self, dev, ip):
+        now = int(self.now())
+        dev["lastSeen"] = now
+        if ip:
+            dev["lastIp"] = ip
+        if now - self._flushed > 600:        # the disk is written at most every 10 minutes for this
+            self.save_devices()
+        return dict(dev)
+
+    def rename(self, device_id, name):
+        with self.lock:
+            for dev in self.active():
+                if dev["id"] == device_id:
+                    dev["name"] = name
+                    self.save_devices()
+                    return True
+        return False
+
+    def revoke(self, device_id):
+        with self.lock:
+            for dev in self.active():
+                if dev["id"] == device_id:
+                    dev["revoked"] = True
+                    dev["revokedAt"] = int(self.now())
+                    self.save_devices()
+                    return True
+        return False
+
+    def reset(self):
+        """Forgets everything (keys, certificates, devices): every phone has to pair again. The PIN stays."""
+        with self.lock:
+            for name in ("server.key", "server.crt", "device-ca.key", "device-ca.crt", "devices.json"):
+                try:
+                    os.unlink(self.path(name))
+                except OSError:
+                    pass
+            self.devices = []
+            self.state = {k: v for k, v in self.state.items() if k.startswith("pin")}
+            if self.state:
+                self.save_state()
+            else:
+                try:
+                    os.unlink(self.path("state.json"))
+                except OSError:
+                    pass
+
+    # ---- the optional admin PIN (protects the Remote access panel)
+    def _sync_admin(self):
+        """admin.json deleted (or added) behind our back is taken into account: deleting it is the recovery from a
+        forgotten PIN (it needs access to the server's data folder)."""
+        exists = os.path.exists(self.path("admin.json"))
+        if self.admin.get("hash") and not exists:
+            self.admin = {}
+            self.tokens.clear()
+            self.ip_fails.clear()
+            self.ip_locks.clear()
+            self.state.pop("pinFails", None)
+            self.state.pop("pinLockedUntil", None)
+        elif not self.admin.get("hash") and exists:
+            self.admin = read_json_file(self.path("admin.json"), {}) or {}
+
+    def pin_set(self):
+        self._sync_admin()
+        return bool(self.admin.get("hash"))
+
+    def pin_store(self, pin):
+        pin = str(pin or "")
+        if not 4 <= len(pin) <= 64:
+            raise ValueError("bad_pin")
+        salt = os.urandom(16)
+        digest = hashlib.pbkdf2_hmac("sha256", pin.encode(), salt, REMOTE_PIN_ITER).hex()
+        with self.lock:
+            self.admin = {"salt": salt.hex(), "iter": REMOTE_PIN_ITER, "hash": digest}
+            write_private(self.path("admin.json"), self.admin)
+            self.tokens.clear()
+
+    def pin_clear(self):
+        with self.lock:
+            self.admin = {}
+            try:
+                os.unlink(self.path("admin.json"))
+            except OSError:
+                pass
+            self.state.pop("pinFails", None)
+            self.state.pop("pinLockedUntil", None)
+            self.ip_fails.clear()
+            self.ip_locks.clear()
+            self.tokens.clear()
+
+    def pin_locked_for(self, ip=None):
+        """Seconds left of the lock that applies to this source: its own (5 wrong tries) or the global one (20 wrong
+        tries from anywhere), which loopback (someone at the server itself) is exempt from."""
+        now = self.now()
+        left = int(self.ip_locks.get(ip or "", 0) - now)
+        if ip not in REMOTE_LOOPBACK:
+            left = max(left, int(self.state.get("pinLockedUntil", 0) - now))
+        return max(0, left)
+
+    def pin_verify(self, pin, ip=None):
+        """(token, None) when right; (None, "pin_locked"/"bad_pin") otherwise. 5 wrong tries from one source lock it
+        for 15 minutes; 20 from all sources lock everyone (but loopback). The slow hash runs outside the lock; a try in
+        progress counts as a failure for the limits, so parallel guesses cannot get past them."""
+        ip = ip or ""
+        with self.lock:
+            if not self.pin_set():
+                return self.new_token(), None
+            if self.pin_locked_for(ip):
+                return None, "pin_locked"
+            now = self.now()
+            q = self.ip_fails.setdefault(ip, collections.deque())
+            while q and q[0] < now - REMOTE_PIN_LOCK:
+                q.popleft()
+            if len(q) + self.inflight.get(ip, 0) >= REMOTE_PIN_TRIES:
+                return None, "pin_locked"
+            if ip not in REMOTE_LOOPBACK and self.state.get("pinFails", 0) + sum(self.inflight.values()) >= REMOTE_PIN_GLOBAL_TRIES:
+                return None, "pin_locked"
+            self.inflight[ip] = self.inflight.get(ip, 0) + 1
+            salt, iters, want = bytes.fromhex(self.admin["salt"]), int(self.admin.get("iter", REMOTE_PIN_ITER)), self.admin["hash"]
+            if len(self.ip_fails) > 512:
+                self._prune_pin(now)
+        got = hashlib.pbkdf2_hmac("sha256", str(pin or "").encode(), salt, iters).hex()
+        with self.lock:
+            self.inflight[ip] -= 1
+            if not self.inflight[ip]:
+                del self.inflight[ip]
+            now = self.now()
+            if hmac.compare_digest(got, want):
+                self.ip_fails.pop(ip, None)
+                self.ip_locks.pop(ip, None)
+                if self.state.get("pinFails"):
+                    self.state["pinFails"] = 0
+                    self.save_state()
+                return self.new_token(), None
+            q = self.ip_fails.setdefault(ip, collections.deque())
+            q.append(now)
+            if len(q) >= REMOTE_PIN_TRIES:
+                self.ip_locks[ip] = now + REMOTE_PIN_LOCK
+                q.clear()
+            self.state["pinFails"] = self.state.get("pinFails", 0) + 1
+            if self.state["pinFails"] >= REMOTE_PIN_GLOBAL_TRIES:
+                self.state["pinFails"] = 0
+                self.state["pinLockedUntil"] = now + REMOTE_PIN_LOCK
+            self.save_state()
+            return None, "pin_locked" if self.pin_locked_for(ip) else "bad_pin"
+
+    def _prune_pin(self, now):
+        for ip in [k for k, q in self.ip_fails.items() if not q or q[-1] < now - REMOTE_PIN_LOCK]:
+            del self.ip_fails[ip]
+        for ip in [k for k, t in self.ip_locks.items() if t < now]:
+            del self.ip_locks[ip]
+
+    def new_token(self):
+        now = self.now()
+        for t in [t for t, exp in self.tokens.items() if exp < now]:
+            del self.tokens[t]
+        if len(self.tokens) >= 16:
+            del self.tokens[min(self.tokens, key=self.tokens.get)]
+        tok = secrets.token_hex(24)
+        self.tokens[tok] = now + REMOTE_ADMIN_TOKEN_TTL
+        return tok
+
+    def unlocked(self, token):
+        """No PIN set, or a valid (and still fresh) token; a valid token is kept alive by its use."""
+        with self.lock:
+            if not self.pin_set():
+                return True
+            exp = self.tokens.get(str(token or ""))
+            if not exp or exp < self.now():
+                return False
+            self.tokens[token] = self.now() + REMOTE_ADMIN_TOKEN_TTL
+            return True
+
+
+class RemoteTlsServer(ThreadingHTTPServer):
+    """A TLS listener whose handshake runs in the connection's own thread (a slow or silent client never blocks accept),
+    with connection limits and a ban for addresses that keep failing it. Subclasses say who may connect (`allow`) and
+    what the connection is once the handshake is done (`identify`)."""
+    daemon_threads = True
+    request_queue_size = 32
+    max_total = 32
+    max_per_ip = 3
+    handshake_timeout = 10
+    idle_timeout = 60
+    max_lifetime = None      # seconds a whole connection may last (the pairing listener: a slow client is cut off)
+    fail_limit = 10          # handshake failures in 10 minutes ...
+    ban_seconds = 3600       # ... ban the address for an hour
+    table_cap = 4096         # entries of the failure, ban and log tables
+
+    def __init__(self, address, handler, ctx, now=time.time):
+        self.ctx = ctx
+        self.now = now
+        self.lock = threading.Lock()
+        self.count = collections.Counter()
+        self.total = 0
+        self.fails = {}
+        self.banned = {}
+        self.logged = {}
+        self.conns = {}          # socket -> device id
+        self.pruned = self.now()
+        self._stopped = threading.Event()
+        self._thread = threading.Thread()
+        super().__init__(address, handler)
+
+    def allow(self, ip):
+        return True
+
+    def identify(self, ssock, ip):
+        return True
+
+    quiet_until = 0          # the server's own check of its published port: its handshake failure is not held against anyone
+
+    def note_failure(self, ip, why):
+        now = self.now()
+        if time.time() < self.quiet_until:
+            return
+        with self.lock:
+            q = self.fails.setdefault(ip, collections.deque())
+            q.append(now)
+            while q and q[0] < now - 600:
+                q.popleft()
+            if len(q) >= self.fail_limit:
+                self.banned[ip] = now + self.ban_seconds
+                q.clear()
+            if self.logged.get(ip, 0) < now - 3600:       # one line per address per hour
+                self.logged[ip] = now
+                log("remote: TLS refused from %s (%s)" % (ip, why))
+
+    def prune(self, now=None):
+        """Forgets what no longer matters (expired bans, empty or old failure lists, log marks older than an hour) and
+        keeps each table under table_cap entries (the oldest go first)."""
+        now = now or self.now()
+        with self.lock:
+            self.pruned = now
+            for ip in [k for k, t in self.banned.items() if t <= now]:
+                del self.banned[ip]
+            for ip in [k for k, q in self.fails.items() if not q or q[-1] < now - 600]:
+                del self.fails[ip]
+            for ip in [k for k, t in self.logged.items() if t < now - 3600]:
+                del self.logged[ip]
+            for table, key in ((self.fails, lambda k: self.fails[k][-1]), (self.banned, lambda k: self.banned[k]), (self.logged, lambda k: self.logged[k])):
+                if len(table) > self.table_cap:
+                    for k in sorted(table, key=key)[:len(table) - self.table_cap]:
+                        del table[k]
+
+    def verify_request(self, request, client_address):
+        ip = client_address[0]
+        now = self.now()
+        if now - self.pruned > 60:
+            self.prune(now)
+        with self.lock:
+            if self.banned.get(ip, 0) > now:
+                return False
+            if self.total >= self.max_total or self.count[ip] >= self.max_per_ip:
+                return False
+            if not self.allow(ip):
+                return False
+            self.total += 1
+            self.count[ip] += 1
+        return True
+
+    def serve(self):
+        self.timeout = 0.5
+        while not self._stopped.is_set():
+            self.handle_request()
+
+    def start(self):
+        self._thread = threading.Thread(target=self.serve, daemon=True)
+        self._thread.start()
+
+    def stop(self):
+        self._stopped.set()
+        self._thread.join(3)
+        self.server_close()
+
+    def process_request_thread(self, request, client_address):
+        ip = client_address[0]
+        sock = request
+        shaken = False
+        cut = None
+        if self.max_lifetime:
+            def cut_off():
+                for s_ in (sock, request):
+                    try:
+                        s_.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+            cut = threading.Timer(self.max_lifetime, cut_off)
+            cut.daemon = True
+            cut.start()
+        try:
+            sock = self.ctx.wrap_socket(request, server_side=True, do_handshake_on_connect=False)
+            sock.settimeout(self.handshake_timeout)
+            sock.do_handshake()
+            shaken = True
+            sock.settimeout(self.idle_timeout)
+            who = self.identify(sock, ip)
+            if who is None:
+                self.note_failure(ip, "unknown device")
+                return
+            sock._oum = who
+            self.finish_request(sock, client_address)
+        except (ssl.SSLError, OSError, ValueError) as ex:
+            if not shaken:
+                self.note_failure(ip, type(ex).__name__)
+        except Exception:                                 # noqa: BLE001 - one connection never takes the listener down
+            self.handle_error(sock, client_address)
+        finally:
+            if cut:
+                cut.cancel()
+            with self.lock:
+                self.conns.pop(sock, None)
+                self.total -= 1
+                self.count[ip] -= 1
+                if self.count[ip] <= 0:
+                    del self.count[ip]
+            try:
+                sock.close()
+            except OSError:
+                pass
+            if sock is not request:
+                try:
+                    request.close()
+                except OSError:
+                    pass
+
+    def handle_error(self, request, client_address):
+        if isinstance(sys.exc_info()[1], (ConnectionError, TimeoutError, ssl.SSLError)):
+            return
+        log("remote: handler failed:", repr(sys.exc_info()[1]))
+
+    def close_device(self, device_id):
+        """Closes the live connections of a device (revoked)."""
+        with self.lock:
+            socks = [s for s, d in self.conns.items() if d == device_id]
+        for s in socks:
+            try:
+                s.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+
+class RemoteLimiter:
+    """A token bucket per key (the device): `rate` tokens a second, up to `burst`."""
+    def __init__(self, now, rate, burst):
+        self.now, self.rate, self.burst = now, rate, burst
+        self.lock = threading.Lock()
+        self.buckets = {}
+
+    def take(self, key, cost=1.0):
+        t = self.now()
+        with self.lock:
+            tokens, last = self.buckets.get(key, (self.burst, t))
+            tokens = min(self.burst, tokens + max(0.0, t - last) * self.rate)
+            ok = tokens >= cost
+            self.buckets[key] = (tokens - cost if ok else tokens, t)
+            if len(self.buckets) > 256:
+                for k in [k for k, (_v, last_) in self.buckets.items() if t - last_ > 3600]:
+                    del self.buckets[k]
+            return ok
+
+
+REMOTE_INPUT_FAST = ["-probesize", "32", "-analyzeduration", "0"]   # the format is known: no probing (-fflags +nobuffer drops the first samples)
+DST_PCM_RATE = 352800                      # what ffmpeg's DST decoder makes: float PCM at 2822400 / 8 Hz, 4704 samples a frame
+
+
+class SacdFeed:
+    """Feeds ffmpeg with one SACD track, from the disc image, without writing the disc's sound anywhere but where ffmpeg
+    reads it. Plain DSD: a DSF stream synthesised on ffmpeg's stdin (the spike's finding: a DSDIFF cannot be read from a
+    pipe). DST: ffmpeg's DST decoder cannot use several threads, but DST frames are independent, so the track is cut into
+    segments (small ones first, so that the sound starts at once), each decoded by its own ffmpeg from a small complete
+    DSDIFF file (no growing file, no wait for it to grow) into float PCM, and the segments are handed in order to the
+    main ffmpeg's stdin. A segment also holds the frame before it, whose sound is dropped: the DSD-to-PCM filter starts
+    from the previous frame's bits, so the joins are exact. Frame n of the track is the seek point (`first`), from the
+    frame index."""
+    index_memo, index_lock = {}, threading.Lock()
+    SEGMENTS = (19, 38, 75)                   # frames in the first segments (0.25 s, 0.5 s, 1 s), then SEGMENT_FRAMES each
+    SEGMENT_FRAMES = 150                      # 2 s
+    FRAME_BYTES = 4704                        # of one channel (DSD), and PCM samples of one channel, a frame
+
+    @staticmethod
+    def threads():
+        """Segment decoders at once: REMOTE_DST_THREADS, else 3 (fewer on a machine with few cores)."""
+        try:
+            n = int(ENV("REMOTE_DST_THREADS", "") or 0)
+        except ValueError:
+            n = 0
+        return max(1, min(8, n if n > 0 else min(3, (os.cpu_count() or 2) - 1)))
+
+    def __init__(self, path, area, n, first, tmp_dir, ffmpeg=None):
+        self.path, self.area, self.n, self.first, self.tmp_dir = path, area, n, first, tmp_dir
+        self.ffmpeg = ffmpeg
+        self.frames_fed = 0
+        self.done = False                    # every frame of the track was handed to ffmpeg
+        self.error = None
+        self.procs = set()
+        self.lock = threading.Lock()
+        self.thread = None
+        img = SacdImage(path)
+        try:
+            a = img.area(area)
+            if not a or not 0 < n <= len(a["tracks"]):
+                raise ValueError("no such track")
+            self.channels, self.dst = a["channels"], a["dst"]
+            self.start, self.length = a["tracks"][n - 1]
+        finally:
+            img.close()
+
+    @classmethod
+    def index(cls, path, area, n):
+        """The frame index of a track (memory only; a scan reads the track once: about a second per 100 MB)."""
+        st = os.stat(path)
+        key = (path, st.st_size, int(st.st_mtime), area, n)
+        with cls.index_lock:
+            if key in cls.index_memo:
+                return cls.index_memo[key]
+        img = SacdImage(path)
+        try:
+            a = img.area(area)
+            start, length = a["tracks"][n - 1]
+            idx = img.frame_index(start, length)
+        finally:
+            img.close()
+        with cls.index_lock:
+            if len(cls.index_memo) > 64:
+                cls.index_memo.clear()
+            cls.index_memo[key] = idx
+        return idx
+
+    def prepare(self, estimate_frames):
+        """Returns ffmpeg's input arguments (the sound comes on its stdin); the feed itself starts with `run`."""
+        self.estimate = estimate_frames
+        if self.dst:
+            return REMOTE_INPUT_FAST + ["-f", "f32le", "-ar", str(DST_PCM_RATE), "-ac", str(self.channels), "-i", "pipe:0"]
+        return REMOTE_INPUT_FAST + ["-f", "dsf", "-i", "pipe:0"]
+
+    def frames(self, img):
+        if self.first > 0:
+            idx = self.index(self.path, self.area, self.n)
+            if self.first < len(idx):
+                return img.frames_from(self.start, self.length, idx, self.first)
+        return img.frames(self.start, self.length)
+
+    def segments(self, frames):
+        """(frames, preroll) for each segment, in order: the frames of the segment, preceded by the last frame of the one
+        before (`preroll` 1) except for the first segment. A track that is one segment long is one segment."""
+        sizes = list(self.SEGMENTS)
+        prev, batch, preroll = None, [], 0
+        for frame in frames:
+            batch.append(frame)
+            if len(batch) >= (sizes[0] if sizes else self.SEGMENT_FRAMES):
+                if sizes:
+                    sizes.pop(0)
+                yield ([prev] if prev is not None else []) + batch, 1 if prev is not None else 0
+                prev, batch = batch[-1], []
+        if batch:
+            yield ([prev] if prev is not None else []) + batch, 1 if prev is not None else 0
+
+    def write_segment(self, data):
+        """The segment's small DSDIFF file: in RAM (/dev/shm) when it fits, else (no such folder, or ENOSPC while writing:
+        a container with a small /dev/shm) in the conversion's tmp folder. Returns the path."""
+        for folder in ("/dev/shm", self.tmp_dir):
+            try:
+                fd, tmp = tempfile.mkstemp(prefix="oum-seg-", suffix=".dff", dir=folder)
+            except OSError:
+                continue
+            try:
+                with os.fdopen(fd, "wb") as f:
+                    f.write(data)
+                return tmp
+            except OSError:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+                if folder == self.tmp_dir:
+                    raise
+        raise OSError("no room for a DST segment")
+
+    def decode_segment(self, frames, preroll):
+        """The float PCM of a segment's frames (the preroll frame's sound removed), made by one ffmpeg from a small
+        complete DSDIFF file. Raises OSError when ffmpeg fails or gives the wrong amount of sound."""
+        data = dff(self.channels, True, frames)
+        tmp = self.write_segment(data)
+        try:
+            args = ["nice", "-n", "10"] if shutil.which("nice") else []
+            args += [self.ffmpeg or DR.ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-threads", "1"] + REMOTE_INPUT_FAST
+            args += ["-f", "iff", "-i", tmp, "-map", "0:a:0", "-c:a", "pcm_f32le", "-f", "f32le", "pipe:1"]
+            if self.stop_requested:
+                raise OSError("stopped")
+            proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            with self.lock:
+                self.procs.add(proc)
+            try:
+                out = proc.stdout.read()
+                rc = proc.wait()
+            finally:
+                with self.lock:
+                    self.procs.discard(proc)
+                proc.stdout.close()
+            per_frame = self.FRAME_BYTES * self.channels * 4
+            if rc != 0 or len(out) != per_frame * len(frames):
+                raise OSError("DST decoder gave %d bytes for %d frames (rc %s)" % (len(out), len(frames), rc))
+            return out[per_frame * preroll:]
+        finally:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+
+    def run_dst(self, img, stdin):
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=self.threads(), thread_name_prefix="dst")
+        pending = collections.deque()
+        try:
+            def drain():
+                frames_n, fut = pending.popleft()
+                stdin.write(fut.result())
+                self.frames_fed += frames_n
+            for frames, preroll in self.segments(self.frames(img)):
+                if self.stop_requested:
+                    return False
+                pending.append((len(frames) - preroll, pool.submit(self.decode_segment, frames, preroll)))
+                while len(pending) > self.threads() + 1:
+                    drain()
+            while pending:
+                drain()
+            return True
+        finally:
+            self.kill_procs()
+            pool.shutdown(wait=False, cancel_futures=True)
+
+    def kill_procs(self):
+        with self.lock:
+            procs = list(self.procs)
+        for proc in procs:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+
+    def run(self, stdin):
+        """Thread body: hands the sound over until the end of the track or until ffmpeg goes away."""
+        img = None
+        try:
+            img = SacdImage(self.path)
+            if self.dst:
+                if not self.run_dst(img, stdin):
+                    return
+            else:
+                stdin.write(dsf_stream_header(self.channels, self.estimate))
+                counted = 0
+
+                def counting():
+                    nonlocal counted
+                    for frame in self.frames(img):
+                        counted += 1
+                        self.frames_fed = counted
+                        yield frame
+                for block in dsf_stream_blocks(self.channels, counting()):
+                    stdin.write(block)
+            self.done = True
+        except (BrokenPipeError, ValueError, OSError) as ex:
+            if not self.stop_requested:
+                self.error = repr(ex)
+        finally:
+            if img:
+                img.close()
+            try:
+                stdin.close()
+            except OSError:
+                pass
+
+    stop_requested = False
+
+    def cleanup(self):
+        self.stop_requested = True
+        self.kill_procs()
+
+
+class RemoteJob:
+    """One ffmpeg run that writes a `.part` file while readers follow it. Cached jobs end as `<key>.flac|.ogg`; the
+    others (a seek) vanish when done."""
+    def __init__(self, job_id, part, final, plan, spec, device_id, keep, start):
+        self.id, self.part, self.final = job_id, part, final
+        self.plan, self.spec, self.device_id, self.keep, self.start = plan, spec, device_id, keep, start
+        self.state = "running"                # running | done | failed
+        self.proc = None
+        self.feed = None
+        self.readers = 0
+        self.began = time.time()
+        self.ended = None
+        self.slot = None
+        self.pinned = None                    # a cached file this run copies from
+
+    @property
+    def duration(self):
+        return max(0.0, float(self.plan.get("duration") or 0) - self.start)
+
+    out_seconds = None                         # seconds of sound ffmpeg has written (its -progress report)
+
+    def progress_seconds(self):
+        """Seconds of sound written so far, or None when ffmpeg has not said."""
+        return self.out_seconds
+
+    def progress(self):
+        """0..1: the fraction of the track made."""
+        if self.state == "done":
+            return 1.0
+        d = self.duration
+        if not d:
+            return 0.0
+        p = self.progress_seconds()
+        if p is not None:
+            return min(0.99, p / d)
+        try:
+            size = os.path.getsize(self.part)
+        except OSError:
+            return 0.0
+        return min(0.99, size / max(1.0, d * remote_bytes_per_second(self.spec)))
+
+    def realtime(self):
+        """Seconds of sound written per second of work (None before there is anything to say)."""
+        p = self.progress_seconds()
+        t = (self.ended or time.time()) - self.began
+        if p is None or p <= 0 or (t < 0.5 and not self.ended):
+            return None
+        return p / max(t, 0.01)
+
+
+REMOTE_PREFETCH_RT = 2.0           # a prefetch waits while a DST conversion of the device runs slower than this ...
+REMOTE_PREFETCH_AHEAD = 60.0       # ... unless that conversion is this many seconds ahead of the playing position
+REMOTE_GATE_RT = 1.1               # a conversion at least this fast (sound seconds per second) starts playing once REMOTE_GATE_BUFFER is made
+REMOTE_GATE_BUFFER = 3.0           # seconds of sound made before a fast enough conversion is sent
+
+
+def remote_prebuffer_ready(rt, made, total):
+    """May a live SACD conversion start being sent? `rt`: measured speed (None: not known yet), `made`: seconds of sound
+    made, `total`: the length. From REMOTE_GATE_RT on, a few seconds are enough; slower ones wait for a head start that
+    keeps the rest of the track from catching up with the decoder (the shortfall over the whole track, plus a margin)."""
+    if rt is None:
+        return False
+    if rt >= REMOTE_GATE_RT:
+        return made >= min(REMOTE_GATE_BUFFER, total)
+    need = total * max(0.0, 1.05 - rt) + REMOTE_GATE_BUFFER
+    return made >= min(need, total)
+
+
+def remote_bytes_per_second(spec):
+    """About how many bytes a second of the delivered sound takes (for an estimate while the file grows)."""
+    if spec["kind"] == "opus":
+        return spec["bitrate"] / 8.0
+    return (spec["rate"] or 44100) * (spec["bits"] or 16) / 8.0 * (spec["channels"] or 2) * 0.6
+
+
+class RemoteCache:
+    """DATA_DIR/remote/cache: the transcodes, `<sha1>.flac|.ogg` once complete, `.part` while an ffmpeg run writes them.
+    Key = sha1(relpath|size|mtime|area|track|level|pipeline). Least recently used files go first when the folder
+    passes `cap` bytes, never one that a reader holds or that is still being written."""
+    EXT = {"flac": ".flac", "opus": ".ogg"}
+
+    def __init__(self, folder, cap=None, now=time.time):
+        self.dir = folder
+        self.tmp = os.path.join(os.path.dirname(folder), "tmp")
+        self.cap = int(cap if cap is not None else float(ENV("REMOTE_CACHE_MB", "5120") or 5120) * 1048576)
+        self.now = now
+        self.lock = threading.RLock()
+        self.jobs = {}                         # job id -> RemoteJob (running)
+        self.pins = {}                         # path -> readers
+        for d in (self.dir, self.tmp):
+            try:
+                os.makedirs(d, mode=0o700, exist_ok=True)
+            except OSError as ex:
+                log("remote: cache folder", d, repr(ex))
+        for d in (self.dir, self.tmp):         # leftovers of an earlier run
+            try:
+                for name in os.listdir(d):
+                    if name.endswith((".part", ".dff")):
+                        os.remove(os.path.join(d, name))
+            except OSError:
+                pass
+
+    @staticmethod
+    def key(plan, spec):
+        try:
+            st = os.stat(plan["path"])
+            sig = "%d|%d" % (st.st_size, int(st.st_mtime))
+        except OSError:
+            sig = "?"
+        rel = os.path.relpath(plan["path"], MUSIC_ROOT)
+        raw = "|".join(str(x) for x in (rel, sig, plan.get("area") or "", plan.get("track") or 0, spec["level"], REMOTE_PIPELINE,
+                                        spec["kind"], spec["rate"], spec["bits"]))
+        return hashlib.sha1(raw.encode("utf-8", "replace")).hexdigest()
+
+    def final_path(self, key, spec):
+        return os.path.join(self.dir, key + self.EXT[spec["kind"]])
+
+    def complete(self, key, spec):
+        """The path of the finished file (and its use is noted for the LRU), or None."""
+        path = self.final_path(key, spec)
+        try:
+            if os.path.getsize(path) > 0:
+                os.utime(path, None)
+                return path
+        except OSError:
+            pass
+        return None
+
+    def pin(self, path):
+        with self.lock:
+            self.pins[path] = self.pins.get(path, 0) + 1
+
+    def unpin(self, path):
+        with self.lock:
+            n = self.pins.get(path, 0) - 1
+            if n > 0:
+                self.pins[path] = n
+            else:
+                self.pins.pop(path, None)
+
+    def size(self):
+        total = 0
+        try:
+            for name in os.listdir(self.dir):
+                try:
+                    total += os.path.getsize(os.path.join(self.dir, name))
+                except OSError:
+                    pass
+        except OSError:
+            pass
+        return total
+
+    def evict(self):
+        """Removes the least recently used complete files until the folder fits in the cap. Returns how many went."""
+        with self.lock:
+            files = []
+            try:
+                names = os.listdir(self.dir)
+            except OSError:
+                return 0
+            for name in names:
+                if not name.endswith((".flac", ".ogg")):
+                    continue
+                path = os.path.join(self.dir, name)
+                try:
+                    st = os.stat(path)
+                except OSError:
+                    continue
+                files.append((st.st_mtime, st.st_size, path))
+            live_parts = sum(os.path.getsize(j.part) for j in self.jobs.values() if os.path.exists(j.part))
+            total = sum(f[1] for f in files) + live_parts
+            gone = 0
+            for _m, size, path in sorted(files):
+                if total <= self.cap:
+                    break
+                if self.pins.get(path):
+                    continue
+                try:
+                    os.remove(path)
+                except OSError:
+                    continue
+                total -= size
+                gone += 1
+            return gone
+
+    def attach_or_start(self, streams, device_id, plan, spec, start, keep, caps, reader=False, defer=False):
+        """`reader`: the caller will read the job (it is counted as a reader from here; `reader_out` ends that).
+        ("file", path) when the complete transcode exists and the start is 0, else ("job", RemoteJob) running or just
+        started, else ("busy", None) or ("error", None), or ("wait", None) when `defer` and a DST conversion of this device
+        is too slow to share the processor (a prefetch must not starve the track being played). A seek (start > 0) gets its own uncached run, from a copy of the
+        cached file when there is one."""
+        key = self.key(plan, spec)
+        with self.lock:
+            done = self.complete(key, spec)
+            cached = start == 0
+            if done and cached:
+                return "file", done
+            job_id = key if cached else "%s.t%d" % (key, int(start * 1000))
+            job = self.jobs.get(job_id)
+            if job and job.state == "running":
+                if keep:
+                    job.keep = True
+                if reader:
+                    job.readers += 1
+                return "job", job
+            if defer and plan["mode"] == "sacd" and self.dst_starving(device_id, job_id):
+                return "wait", None
+            if keep and not reader and self.idle_keeps(device_id):
+                return "busy", None                  # one prefetch at a time per device: skips must always find a free slot
+            if plan["mode"] == "sacd" and plan.get("dst") and self.dst_runs() >= self.dst_max():
+                if not (reader and self.drop_idle_keep(streams, device_id, dst=True)) or self.dst_runs() >= self.dst_max():
+                    return "busy", None                  # a DST conversion keeps tens of MB of decoded sound in flight: a few at a time
+            slot = streams.reserve(device_id)
+            if slot is None and reader:
+                while slot is None and self.drop_idle_keep(streams, device_id):
+                    slot = streams.reserve(device_id)       # a phone that wants to play beats a prefetch nobody reads yet
+            if slot is None:
+                return "busy", None
+            part = os.path.join(self.dir, job_id + ".part")
+            final = self.final_path(key, spec) if cached else None
+            job = RemoteJob(job_id, part, final, plan, spec, device_id, keep, start)
+            job.slot = slot
+            try:
+                self.launch(job, streams, done, caps)
+            except (OSError, ValueError, KeyError, RuntimeError) as ex:
+                log("remote: cannot start the conversion of %s: %s" % (os.path.basename(plan["path"]), repr(ex)))
+                streams.release(slot)
+                try:
+                    os.remove(part)
+                except OSError:
+                    pass
+                return "error", None
+            self.jobs[job_id] = job
+            if reader:
+                job.readers += 1                 # counted before the lock goes: the run cannot end unseen between the two calls
+            return "job", job
+
+    def idle_keeps(self, device_id):
+        """The running prepare jobs of this device that nobody reads."""
+        return [j for j in self.jobs.values() if j.device_id == device_id and j.keep and j.readers <= 0 and j.state == "running"]
+
+    def dst_runs(self):
+        """DST conversions running now (the processor and the memory they take are what is limited)."""
+        return sum(1 for j in self.jobs.values() if j.state == "running" and j.feed is not None and j.feed.dst and j.proc is not None
+                   and j.proc.poll() is None)
+
+    @staticmethod
+    def dst_max():
+        """REMOTE_DST_MAX DST conversions at once for all phones (default 2): each holds up to (REMOTE_DST_THREADS + 2) decoded
+        2-second segments (about 17 MB each for six channels) and as many small DSDIFF files in /dev/shm."""
+        try:
+            n = int(ENV("REMOTE_DST_MAX", "") or 0)
+        except ValueError:
+            n = 0
+        return max(1, min(8, n if n > 0 else 2))
+
+    def drop_idle_keep(self, streams, device_id, dst=False):
+        """Stops one prepare job nobody reads (this device's first, else any) and frees its slot; False when there is none.
+        `dst`: only a DST conversion will do."""
+        mine = self.idle_keeps(device_id)
+        others = [j for j in self.jobs.values() if j.device_id != device_id and j.keep and j.readers <= 0 and j.state == "running"]
+        for j in mine + others:
+            if j.slot is None or (dst and not (j.feed is not None and j.feed.dst)):
+                continue
+            j.keep = False
+            log("remote: a prefetch gives its place to a track being played (%s)" % os.path.basename(j.plan["path"]))
+            streams.release(j.slot)
+            return True
+        return False
+
+    def dst_starving(self, device_id, exclude=None, now=None):
+        """True when a DST conversion of this device runs below REMOTE_PREFETCH_RT times real time and is not yet
+        REMOTE_PREFETCH_AHEAD seconds ahead of the playing position (taken as the time since it began): another
+        conversion started now would slow it down."""
+        now = now or time.time()
+        for j in list(self.jobs.values()):
+            if j.id == exclude or j.device_id != device_id or j.state != "running" or not j.feed or not j.feed.dst:
+                continue
+            rt = j.realtime()
+            if rt is not None and rt >= REMOTE_PREFETCH_RT:
+                continue
+            if (j.progress_seconds() or 0) - (now - j.began) >= REMOTE_PREFETCH_AHEAD:
+                continue
+            return True
+        return False
+
+    def launch(self, job, streams, copy_from, caps):
+        plan, spec = job.plan, job.spec
+        try:
+            os.remove(job.part)
+        except OSError:
+            pass
+        open(job.part, "wb").close()
+        stdin = subprocess.DEVNULL
+        if copy_from:                                   # a seek in a finished file: no new encoding
+            self.pin(copy_from)
+            job.pinned = copy_from
+            args = remote_copy_args(copy_from, spec["kind"], job.start, out=job.part)
+        elif plan["mode"] == "sacd":
+            first = int(round(job.start * 75))
+            job.feed = SacdFeed(plan["path"], plan["area"], plan["track"], first, self.tmp, DR.ffmpeg)
+            nframes = max(1, int(round(float(plan.get("duration") or 0) * 75)) - first)      # the table of contents says exactly
+            inp = job.feed.prepare(nframes)
+            args = remote_convert_args(plan, 0.0, spec=spec, out=job.part, inp=inp, caps=caps)
+            stdin = subprocess.PIPE
+        else:
+            args = remote_convert_args(plan, job.start, spec=spec, out=job.part, caps=caps)
+        try:
+            proc = subprocess.Popen(args, stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        except OSError:
+            if job.feed:
+                job.feed.cleanup()
+            if job.pinned:
+                self.unpin(job.pinned)
+            raise
+        job.proc = proc
+        streams.attach(job.slot, proc)
+        threading.Thread(target=self.read_progress, args=(job, proc), daemon=True).start()
+        if job.feed:
+            job.feed.thread = threading.Thread(target=job.feed.run, args=(proc.stdin,), daemon=True)
+            job.feed.thread.start()
+        threading.Thread(target=self.watch, args=(job, streams), daemon=True).start()
+
+    @staticmethod
+    def read_progress(job, proc):
+        """ffmpeg's `-progress` lines on its stdout (out_time_us=...): how much sound is written. Ends with the process."""
+        try:
+            for line in proc.stdout:
+                if line.startswith(b"out_time_us="):
+                    try:
+                        job.out_seconds = int(line[12:]) / 1e6
+                    except ValueError:
+                        pass
+        except (OSError, ValueError):
+            pass
+
+    def watch(self, job, streams):
+        """Waits for ffmpeg, then files the result: complete -> final name, else gone."""
+        proc = job.proc
+        rc = proc.wait()
+        try:
+            proc.stdout.close()
+        except OSError:
+            pass
+        feed = job.feed
+        if feed:
+            feed.stop_requested = True
+            if feed.thread:
+                feed.thread.join(10)
+        ok = rc == 0 and os.path.exists(job.part) and os.path.getsize(job.part) > 0
+        if ok and feed and not feed.done:
+            ok = False                                   # ffmpeg ended before the disc was read to its end
+            log("remote: SACD conversion of %s stopped early (%s)" % (os.path.basename(job.plan["path"]), feed.error or "ffmpeg gave up waiting"))
+        job.ended = time.time()
+        with self.lock:
+            if ok and job.final:
+                try:
+                    os.replace(job.part, job.final)
+                except OSError:
+                    ok = False
+            job.state = "done" if ok else "failed"
+            self.jobs.pop(job.id, None)
+            if not (ok and job.final) and not (ok and job.readers > 0):
+                self.drop_part(job)                       # failed, or an uncached run nobody reads: gone (readers hold it open)
+            if job.pinned:
+                self.unpin(job.pinned)
+        if feed:
+            feed.cleanup()
+            rt = job.realtime()
+            if ok and rt:
+                log("remote: SACD %s track %s (%s, %s ch) -> %s: %.1f s of sound in %.1f s = %.1fx real time" % (
+                    job.plan.get("area"), job.plan.get("track"), "DST" if feed.dst else "DSD", feed.channels, job.spec["kind"],
+                    job.out_seconds or 0, job.ended - job.began, rt))
+        elif ok and job.plan.get("duration") and job.final:
+            log("remote: %s -> %s in %.1f s (%.0fx real time)" % (os.path.basename(job.plan["path"]), job.spec["kind"],
+                                                                 job.ended - job.began, job.plan["duration"] / max(0.01, job.ended - job.began)))
+        streams.release(job.slot)
+        if job.final and ok:
+            self.evict()
+
+    @staticmethod
+    def drop_part(job):
+        try:
+            os.remove(job.part)
+        except OSError:
+            pass
+
+    def reader_in(self, job):
+        with self.lock:
+            job.readers += 1
+
+    def reader_out(self, job):
+        """A reader left; a run nobody asked to keep and nobody reads any more is stopped (a skipped track)."""
+        with self.lock:
+            job.readers -= 1
+            stop = job.readers <= 0 and not job.keep and job.state == "running" and job.proc is not None
+            if job.readers <= 0 and job.state == "done" and not job.final:
+                self.drop_part(job)                   # an uncached run, finished, the last reader gone
+        if stop and job.proc.poll() is None:
+            job.proc.kill()
+
+
+class RemoteStreams:
+    """The conversions (ffmpeg) running for phones: at most `per_device` for one device and `total` together. Each one
+    is a slot; the process is attached once started so a revoked device's streams can be killed."""
+    per_device, total = 2, 4
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.slots = []                    # [device id, Popen or None]
+
+    def reserve(self, device_id):
+        with self.lock:
+            if len(self.slots) >= self.total or sum(1 for s in self.slots if s[0] == device_id) >= self.per_device:
+                return None
+            slot = [device_id, None]
+            self.slots.append(slot)
+            return slot
+
+    def attach(self, slot, proc):
+        with self.lock:
+            slot[1] = proc
+
+    def release(self, slot):
+        proc = slot[1]
+        if proc is not None and proc.poll() is None:
+            proc.kill()
+        if proc is not None:
+            try:
+                proc.wait(5)
+            except subprocess.SubprocessError:
+                pass
+            try:
+                if proc.stdout:
+                    proc.stdout.close()                  # the pipe's descriptor goes with the slot
+            except OSError:
+                pass
+        with self.lock:
+            if slot in self.slots:
+                self.slots.remove(slot)
+
+    def kill_device(self, device_id):
+        with self.lock:
+            procs = [s[1] for s in self.slots if s[0] == device_id and s[1] is not None]
+        for p in procs:
+            if p.poll() is None:
+                p.kill()
+
+    def live(self):
+        with self.lock:
+            return [s[1] for s in self.slots if s[1] is not None]
+
+
+def remote_readable(obj, timeout):
+    """True when obj (a socket or a descriptor) can be read within `timeout` seconds (poll, not select: no 1024 limit)."""
+    with getattr(selectors, "PollSelector", selectors.DefaultSelector)() as sel:
+        sel.register(obj, selectors.EVENT_READ)
+        return bool(sel.select(timeout))
+
+
+class RemoteStreamCut(Exception):
+    """The client left, or the device was revoked, while a conversion was running."""
+
+
+class RemoteReader:
+    """The request side of a remote connection with each header line capped (a longer one drops the connection)."""
+    CAP = 8192
+
+    def __init__(self, raw):
+        self.raw = raw
+
+    def readline(self, size=-1):
+        line = self.raw.readline(self.CAP + 1 if size is None or size < 0 else min(size, self.CAP + 1))
+        if len(line) > self.CAP:
+            raise ConnectionError("header line too long")
+        return line
+
+    def __getattr__(self, name):
+        return getattr(self.raw, name)
+
+
+class RemoteNow:
+    """GET /r/v1/now: a short, read-only summary of what the home system plays (the page's status, trimmed: no control,
+    no devices, no Tidal details). Computed at most once every 2 seconds for all phones."""
+    lock, at, view = threading.Lock(), 0.0, None
+
+    @classmethod
+    def get(cls):
+        with cls.lock:
+            if cls.view is not None and time.time() - cls.at < 2:
+                return dict(cls.view)
+            try:
+                cls.view = cls.build()
+            except Exception as ex:                      # noqa: BLE001 - the player being down is an answer, not an error
+                log("remote: now playing unavailable:", repr(ex))
+                cls.view = {"state": None, "kind": None, "playing": False, "error": "unavailable"}
+            cls.at = time.time()
+            return dict(cls.view)
+
+    @staticmethod
+    def build():
+        if not PI:
+            return {"state": None, "kind": None, "playing": False}
+        st = PI.status()
+        state = st.get("state") if st.get("state") in ("PLAY", "PAUSE", "STOP") else None
+        now, album, info = st.get("now") or {}, st.get("album") or {}, st.get("info") or {}
+        out = {"state": state, "playing": state == "PLAY", "kind": None}
+        if state not in ("PLAY", "PAUSE"):
+            return out
+        if now.get("album") and album.get("id") and LIB.album(album["id"]):
+            out.update(kind="library", album=album["id"], title=st.get("title"), artist=album.get("artist"),
+                       albumTitle=album.get("title"), track=st.get("track"), tracks=st.get("tracks"))
+        elif now.get("kind") == "radio":
+            out.update(kind="radio", title=st.get("title"), artist=now.get("artist"), station=(now.get("station") or {}).get("name"))
+        else:
+            out.update(kind="other", title=st.get("title") or info.get("title"), artist=info.get("artist") or now.get("artist"))
+        out["elapsed"], out["duration"] = st.get("position"), st.get("duration")
+        return out
+
+
+def remote_display_name(registry):
+    """What a phone calls this server: REMOTE_NAME, else "OPPO Music" and a short id of the server's key (never the
+    machine's host name)."""
+    name = re.sub(r"[\x00-\x1f\"`$\\<>&]", "", ENV("REMOTE_NAME", "")).strip()[:40]
+    return name or "OPPO Music " + hashlib.sha1(str(registry.server_spki()).encode()).hexdigest()[:4]
+
+
+class RemoteHandler(BaseHTTPRequestHandler):
+    """Port 8099 requests: HTTP/1.1 keep-alive, exact paths only, an empty answer for anything else. It shares nothing
+    with the page's Handler (port 8098): none of its paths exist here, the views are the shared functions above."""
+    protocol_version = "HTTP/1.1"
+    timeout = 60
+    MAX_BODY = 64 * 1024
+    MAX_HEADERS = 50
+    CHUNK = 64 * 1024
+    STREAM_TIMEOUT = 120                  # a paused player stops reading: its connection is kept this long
+    PAGES = {"/": ("index.html", "text/html; charset=utf-8"), "/index.html": ("index.html", "text/html; charset=utf-8"),
+             "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json"),
+             "/icon.png": ("icon.png", "image/png")}
+
+    def version_string(self):
+        return "r"
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def send_error(self, code, message=None, explain=None):
+        self.close_connection = True
+        self.send_response(code)
+        self.send_header("Content-Length", "0")
+        self.send_header("Connection", "close")
+        self.end_headers()
+
+    def reply(self, code, body, ctype, cache="no-store", etag=None, extra=(), compress=True):
+        """One whole answer: gzip when the client takes it, a 304 when its ETag is current."""
+        if etag and self.etag_current(etag):
+            self.send_response(304)
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", cache)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        encoded = None
+        if compress and len(body) >= 256 and "gzip" in self.accepted_encodings():
+            memo = self.server.gzip_memo
+            with self.server.gzip_lock:
+                encoded = memo.get(etag) if etag else None
+            if encoded is None:
+                encoded = gzip.compress(body, 5, mtime=0)
+                if etag:
+                    with self.server.gzip_lock:
+                        if len(memo) >= 8:
+                            memo.pop(next(iter(memo)), None)
+                        memo[etag] = encoded
+        out = encoded if encoded is not None else body
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Cache-Control", cache)
+        if etag:
+            self.send_header("ETag", etag)
+        if compress:
+            self.send_header("Vary", "Accept-Encoding")
+        if encoded is not None:
+            self.send_header("Content-Encoding", "gzip")
+        for k, v in extra:
+            self.send_header(k, v)
+        self.send_header("Content-Length", str(len(out)))
+        self.end_headers()
+        self.wfile.write(out)
+
+    def accepted_encodings(self):
+        out = set()
+        for part in str(self.headers.get("Accept-Encoding") or "").split(","):
+            name, _, params = part.strip().partition(";")
+            if name.strip().lower() and not re.search(r"q\s*=\s*0(\.0*)?\s*$", params):
+                out.add(name.strip().lower())
+        return out
+
+    def etag_current(self, etag):
+        have = str(self.headers.get("If-None-Match") or "")
+        return have.strip() == "*" or any(x.strip().removeprefix("W/") == etag for x in have.split(","))
+
+    def send_json(self, obj, code=200, etag=False, extra=()):
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.reply(code, body, "application/json; charset=utf-8", etag=('"%s"' % hashlib.sha1(body).hexdigest()[:24]) if etag else None,
+                   extra=extra)
+
+    def send_path(self, path, ctype, cache, compress=False):
+        """A file as it is, with an ETag from its size and date (304 on a match)."""
+        try:
+            st = os.stat(path)
+            with open(path, "rb") as f:
+                data = f.read()
+        except OSError:
+            return self.send_json({"error": "not_found"}, 404)
+        self.reply(200, data, ctype, cache=cache, etag='"%x-%x"' % (st.st_mtime_ns, st.st_size), compress=compress)
+
+    def setup(self):
+        super().setup()
+        self.rfile = RemoteReader(self.rfile)
+        self.server.conns[self.request] = self.request._oum["id"]
+
+    # method + exact path -> method of this class; and the paths that carry an id (the id is matched strictly)
+    ID = "([0-9a-f]{12})"
+    ROUTES = {("GET", "/r/v1/hello"): "hello", ("GET", "/r/v1/now"): "now", ("POST", "/r/v1/played"): "played", ("POST", "/r/v1/favorite"): "favorite",
+              ("POST", "/r/v1/diag"): "diag", ("POST", "/r/v1/prepare"): "prepare",
+              ("GET", "/api/library"): "api_library", ("GET", "/api/tracks"): "api_tracks",
+              ("GET", "/api/favorites"): "api_favorites", ("GET", "/api/history"): "api_history",
+              ("GET", "/api/folders"): "api_folders", ("GET", "/api/playlists"): "api_playlists",
+              ("GET", "/api/lyrics"): "api_lyrics",
+              ("GET", "/"): "page", ("GET", "/index.html"): "page", ("GET", "/manifest.webmanifest"): "page",
+              ("GET", "/icon.png"): "page"}
+    PATTERNS = [("GET", re.compile(r"^/api/album/" + ID + "$"), "api_album"),
+                ("GET", re.compile(r"^/api/album/" + ID + "/info$"), "api_album_info"),
+                ("GET", re.compile(r"^/api/artist/" + ID + "$"), "api_artist"),
+                ("GET", re.compile(r"^/api/artist/" + ID + "/image$"), "api_artist_image"),
+                ("GET", re.compile(r"^/api/artist/" + ID + "/appears-on$"), "api_artist_appears"),
+                ("GET", re.compile(r"^/api/cover/" + ID + "$"), "api_cover"),
+                ("GET", re.compile(r"^/fonts/([A-Za-z0-9_.-]+\.woff2)$"), "font"),
+                ("GET", re.compile(r"^/r/v1/stream/" + ID + r"/((?:f|d\d{1,2})(?::|%3[aA])\d{1,3})$"), "stream")]
+
+    def route(self, method, path):
+        """(handler name, groups) for a method and path, ("", ()) when the path exists for another method, else None."""
+        name = self.ROUTES.get((method, path))
+        if name:
+            return name, ()
+        for m, rx, name in self.PATTERNS:
+            found = rx.match(path)
+            if found and m == method:
+                return name, found.groups()
+        if any(p == path for (_m, p) in self.ROUTES) or any(rx.match(path) for _m, rx, _n in self.PATTERNS):
+            return "", ()
+        return None
+
+    def dispatch(self, method):
+        url = urllib.parse.urlsplit(self.path)
+        self.url = url
+        self.query = urllib.parse.parse_qs(url.query)
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = -1
+        if length < 0 or self.headers.get("Transfer-Encoding"):
+            return self.send_error(400)
+        if length > self.MAX_BODY:
+            return self.send_error(413)
+        if len(self.headers) > self.MAX_HEADERS:
+            return self.send_error(431)
+        route = self.route(method, url.path)
+        body = self.rfile.read(length) if length > 0 else b""      # read even when unused: the connection stays in step
+        dev = self.server.registry.check(self.request._oum["id"], self.client_address[0])
+        if dev is None:                           # revoked or expired between two requests
+            self.close_connection = True
+            return self.send_error(403)
+        self.device = dev
+        if not self.server.limiter.take(dev["id"]):           # every request is charged, a 404 or a 405 too
+            return self.send_json({"error": "rate_limited"}, 429, extra=[("Retry-After", "1")])
+        if route is None or route[0] == "":
+            self.send_response(404 if route is None else 405)      # empty, the connection stays
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        self.body = body
+        try:
+            return getattr(self, route[0])(*route[1])
+        finally:
+            try:
+                self.connection.settimeout(self.timeout)       # a stream may have lengthened it
+            except OSError:
+                pass
+
+    def do_GET(self):
+        self.dispatch("GET")
+
+    def do_POST(self):
+        self.dispatch("POST")
+
+    # Any other method gets its own name, so no route (a POST one above all) can ever run for it: 405 on a known
+    # path, 404 elsewhere, an empty body (HEAD included).
+    def do_PUT(self):
+        self.dispatch("PUT")
+
+    def do_DELETE(self):
+        self.dispatch("DELETE")
+
+    def do_PATCH(self):
+        self.dispatch("PATCH")
+
+    def do_HEAD(self):
+        self.dispatch("HEAD")
+
+    def do_OPTIONS(self):
+        self.dispatch("OPTIONS")
+
+    # ---- native endpoints
+
+    def hello(self):
+        convert = bool(DR.ffmpeg)
+        caps = RemoteCaps.get(DR.ffmpeg) if convert else {}
+        self.send_json({"api": 1, "server": {"name": remote_display_name(self.server.registry), "version": VERSION},
+                        "device": {"id": self.device["id"], "name": self.device["name"]},
+                        "endpoints": self.server.endpoints(self.connection.getsockname()[0]),
+                        "levels": remote_levels_available(caps, convert), "ffmpeg": convert,
+                        "capabilities": {k: bool(caps.get(k)) for k in ("libopus", "soxr", "dst", "dsd", "flac")},
+                        "limits": {"convertPerDevice": RemoteStreams.per_device, "convertTotal": RemoteStreams.total,
+                                   "prepareItems": 4},
+                        "features": {"browse": True, "stream": True, "convert": convert,
+                                     "sacd": bool(convert and caps.get("dsd")), "prepare": True, "now": True,
+                                     "played": True, "favorite": True,
+                                     "folders": True, "playlists": True, "diag": True}})
+
+    def now(self):
+        self.send_json(RemoteNow.get())
+
+    PLAYED_KEYS = {"album", "key", "at", "seconds"}
+
+    def played(self):
+        """POST /r/v1/played {album, key, at, seconds}: a track the phone played, into the listening history the page
+        shows. Idempotent (an older or equal time for the album changes nothing); at most 60 a minute per device."""
+        if not str(self.headers.get("Content-Type") or "").lower().startswith("application/json"):
+            return self.send_json({"error": "bad_content_type"}, 400)
+        try:
+            body = json.loads(self.body)
+        except ValueError:
+            body = None
+        if not isinstance(body, dict) or set(body) != self.PLAYED_KEYS:
+            return self.send_json({"error": "bad_request"}, 400)
+        album_id, key, at, seconds = body["album"], body["key"], body["at"], body["seconds"]
+        if (not isinstance(album_id, str) or not re.match(r"^[0-9a-f]{12}$", album_id) or not isinstance(key, str)
+                or isinstance(at, bool) or not isinstance(at, int) or isinstance(seconds, bool)
+                or not isinstance(seconds, (int, float)) or not 0 <= seconds <= 86400):
+            return self.send_json({"error": "bad_request"}, 400)
+        now = int(time.time())
+        if not now - 14 * 86400 <= at <= now + 600:
+            return self.send_json({"error": "bad_time"}, 400)
+        if not self.server.write_limiter.take(self.device["id"]):
+            return self.send_json({"error": "rate_limited"}, 429, extra=[("Retry-After", "10")])
+        album = LIB.album(album_id)
+        if not album or not remote_plan(album, key):
+            return self.send_json({"error": "not_found"}, 404)
+        done = remember_played(album_id, at)
+        log("remote: played by device %s: %s %s" % (self.device["id"], album_id, key))
+        self.send_json({"ok": True, "recorded": done})
+
+    FAVORITE_KEYS = {"album", "on"}
+
+    def favorite(self):
+        """POST /r/v1/favorite {album, on}: the page's heart, from the phone. Same effect as the page's /api/favorite
+        (an added album goes first). Idempotent: asking for the state an album is already in changes nothing and says
+        so ({"changed": false}); the same write rate limit as /r/v1/played."""
+        if not str(self.headers.get("Content-Type") or "").lower().startswith("application/json"):
+            return self.send_json({"error": "bad_content_type"}, 400)
+        try:
+            body = json.loads(self.body)
+        except ValueError:
+            body = None
+        if (not isinstance(body, dict) or set(body) != self.FAVORITE_KEYS or not isinstance(body["album"], str)
+                or not re.match(r"^[0-9a-f]{12}$", body["album"]) or not isinstance(body["on"], bool)):
+            return self.send_json({"error": "bad_request"}, 400)
+        if not self.server.write_limiter.take(self.device["id"]):
+            return self.send_json({"error": "rate_limited"}, 429, extra=[("Retry-After", "10")])
+        album_id, on = body["album"], body["on"]
+        if not LIB.album(album_id):
+            return self.send_json({"error": "not_found"}, 404)
+        ids = FAVORITES.get()
+        changed = (album_id in ids) != on
+        if changed:
+            rest = [i for i in ids if i != album_id]
+            FAVORITES.put(([album_id] + rest) if on else rest)
+            log("remote: favourite %s by device %s: %s" % ("added" if on else "removed", self.device["id"], album_id))
+        self.send_json({"ok": True, "favorite": on, "changed": changed})
+
+    DIAG_KEYS = {"kind", "text"}
+    DIAG_MAX = 16 * 1024
+    DIAG_KEEP = 100
+
+    def diag(self):
+        """POST /r/v1/diag {kind: "crash"|"log", text <= 16 KB}: a crash report or the player's error log from the phone.
+        Only written (the server log as one block, a file under DATA_DIR/remote/diag); never executed, parsed or served.
+        At most 5 an hour per device."""
+        if not str(self.headers.get("Content-Type") or "").lower().startswith("application/json"):
+            return self.send_json({"error": "bad_content_type"}, 400)
+        try:
+            body = json.loads(self.body)
+        except ValueError:
+            body = None
+        try:
+            ok = (isinstance(body, dict) and set(body) == self.DIAG_KEYS and body["kind"] in ("crash", "log")
+                  and isinstance(body["text"], str) and body["text"].strip() and len(body["text"].encode("utf-8")) <= self.DIAG_MAX)
+        except UnicodeEncodeError:                   # a lone surrogate (\ud800) that JSON allows and UTF-8 does not
+            ok = False
+        if not ok:
+            return self.send_json({"error": "bad_request"}, 400)
+        if not self.server.diag_limiter.take(self.device["id"]):
+            return self.send_json({"error": "rate_limited"}, 429, extra=[("Retry-After", "600")])
+        # control characters out (a log line cannot be forged by the text), tabs and line ends kept
+        text = "".join(ch for ch in body["text"] if ch in "\n\t" or (ch >= " " and ch != "\x7f" and not "\x80" <= ch < "\xa0" and ch not in "\u2028\u2029"))
+        name = "".join(ch for ch in str(self.device.get("name") or "") if ch.isalnum() or ch in " ._-")[:40] or "device"
+        dev_id = re.sub(r"[^0-9A-Za-z]", "", str(self.device["id"]))[:32] or "x"
+        folder = os.path.join(self.server.registry.dir, "diag")
+        now = time.time()
+        stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime(int(now))) + "-%03d" % int(now % 1 * 1000)     # first in the name: the oldest sort first
+        try:
+            remote_write_private(os.path.join(folder, "%s-%s-%s.txt" % (stamp, dev_id, body["kind"])), text)
+            aged = []
+            for f in os.listdir(folder):
+                try:
+                    aged.append((os.stat(os.path.join(folder, f)).st_mtime, f))     # by age, whatever the name (files of earlier versions too)
+                except OSError:
+                    pass
+            for _m, f in sorted(aged)[:-self.DIAG_KEEP]:
+                try:
+                    os.unlink(os.path.join(folder, f))
+                except OSError:
+                    pass
+        except OSError as e:
+            log("remote diag: not saved:", e)
+        # every line of the phone's text is marked, so none can pass for a line of this log
+        log("remote diag from %s (%s) %s:\n%s" % (name, dev_id, body["kind"], "\n".join("  | " + ln for ln in text.rstrip().split("\n"))))
+        self.send_json({"ok": True})
+
+    # ---- the page's read-only API (same paths and JSON as port 8098)
+
+    LIBRARY_KEYS = ("artists", "composers", "albums", "scannedAt", "scanning", "queueStreams")
+
+    def cached_json(self, name, build, ttl=30):
+        """The serialized answer and its ETag, kept for one library generation (and `ttl` seconds: the cover colours and
+        photos change without one)."""
+        srv, now = self.server, time.time()
+        with srv.json_lock:
+            hit = srv.json_cache.get(name)
+        if hit and hit[0] == LIB.gen and now - hit[1] < ttl:
+            return hit[2], hit[3]
+        gen = LIB.gen
+        body = json.dumps(build(), ensure_ascii=False).encode("utf-8")
+        etag = '"%s"' % hashlib.sha1(body).hexdigest()[:24]
+        with srv.json_lock:
+            srv.json_cache[name] = (gen, now, body, etag)
+        return body, etag
+
+    def send_cached(self, body, etag):
+        self.reply(200, body, "application/json; charset=utf-8", etag=etag)
+
+    def api_library(self):
+        def build():
+            summary = LIB.summary()
+            out = {k: summary[k] for k in self.LIBRARY_KEYS if k in summary}
+            out.update(configured=False, pi=False, denon=False, remote=True)
+            return out
+        self.send_cached(*self.cached_json("library", build))
+
+    def api_tracks(self):
+        self.send_cached(*self.cached_json("tracks", lambda: {"tracks": LIB.tracks_index()}))
+
+    def api_favorites(self):
+        self.send_json(FAVORITES.get(), etag=True)
+
+    def api_history(self):
+        self.send_json(HISTORY.get(), etag=True)
+
+    def api_folders(self):
+        self.send_json(library_folders(), etag=True)
+
+    def api_playlists(self):
+        self.send_json(library_playlists(), etag=True)
+
+    def api_album(self, album_id):
+        album = LIB.album(album_id)
+        if not album:
+            return self.send_json({"error": "not_found"}, 404)
+        self.send_json(album_detail(album, remote=True), etag=True)
+
+    def api_album_info(self, album_id):
+        album = LIB.album(album_id)
+        if not album:
+            return self.send_json({"error": "not_found"}, 404)
+        self.send_json(album_info_view(album, cached=True), etag=True)
+
+    def api_artist(self, artist_id):
+        artist = LIB.artist(artist_id)
+        if not artist:
+            return self.send_json({"error": "not_found"}, 404)
+        self.send_json(artist_detail(artist, cached=True), etag=True)
+
+    def api_artist_image(self, artist_id):
+        artist = LIB.artist(artist_id)
+        path, ctype = remote_image(artist_image_file(artist, (self.query.get("kind") or ["photo"])[0]) if artist else None)
+        if not path:
+            return self.send_json({"error": "not_found"}, 404)
+        self.send_path(path, ctype, "private, max-age=86400")
+
+    def api_artist_appears(self, artist_id):
+        artist = LIB.artist(artist_id)
+        if not artist:
+            return self.send_json({"error": "not_found"}, 404)
+        self.send_json({"ids": LIB.appears_on(artist["id"])}, etag=True)
+
+    def api_cover(self, album_id):
+        album = LIB.album(album_id)
+        path, _ = album_cover_file(album, (self.query.get("s") or ["300"])[0]) if album and album["cover"] else (None, None)
+        path, ctype = remote_image(path)                  # a thumbnail or an image inside the known folders, nothing else
+        if not path:
+            return self.send_json({"error": "not_found"}, 404)
+        self.send_path(path, ctype, "private, max-age=604800")
+
+    def api_lyrics(self):
+        q = self.query
+        album = LIB.album((q.get("album") or [""])[0])
+        try:
+            disc = (q.get("disc") or [""])[0]
+            disc, n = (int(disc) if disc != "" else None), int((q.get("track") or ["0"])[0])
+        except ValueError:
+            return self.send_json({"error": "bad_request"}, 400)
+        if not album or (disc is not None and not 0 <= disc < len(album["discs"])):
+            return self.send_json({"error": "not_found"}, 404)
+        self.send_json(Lyrics.cached(album, disc, n))
+
+    def page(self):
+        name, ctype = self.PAGES[self.url.path]
+        self.send_path(os.path.join(HERE, name), ctype, "no-cache", compress=True)
+
+    FONTS = None
+
+    def font(self, name):
+        cls = type(self)
+        if cls.FONTS is None:
+            try:
+                cls.FONTS = frozenset(f for f in os.listdir(os.path.join(HERE, "fonts")) if f.endswith(".woff2"))
+            except OSError:
+                cls.FONTS = frozenset()
+        if name not in cls.FONTS:
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            return self.end_headers()
+        self.send_path(os.path.join(HERE, "fonts", name), "font/woff2", "public, max-age=31536000, immutable")
+
+    # ---- audio
+
+    def stream(self, album_id, key):
+        """GET /r/v1/stream/<album>/<key>?q=<level>[&t=seconds]: the album and the key are looked up in the library
+        index, the file is never named by the client. Levels: orig, cd, balanced, bandwidth, hires96 (aliases original,
+        opus256, opus96). Every answer says what it is (X-Source-*, X-Delivered*, X-Steps, X-Area, X-Downmix)."""
+        key = urllib.parse.unquote(key)
+        q, start = (self.query.get("q") or ["orig"])[0], (self.query.get("t") or ["0"])[0]
+        level = remote_level(q)
+        if level is None or not re.match(r"^\d{1,6}(\.\d{1,3})?$", start):
+            return self.send_json({"error": "bad_request"}, 400)
+        album = LIB.album(album_id)
+        plan = remote_plan(album, key, probe=True) if album else None
+        if not plan:
+            return self.send_json({"error": "not_found"}, 404)
+        path = remote_track_path(album, plan)
+        if not path:
+            return self.send_json({"error": "not_found"}, 404)
+        plan = self.probe_plan(dict(plan, path=path))
+        if float(start) > 0 and plan.get("duration") and float(start) >= float(plan["duration"]):
+            return self.send_json({"error": "start_past_end"}, 416)          # no run for a start at or after the end
+        spec = remote_delivery(plan, level)
+        extra = self.signal_headers(plan, spec)
+        if spec["kind"] == "orig":
+            return self.send_file(plan["path"], plan["ctype"], extra)
+        if not DR.ffmpeg:
+            return self.send_json({"error": "no_ffmpeg"}, 503)
+        caps = RemoteCaps.get(DR.ffmpeg)
+        if spec["kind"] == "opus" and not caps.get("libopus"):
+            return self.send_json({"error": "level_unavailable"}, 400)
+        if plan["mode"] == "sacd" and not (caps.get("dsd") and (caps.get("dst") or not plan["dst"])):
+            return self.send_json({"error": "sacd_unsupported"}, 503)
+        return self.send_transcoded(plan, spec, float(start), extra, caps)
+
+    def probe_plan(self, plan):
+        """A format the index does not describe (APE, WV, AIFF...): rate and channels from ffmpeg, and the delivery follows."""
+        if plan["mode"] == "convert" and plan["format"] not in ("DSF", "DFF"):
+            probed = RemoteProbe.get(plan["path"])
+            plan = dict(plan, **{k: probed[k] for k in ("rate", "channels", "duration") if probed.get(k) and not plan.get(k)})
+        return plan
+
+    @staticmethod
+    def signal_headers(plan, spec):
+        """The signal path in headers: the source, then what the server delivers and the steps between."""
+        h = [("X-Source-Format", plan["format"]), ("X-Source-Rate", plan["rate"]), ("X-Source-Bits", plan["bits"]),
+             ("X-Source-Channels", plan["channels"]), ("X-Source-Dst", "1" if plan.get("dst") else None),
+             ("X-Area", plan.get("area")), ("X-Level", spec["level"]), ("X-Delivered", spec["kind"]),
+             ("X-Delivered-Rate", spec["rate"]), ("X-Delivered-Bits", spec["bits"]), ("X-Delivered-Channels", spec["channels"]),
+             ("X-Delivered-Bitrate", spec["bitrate"]), ("X-Downmix", "itu775" if spec["downmix"] else "none"),
+             ("X-Steps", ",".join(spec["steps"]) or None)]
+        return [(k, str(v)) for k, v in h if v]
+
+    def send_file(self, path, ctype, extra):
+        """A whole file with Range support (an original, or a finished transcode)."""
+        try:
+            f = open(path, "rb")
+        except OSError:
+            return self.send_json({"error": "not_found"}, 404)
+        self.connection.settimeout(self.STREAM_TIMEOUT)
+        with f:
+            size = os.fstat(f.fileno()).st_size
+            m = re.match(r"^bytes=(\d*)-(\d*)$", str(self.headers.get("Range") or "").strip())
+            if m and (m.group(1) or m.group(2)):
+                a, b = m.groups()
+                start, end = (max(0, size - int(b)), size - 1) if a == "" else (int(a), min(int(b), size - 1) if b else size - 1)
+                if start > end or start >= size:
+                    self.send_response(416)
+                    self.send_header("Content-Range", "bytes */%d" % size)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                self.send_response(206)
+                self.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, size))
+            else:
+                start, end = 0, size - 1
+                self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(end - start + 1))
+            for k, v in extra:
+                self.send_header(k, v)
+            self.end_headers()
+            try:
+                f.seek(start)
+                left = end - start + 1
+                while left > 0:
+                    data = f.read(min(self.CHUNK, left))
+                    if not data:
+                        break
+                    self.wfile.write(data)
+                    left -= len(data)
+            except OSError:                           # the player closed the connection (seeking, stopped), or was revoked
+                self.close_connection = True
+
+    def client_gone(self):
+        """True when the client closed its side (read without waiting: a close shows as an empty read)."""
+        sock = self.connection
+        try:
+            if not remote_readable(sock, 0):
+                return False
+            old = sock.gettimeout()
+            sock.settimeout(0)
+            try:
+                data = sock.recv(1)
+            finally:
+                sock.settimeout(old)
+            self.close_connection = True             # data nobody asked for, or a close: the stream is not kept
+            return data == b""
+        except (ssl.SSLWantReadError, ssl.SSLWantWriteError, BlockingIOError):
+            return False
+        except (OSError, ValueError):
+            return True
+
+    def send_transcoded(self, plan, spec, start, extra, caps):
+        """A conversion: the finished file in the cache (Range, known size), or an ffmpeg run writing a `.part` file that
+        is sent as it grows (chunked, X-Duration). A run already going (a prefetch, another request) is joined."""
+        srv = self.server
+        what, obj = srv.cache.attach_or_start(srv.streams, self.device["id"], plan, spec, start, False, caps, reader=True)
+        if what == "busy":
+            return self.send_json({"error": "busy"}, 429, extra=[("Retry-After", "2")])
+        if what == "error":
+            return self.send_json({"error": "convert_failed"}, 500)
+        if what == "file":
+            if plan.get("duration"):
+                extra = extra + [("X-Duration", "%.2f" % plan["duration"])]
+            srv.cache.pin(obj)
+            try:
+                return self.send_file(obj, spec["ctype"], extra + [("X-Cache", "hit")])
+            finally:
+                srv.cache.unpin(obj)
+        return self.serve_job(obj, plan, spec, start, extra)
+
+    def job_file(self, job):
+        """The growing file of a job (or the finished one when it just completed), opened; None when it is gone."""
+        for path in (job.part, job.final):
+            if path:
+                try:
+                    return open(path, "rb")
+                except OSError:
+                    continue
+        return None
+
+    def wait_for_first_bytes(self, job, f, limit):
+        """Waits until the job has written something. False when it failed; RemoteStreamCut when the client left."""
+        end = time.time() + limit
+        while True:
+            try:
+                if os.fstat(f.fileno()).st_size > 0:
+                    return True
+            except OSError:
+                return False
+            if job.state == "failed":
+                return False
+            if self.client_gone():
+                raise RemoteStreamCut()
+            if time.time() > end:
+                raise RemoteStreamCut()
+            time.sleep(0.05)
+
+    def prebuffer(self, job, limit=60.0):
+        """A SACD decode that runs slower than real time (6-channel DST on a weak CPU): wait until enough is made that
+        playing from now on never catches up with the decoder. Returns the measured speed (sound seconds per second)."""
+        end, rt = time.time() + limit, None
+        total = job.duration
+        while job.state == "running" and time.time() < end:
+            rt = job.realtime()
+            if remote_prebuffer_ready(rt, job.progress_seconds() or 0, total):
+                break
+            if self.client_gone():
+                raise RemoteStreamCut()
+            time.sleep(0.25)
+        rt = job.realtime() or rt
+        if rt is not None and rt < REMOTE_GATE_RT:
+            log("remote: SACD %s track %s decodes at %.2fx real time: waited %.1f s before playing" % (
+                job.plan.get("area"), job.plan.get("track"), rt, time.time() - job.began))
+        return rt
+
+    def serve_job(self, job, plan, spec, start, extra):
+        srv = self.server
+        cache = srv.cache
+        chunked = self.request_version == "HTTP/1.1"
+        self.connection.settimeout(self.STREAM_TIMEOUT)
+        f = None
+        try:
+            f = self.job_file(job)
+            if f is None or not self.wait_for_first_bytes(job, f, 60 if plan["mode"] == "sacd" else 30):
+                log("remote: conversion of %s failed" % os.path.basename(plan["path"]))
+                return self.send_json({"error": "convert_failed"}, 500)
+            rt = self.prebuffer(job) if plan["mode"] == "sacd" else None
+            if job.state == "failed":
+                return self.send_json({"error": "convert_failed"}, 500)
+            self.send_response(200)
+            self.send_header("Content-Type", spec["ctype"])
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Accept-Ranges", "none")
+            if plan.get("duration"):
+                self.send_header("X-Duration", "%.2f" % plan["duration"])
+            self.send_header("X-Start", "%.3f" % start)
+            self.send_header("X-Cache", "live")
+            if rt is not None:
+                self.send_header("X-Realtime", "%.2f" % rt)
+            for k, v in extra:
+                self.send_header(k, v)
+            if chunked:
+                self.send_header("Transfer-Encoding", "chunked")
+            else:
+                self.close_connection = True
+            self.end_headers()
+            grew, checked = time.time(), time.time()
+            while True:
+                data = f.read(self.CHUNK)
+                if data:
+                    self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data) if chunked else data)
+                    grew = time.time()
+                    continue
+                if job.state == "done":
+                    data = f.read(self.CHUNK)            # what the last write left
+                    if data:
+                        self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data) if chunked else data)
+                        continue
+                    break
+                if job.state == "failed":                 # no terminating chunk: the phone sees an error, not a short track
+                    self.close_connection = True
+                    return
+                if self.client_gone():
+                    raise RemoteStreamCut()
+                if time.time() - grew > 90:
+                    raise RemoteStreamCut()
+                if time.time() - checked >= 5:
+                    checked = time.time()
+                    if srv.registry.check(self.device["id"], self.client_address[0]) is None:
+                        raise RemoteStreamCut()
+                time.sleep(0.05)
+            if chunked:
+                self.wfile.write(b"0\r\n\r\n")
+        except (RemoteStreamCut, OSError, subprocess.SubprocessError):
+            self.close_connection = True
+        finally:
+            if f:
+                f.close()
+            cache.reader_out(job)
+
+    PREPARE_KEYS = {"album", "key", "q"}
+
+    def prepare(self):
+        """POST /r/v1/prepare {items:[{album, key, q}]} (at most 4): start the conversions the player will want next
+        (the next two queue items) and say how each stands: {state: ready|running|waiting|busy|error|unavailable, delivered,
+        progress 0..1, size when ready, realtime for a SACD}. A conversion started here is kept until it is done."""
+        if not str(self.headers.get("Content-Type") or "").lower().startswith("application/json"):
+            return self.send_json({"error": "bad_content_type"}, 400)
+        try:
+            body = json.loads(self.body)
+        except ValueError:
+            body = None
+        items = body.get("items") if isinstance(body, dict) and set(body) == {"items"} else None
+        if not isinstance(items, list) or not 0 < len(items) <= 4 or not all(
+                isinstance(i, dict) and set(i) <= self.PREPARE_KEYS and {"album", "key"} <= set(i) and isinstance(i["album"], str)
+                and re.match(r"^[0-9a-f]{12}$", i["album"]) and isinstance(i["key"], str) and isinstance(i.get("q", "orig"), str)
+                for i in items):
+            return self.send_json({"error": "bad_request"}, 400)
+        if not self.server.prepare_limiter.take(self.device["id"]):
+            return self.send_json({"error": "rate_limited"}, 429, extra=[("Retry-After", "5")])
+        self.send_json({"items": [self.prepare_item(i) for i in items]})
+
+    def prepare_item(self, item):
+        srv = self.server
+        res = {"album": item["album"], "key": item["key"], "q": item.get("q", "orig")}
+        level = remote_level(res["q"])
+        album = LIB.album(item["album"])
+        plan = remote_plan(album, urllib.parse.unquote(item["key"]), probe=True) if album and level else None
+        path = remote_track_path(album, plan) if plan else None
+        if not plan or not path:
+            return dict(res, state="unavailable", error="not_found" if level else "bad_request")
+        plan = self.probe_plan(dict(plan, path=path))
+        spec = remote_delivery(plan, level)
+        res["delivered"] = {k: spec[k] for k in ("level", "kind", "rate", "bits", "channels", "bitrate", "steps", "downmix")}
+        res["duration"] = plan.get("duration")
+        if spec["kind"] == "orig":
+            try:
+                return dict(res, state="ready", progress=1.0, size=os.path.getsize(path))
+            except OSError:
+                return dict(res, state="unavailable", error="not_found")
+        caps = RemoteCaps.get(DR.ffmpeg) if DR.ffmpeg else {}
+        if not DR.ffmpeg or (spec["kind"] == "opus" and not caps.get("libopus")) or (
+                plan["mode"] == "sacd" and not (caps.get("dsd") and (caps.get("dst") or not plan["dst"]))):
+            return dict(res, state="unavailable", error="no_ffmpeg" if not DR.ffmpeg else "level_unavailable")
+        what, obj = srv.cache.attach_or_start(srv.streams, self.device["id"], plan, spec, 0.0, True, caps, defer=True)
+        if what == "wait":
+            return dict(res, state="waiting")
+        if what == "file":
+            return dict(res, state="ready", progress=1.0, size=os.path.getsize(obj), cached=True)
+        if what in ("busy", "error"):
+            return dict(res, state=what)
+        out = dict(res, state="running", progress=round(obj.progress(), 3))
+        rt = obj.realtime()
+        if rt is not None:
+            out["realtime"] = round(rt, 2)
+        return out
+
+
+class RemotePairHandler(BaseHTTPRequestHandler):
+    """The pairing listener's only request: POST /r/v1/pair. One request per connection."""
+    protocol_version = "HTTP/1.0"
+    timeout = 15
+
+    def version_string(self):
+        return "r"
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def send_error(self, code, message=None, explain=None):
+        self.send_response(code)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def reply(self, code, obj):
+        body = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        if self.request._oum.get("refused"):
+            return self.reply(403, {"error": self.request._oum["refused"]})
+        if urllib.parse.urlsplit(self.path).path != "/r/v1/pair":
+            return self.send_error(404)
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+            if not 0 < length <= 4096:
+                return self.send_error(413)
+            body = json.loads(self.rfile.read(length))
+            if not isinstance(body, dict):
+                raise ValueError("not an object")
+        except ValueError:
+            return self.send_error(400)
+        code, obj = self.server.pairing.complete(body, self.client_address[0])
+        self.reply(code, obj)
+
+    def do_GET(self):
+        if self.request._oum.get("refused"):
+            return self.reply(403, {"error": self.request._oum["refused"]})
+        self.send_error(404 if urllib.parse.urlsplit(self.path).path != "/r/v1/pair" else 405)
+
+    do_PUT = do_DELETE = do_PATCH = do_HEAD = do_OPTIONS = do_GET
+
+
+class RemoteServer(RemoteTlsServer):
+    """Port 8099 (REMOTE_PORT): mutual TLS, always. The device is the registry's entry for the certificate's hash."""
+    max_per_ip = 8          # a phone keeps a few connections alive (browsing, the player, the downloads)
+    def __init__(self, address, registry, now=time.time):
+        self.registry = registry
+        self.limiter = RemoteLimiter(now, 40.0, 400.0)         # requests: a grid of covers is a burst
+        self.write_limiter = RemoteLimiter(now, 1.0, 60.0)     # what a phone writes: 60 a minute
+        self.diag_limiter = RemoteLimiter(now, 5 / 3600.0, 5.0)     # diagnostics: 5 an hour per device
+        self.streams = RemoteStreams()
+        self.cache = RemoteCache(os.path.join(registry.dir, "cache"))
+        self.prepare_limiter = RemoteLimiter(now, 0.5, 10.0)         # prefetch calls: one every 2 s after a burst of 10
+        self.gzip_memo = {}
+        self.gzip_lock = threading.Lock()
+        self.endpoints = lambda local: {"lan": None, "wan": None, "wan6": None}      # set by Remote.start
+        self.json_cache = {}                                   # name -> (library generation, time, body, etag)
+        self.json_lock = threading.Lock()
+        super().__init__(address, RemoteHandler, registry.server_context(), now)
+
+    def close_device(self, device_id):
+        super().close_device(device_id)
+        self.streams.kill_device(device_id)
+
+    def identify(self, ssock, ip):
+        der = ssock.getpeercert(binary_form=True)
+        dev = self.registry.authorize(der, ip) if der else None
+        return dev
+
+
+class RemotePairServer(RemoteTlsServer):
+    """Port 8100 (REMOTE_PAIR_PORT): server authentication only, open during a pairing window, LAN addresses only. It
+    exists apart from port 8099 because Android sends no SNI when it connects by address: one port could not tell a
+    pairing from a normal connection before the client certificate is asked for."""
+    max_total = 4
+    max_per_ip = 2
+    max_lifetime = 15          # the whole exchange, not each read: a client sending a byte at a time is cut off
+
+    def __init__(self, address, registry, pairing, now=time.time):
+        self.pairing = pairing
+        super().__init__(address, RemotePairHandler, registry.pairing_context(), now)
+
+    def identify(self, ssock, ip):
+        """A source outside the home network is not dropped silently (the phone would only see "connection closed"): the
+        handshake completes and the one answer is 403 not_home_network. It still cannot pair (see also complete())."""
+        if remote_pair_source_ok(ip):
+            return {"refused": None}
+        now = self.now()
+        with self.lock:
+            fresh = self.logged.get("pair:" + ip, 0) < now - 3600
+            if fresh:
+                self.logged["pair:" + ip] = now
+        if fresh:
+            log("remote: pairing refused from %s (not on the home network)" % ip)
+        return {"refused": "not_home_network"}
+
+
+class RemotePairing:
+    """The pairing window: a 128-bit single-use code, 5 minutes, 5 tries, then the listener is closed."""
+    def __init__(self, registry, pair_port, main_port, bind="0.0.0.0", now=time.time):
+        self.registry = registry
+        self.pair_port = pair_port
+        self.main_port = main_port
+        self.bind = bind
+        self.now = now
+        self.lock = threading.RLock()
+        self.server = None
+        self.session = None
+        self.last = None
+        self.on_revoked = None      # called with the id of a device a re-pairing replaced
+        self.endpoints_fn = None    # callable(lan host) -> {"lan", "wan", "wan6"}: every address the phone may try
+
+    def is_open(self):
+        with self.lock:
+            return bool(self.session and self.session["exp"] > self.now())
+
+    def start(self, lan_host):
+        """Opens the window; returns the payload the app's bridge takes (OppoMusic.pair)."""
+        with self.lock:
+            self.cancel()
+            server = RemotePairServer((self.bind, self.pair_port), self.registry, self, self.now)
+            sid = os.urandom(8).hex()
+            self.session = {"sid": sid, "code": secrets.token_hex(16), "tries": 0, "exp": self.now() + REMOTE_PAIR_WINDOW,
+                            "lan": "%s:%d" % (lan_host, self.main_port), "host": lan_host}
+            self.server = server
+            self.last = None
+            server.start()
+            timer = threading.Timer(REMOTE_PAIR_WINDOW + 0.5, lambda: self.expire(sid))
+            timer.daemon = True
+            timer.start()
+            s = self.session
+            port = server.server_address[1]
+            return {"v": 1, "sid": sid, "spki": self.registry.server_spki(), "lan": s["lan"], "pairPort": port,
+                    "code": s["code"], "exp": int(s["exp"]), "endpoints": self.endpoints_for(s)}
+
+    def endpoints_for(self, s):
+        """What the phone is told: the LAN address first, then the ones from the Internet (they can change: asked when needed)."""
+        out = {"lan": s["lan"], "wan": None, "wan6": None}
+        if self.endpoints_fn:
+            try:
+                out.update({k: v for k, v in self.endpoints_fn(s["host"]).items() if k in out and (k != "lan" or v)})
+            except Exception as ex:           # noqa: BLE001 - the address list is a help, never a reason to refuse a pairing
+                log("remote: endpoints:", repr(ex))
+        return out
+
+    def expire(self, sid):
+        with self.lock:
+            if self.session and self.session["sid"] == sid:
+                self.cancel()
+
+    def cancel(self):
+        with self.lock:
+            server, self.server, self.session = self.server, None, None
+        if server:
+            server.stop()
+
+    def _retire(self):
+        """The window is over (code used, tries spent): called with the lock held; the session is gone before anything
+        else can look at it, the listener is stopped on its own thread."""
+        server, self.server, self.session = self.server, None, None
+        if server:
+            threading.Thread(target=server.stop, daemon=True).start()
+
+    def complete(self, body, ip):
+        """(HTTP status, body) for a POST /r/v1/pair. The whole check-and-use runs under the lock and the session is
+        dropped inside it, so one code pairs one phone and 5 tries are 5 tries, however many requests arrive at once."""
+        with self.lock:
+            s = self.session
+            if not s or s["exp"] <= self.now() or not remote_pair_source_ok(ip):
+                return 403, {"error": "closed"}
+            s["tries"] += 1
+            if not hmac.compare_digest(str(body.get("code") or "").encode(), s["code"].encode()):
+                if s["tries"] >= REMOTE_PAIR_TRIES:
+                    self._retire()
+                return 403, {"error": "bad_code"}
+            self._retire()                                                     # right code: single use, whatever follows
+            name = re.sub(r"[\x00-\x1f\"`$\\<>&]", "", str(body.get("name") or "")).strip()[:40] or "Phone"
+            try:
+                spki = base64.b64decode(str(body.get("spki") or ""), validate=True)
+                dev, cert = self.registry.add_device(name, spki, ip, replace=str(body.get("replace") or ""))
+            except ValueError:
+                return 400, {"error": "bad_spki"}
+            except RuntimeError:
+                return 409, {"error": "max_devices"}
+            if dev.get("replaced") and self.on_revoked:
+                self.on_revoked(dev["replaced"])
+            self.last = {"id": dev["id"], "name": dev["name"], "ip": ip, "at": int(self.now())}
+            log("remote: paired \"%s\" from %s" % (dev["name"], ip))
+            return 200, {"deviceId": dev["id"], "cert": base64.b64encode(cert).decode(), "deviceCa": self.registry.ca_cert_b64(),
+                         "serverSpki": self.registry.server_spki(), "endpoints": self.endpoints_for(s)}
+
+    def status(self):
+        with self.lock:
+            s = self.session
+            open_ = bool(s and s["exp"] > self.now())
+            return {"open": open_, "expiresIn": int(s["exp"] - self.now()) if open_ else 0, "last": self.last}
+
+
+# ---------------------------------------------------------------- remote access (milestone 3): from the Internet, no VPN
+# The router's side: open the one TCP port of the remote listener (never the pairing port) with UPnP IGD, PCP or NAT-PMP,
+# keep the lease alive, take it away when remote access is off. Nothing but the standard library, no third-party service.
+ROUTER_DESCRIPTION = "OPPO USB Music remote"
+
+
+class RouterError(Exception):
+    """What a router said, or did not. code: no_answer, denied, conflict, permanent_only, port_match, bad_answer, refused,
+    no_address, forbidden, upnp (any other UPnP error: `upnp` is its number)."""
+    def __init__(self, code, upnp=None, detail=""):
+        super().__init__(code + (" %s" % upnp if upnp else "") + (" (%s)" % detail if detail else ""))
+        self.code, self.upnp, self.detail = code, upnp, detail
+
+
+def router_classify(address):
+    """"public", "cgnat" (100.64.0.0/10), "private" (RFC 1918: a second router) or "other" for an IPv4 address."""
+    try:
+        a = ipaddress.ip_address(address)
+    except ValueError:
+        return "other"
+    if a.version != 4:
+        return "other"
+    if a in ipaddress.ip_network("100.64.0.0/10"):
+        return "cgnat"
+    if a.is_private:
+        return "private"
+    return "public" if a.is_global else "other"
+
+
+def router_default_gateway(route_file="/proc/net/route"):
+    """The default route's gateway (the LAN router with host or native networking; Docker's bridge in a bridged container)."""
+    try:
+        with open(route_file) as f:
+            for line in f.read().splitlines()[1:]:
+                p = line.split()
+                if p[1] == "00000000" and int(p[3], 16) & 2:
+                    return socket.inet_ntoa(struct.pack("<I", int(p[2], 16)))
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def router_candidates(configured="", app_address="", route_file="/proc/net/route"):
+    """The addresses the router may have, in the order they are asked: REMOTE_GATEWAY; the default route unless it is
+    Docker's bridge; the .1 and .254 of the host's /24 (APP_ADDRESS: from inside a bridged container the default route
+    is the Docker bridge, which says nothing of the LAN). Logged by the caller."""
+    out = []
+
+    def add(ip):
+        try:
+            if ip and ipaddress.ip_address(ip).version == 4 and ip not in out:
+                out.append(ip)
+        except ValueError:
+            pass
+    for part in re.split(r"[,\s]+", str(configured or "")):
+        if part:
+            try:
+                add(socket.gethostbyname(part))
+            except OSError:
+                pass
+    default = router_default_gateway(route_file)
+    if default and not (os.path.exists("/.dockerenv") and ipaddress.ip_address(default) in ipaddress.ip_network("172.16.0.0/12")):
+        add(default)
+    try:
+        host = socket.gethostbyname(str(app_address or "").split(":")[0]) if app_address else ""
+    except OSError:
+        host = ""
+    if host and not host.startswith("127.") and not bridged(host):
+        prefix = host.rsplit(".", 1)[0]
+        add(prefix + ".1")
+        add(prefix + ".254")
+    return out
+
+
+class Router:
+    """One mapping, TCP `port` of this host to an external port, by UPnP IGD, else PCP, else NAT-PMP. Only ever touches the
+    mapping it made itself: a port that is taken by another entry is left alone and another one is used; a delete is
+    sent only for an entry that is ours (the IGD entry must still be ours, description and target; PCP and NAT-PMP
+    entries are keyed by this host and our internal port, so they can be nobody else's)."""
+    IGD_ST = ("urn:schemas-upnp-org:device:InternetGatewayDevice:2", "urn:schemas-upnp-org:device:InternetGatewayDevice:1")
+    WAN = ("WANIPConnection:2", "WANIPConnection:1", "WANPPPConnection:1")
+    V6 = "WANIPv6FirewallControl:1"
+    MAX_XML = 65536
+
+    def __init__(self, internal_ip, port, gateways=(), want_port=None, forbidden=(), lease=3600, ssdp_port=1900, pmp_port=5351,
+                 multicast="239.255.255.250", timeout=3.0, udp_wait=0.25, order=("igd", "pcp", "natpmp"), logf=None):
+        self.internal_ip = internal_ip
+        self.port = int(port)
+        self.want = int(want_port or port)
+        self.forbidden = {int(x) for x in forbidden}
+        self.lease = lease
+        self.gateways = list(gateways)
+        self.ssdp_port, self.pmp_port, self.multicast = ssdp_port, pmp_port, multicast
+        self.timeout, self.udp_wait, self.order = timeout, udp_wait, tuple(order)
+        self.log = logf or (lambda *a: None)
+        self.igd = None                  # {"gateway", "ctl", "type", "v6ctl", "v6type"}
+        self.gateway = None              # the address of the router that answered
+        self.method = None               # "igd" | "pcp" | "natpmp"
+        self.mapping = None              # {"method", "gateway", "port", "external_ip", "lease", "since", "renewed", "permanent"}
+        self.nonce = os.urandom(12)
+        self.epoch = None
+        self.pinhole = None              # {"id", "addr", "port"}
+        self.rand = random.Random()
+        self._end = None
+        if self.port in self.forbidden or self.want in self.forbidden:
+            raise RouterError("forbidden", detail="the pairing port is never mapped")
+
+    # ---- plumbing
+
+    def _t(self, default):
+        if self._end is None:
+            return default
+        return max(0.2, min(default, self._end - time.time()))
+
+    def _soap(self, ctl, svc, action, args=()):
+        u = urllib.parse.urlsplit(ctl)
+        body = ('<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" '
+                's:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body><u:%s xmlns:u="%s">%s</u:%s></s:Body></s:Envelope>'
+                % (action, svc, "".join("<%s>%s</%s>" % (k, html.escape(str(v), quote=False), k) for k, v in args), action)).encode()
+        conn = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=self._t(self.timeout + 1))
+        try:
+            conn.request("POST", u.path + ("?" + u.query if u.query else ""), body,
+                         {"Content-Type": 'text/xml; charset="utf-8"', "SOAPAction": '"%s#%s"' % (svc, action)})
+            r = conn.getresponse()
+            data = r.read(self.MAX_XML + 1)
+        except (OSError, http.client.HTTPException) as ex:
+            raise RouterError("no_answer", detail=str(ex)[:80])
+        finally:
+            conn.close()
+        if len(data) > self.MAX_XML:
+            raise RouterError("bad_answer", detail="too long")
+        try:
+            root = ET.fromstring(data)
+        except ET.ParseError:
+            raise RouterError("bad_answer", detail="not XML (HTTP %s)" % r.status)
+        out = {}
+        for e in root.iter():
+            if e.text and e.text.strip() and not len(e):
+                out[e.tag.rsplit("}", 1)[-1]] = e.text.strip()
+        if r.status != 200 or "errorCode" in out:
+            try:
+                n = int(out.get("errorCode") or 0)
+            except ValueError:
+                n = 0
+            raise RouterError(self.UPNP_ERRORS.get(n, "upnp"), n, out.get("errorDescription", ""))
+        return out
+
+    UPNP_ERRORS = {718: "conflict", 725: "permanent_only", 724: "port_match", 727: "port_match", 606: "denied", 401: "denied",
+                   501: "denied", 714: "no_entry"}
+
+    # ---- discovery
+
+    @staticmethod
+    def _private(ip):
+        try:
+            return ipaddress.ip_address(ip).is_private
+        except ValueError:
+            return False
+
+    def _describe(self, source, location):
+        """The services of the device described at `location`, which must be on the address that answered (A7: the
+        description is not a way to make this server fetch from elsewhere). None when it is not an IGD with a WAN service."""
+        u = urllib.parse.urlsplit(location)
+        if u.scheme != "http" or u.hostname != source or not self._private(source):
+            return None
+        conn = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=self._t(3))
+        try:
+            conn.request("GET", (u.path or "/") + ("?" + u.query if u.query else ""))
+            r = conn.getresponse()
+            data = r.read(self.MAX_XML + 1)
+        except (OSError, http.client.HTTPException):
+            return None
+        finally:
+            conn.close()
+        if r.status != 200 or len(data) > self.MAX_XML:
+            return None
+        try:
+            root = ET.fromstring(data)
+        except ET.ParseError:
+            return None
+        ns = "{urn:schemas-upnp-org:device-1-0}"
+        base = (root.findtext(ns + "URLBase") or location).strip()
+        found = {}
+
+        def walk(dev):
+            for s in dev.findall(ns + "serviceList/" + ns + "service"):
+                st, cu = (s.findtext(ns + "serviceType") or "").strip(), (s.findtext(ns + "controlURL") or "").strip()
+                ctl = urllib.parse.urljoin(base, cu)
+                if cu and urllib.parse.urlsplit(ctl).hostname == source:
+                    found.setdefault(st.rsplit(":", 2)[-2] + ":" + st.rsplit(":", 1)[-1], (st, ctl))
+            for c in dev.findall(ns + "deviceList/" + ns + "device"):
+                walk(c)
+        dev = root.find(ns + "device")
+        if dev is not None:
+            walk(dev)
+        for name in self.WAN:
+            if name in found:
+                v6 = found.get(self.V6)
+                return {"gateway": source, "type": found[name][0], "ctl": found[name][1],
+                        "v6type": v6[0] if v6 else None, "v6ctl": v6[1] if v6 else None}
+        return None
+
+    def find_igd(self):
+        """SSDP M-SEARCH, multicast and unicast to every candidate at once (multicast rarely leaves a Docker bridge; a
+        unicast datagram is NATed by Docker and its answer comes back); the first answer with a usable description wins."""
+        targets = [(g, self.ssdp_port) for g in self.gateways]
+        if self.multicast:
+            targets.append((self.multicast, self.ssdp_port))
+        if not targets:
+            return None
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            s.settimeout(0.2)
+            s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 2)
+            for ip, port in targets:
+                for st in self.IGD_ST:
+                    msg = ("M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 1\r\nST: %s\r\n\r\n" % st).encode()
+                    try:
+                        s.sendto(msg, (ip, port))
+                    except OSError:
+                        pass
+            end, seen = time.time() + self._t(self.timeout), set()
+            while time.time() < end:
+                try:
+                    data, addr = s.recvfrom(4096)
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                head = data.decode("latin-1").split("\r\n")
+                hdr = {k.strip().upper(): v.strip() for k, _, v in (line.partition(":") for line in head[1:])}
+                loc = hdr.get("LOCATION")
+                if not loc or (addr[0], loc) in seen:
+                    continue
+                seen.add((addr[0], loc))
+                found = self._describe(addr[0], loc)
+                if found:
+                    return found
+        finally:
+            s.close()
+        return None
+
+    # ---- UPnP IGD
+
+    def _igd_entry(self, port):
+        """The IGD's entry for external TCP `port`, or None when there is none."""
+        try:
+            return self._soap(self.igd["ctl"], self.igd["type"], "GetSpecificPortMappingEntry",
+                              [("NewRemoteHost", ""), ("NewExternalPort", port), ("NewProtocol", "TCP")])
+        except RouterError as ex:
+            if ex.code == "no_entry" or ex.upnp == 501:          # 714 NoSuchEntryInArray; some routers say 501 Action Failed
+                return None
+            raise
+
+    def _ours(self, entry):
+        return (entry.get("NewInternalClient") == self.internal_ip and str(entry.get("NewInternalPort")) == str(self.port)
+                and entry.get("NewPortMappingDescription") == ROUTER_DESCRIPTION)
+
+    def _igd_add(self, ext, lease):
+        args = [("NewRemoteHost", ""), ("NewExternalPort", ext), ("NewProtocol", "TCP"), ("NewInternalPort", self.port),
+                ("NewInternalClient", self.internal_ip), ("NewEnabled", 1), ("NewPortMappingDescription", ROUTER_DESCRIPTION),
+                ("NewLeaseDuration", lease)]
+        self._soap(self.igd["ctl"], self.igd["type"], "AddPortMapping", args)
+
+    def _ports(self):
+        yield self.want
+        pool = [p for p in range(20000, 60000) if p != self.want and p not in self.forbidden and p != self.port]
+        for p in self.rand.sample(pool, 6):
+            yield p
+
+    def _igd_try(self, ext, forced=False):
+        """Maps external `ext` unless another entry holds it (then conflict, and nothing is touched)."""
+        entry = self._igd_entry(ext)
+        if entry is not None and not self._ours(entry):
+            self.log("remote: router port %d is used by another mapping (left alone)" % ext)
+            raise RouterError("conflict", 718)
+        lease, permanent = self.lease, False
+        for _ in range(3):
+            try:
+                self._igd_add(ext, lease)
+                break
+            except RouterError as ex:
+                if ex.code == "permanent_only" and lease:         # 725: this router keeps no leases; ours is removed on disable
+                    lease, permanent = 0, True
+                    continue
+                if ex.code == "port_match" and ext != self.port and not forced:    # 724/727: external must equal internal
+                    return self._igd_try(self.port, True)
+                raise
+        else:
+            raise RouterError("conflict")
+        if self._igd_entry(ext) is None:
+            raise RouterError("bad_answer", detail="the mapping is not listed")
+        return self._mapped("igd", self.igd["gateway"], ext, self._igd_ip(), lease, permanent)
+
+    def _igd_map(self):
+        last = None
+        for ext in self._ports():
+            try:
+                return self._igd_try(ext)
+            except RouterError as ex:
+                if ex.code != "conflict":
+                    raise
+                last = ex
+        if "WANIPConnection:2" in self.igd["type"]:               # IGD v2: let the router choose
+            try:
+                r = self._soap(self.igd["ctl"], self.igd["type"], "AddAnyPortMapping",
+                               [("NewRemoteHost", ""), ("NewExternalPort", self.want), ("NewProtocol", "TCP"), ("NewInternalPort", self.port),
+                                ("NewInternalClient", self.internal_ip), ("NewEnabled", 1),
+                                ("NewPortMappingDescription", ROUTER_DESCRIPTION), ("NewLeaseDuration", self.lease)])
+                ext = int(r.get("NewReservedPort") or 0)
+                if ext and ext not in self.forbidden:
+                    return self._mapped("igd", self.igd["gateway"], ext, self._igd_ip(), self.lease, False)
+            except (RouterError, ValueError) as ex:
+                last = ex if isinstance(ex, RouterError) else last
+        raise last or RouterError("conflict")
+
+    def _igd_ip(self):
+        r = self._soap(self.igd["ctl"], self.igd["type"], "GetExternalIPAddress")
+        return r.get("NewExternalIPAddress")
+
+    def _igd_delete(self, port):
+        entry = self._igd_entry(port)
+        if entry is None:
+            return
+        if not self._ours(entry):
+            self.log("remote: router port %d is no longer ours, not deleted" % port)
+            return
+        self._soap(self.igd["ctl"], self.igd["type"], "DeletePortMapping",
+                   [("NewRemoteHost", ""), ("NewExternalPort", port), ("NewProtocol", "TCP")])
+
+    # ---- NAT-PMP and PCP (UDP 5351)
+
+    def _udp(self, gw, packet, ok):
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            s.connect((gw, self.pmp_port))
+            wait = self._t(self.udp_wait)
+            for _ in range(3):
+                s.settimeout(wait)
+                try:
+                    s.send(packet)
+                    while True:
+                        data = s.recv(1100)
+                        r = ok(data)
+                        if r is not None:
+                            return r
+                except socket.timeout:
+                    wait = min(wait * 2, self._t(2.0))
+                except OSError:
+                    break                                       # refused (ICMP) or unreachable: no one there
+        finally:
+            s.close()
+        raise RouterError("no_answer")
+
+    @staticmethod
+    def _ip16(ip):
+        return b"\0" * 10 + b"\xff\xff" + socket.inet_aton(ip)
+
+    def _pcp(self, gw, lease, ext):
+        """A PCP MAP (RFC 6887): (external port, external ip, lifetime, epoch). lease 0 deletes."""
+        pkt = (struct.pack(">BBHI", 2, 1, 0, lease) + self._ip16(self.internal_ip) + self.nonce
+               + struct.pack(">B3xHH", 6, self.port, ext) + b"\0" * 16)
+
+        def ok(d):
+            if len(d) < 24 or d[0] == 0:
+                return ("unsupported",)
+            if d[0] != 2 or not d[1] & 0x80 or (d[1] & 0x7f) != 1:
+                return None
+            rc = d[3]
+            if len(d) < 60 or d[24:36] != self.nonce:
+                return None if rc == 0 else ("rc", rc)
+            if rc:
+                return ("rc", rc)
+            life, epoch = struct.unpack(">II", d[4:12])
+            eport = struct.unpack(">H", d[42:44])[0]
+            eip = d[44:60]
+            ip = socket.inet_ntoa(eip[12:]) if eip[:12] == b"\0" * 10 + b"\xff\xff" else None
+            return ("ok", eport, ip, life, epoch)
+        r = self._udp(gw, pkt, ok)
+        if r[0] == "unsupported":
+            raise RouterError("no_answer", detail="PCP unsupported")
+        if r[0] == "rc":
+            if r[1] == 1:
+                raise RouterError("no_answer", detail="PCP unsupported")
+            raise RouterError("denied" if r[1] in (2, 3) else "refused", r[1], "PCP result %d" % r[1])
+        return r[1:]
+
+    def _pmp(self, gw, op, lease=0, ext=0):
+        """NAT-PMP (RFC 6886). op 0: (external ip, epoch). op 2: (external port, lifetime, epoch). lease 0 deletes."""
+        pkt = b"\0\0" if op == 0 else struct.pack(">BBHHHI", 0, 2, 0, self.port, ext, lease)
+
+        def ok(d):
+            if len(d) < 8 or d[0] != 0 or d[1] != 128 + op:
+                return None
+            rc = struct.unpack(">H", d[2:4])[0]
+            if rc:
+                return ("rc", rc)
+            epoch = struct.unpack(">I", d[4:8])[0]
+            if op == 0:
+                return ("ok", socket.inet_ntoa(d[8:12]), epoch) if len(d) >= 12 else None
+            if len(d) < 16 or struct.unpack(">H", d[8:10])[0] != self.port:
+                return None
+            return ("ok", struct.unpack(">H", d[10:12])[0], struct.unpack(">I", d[12:16])[0], epoch)
+        r = self._udp(gw, pkt, ok)
+        if r[0] == "rc":
+            raise RouterError("denied" if r[1] in (2,) else "refused", r[1], "NAT-PMP result %d" % r[1])
+        return r[1:]
+
+    def _pmp_like(self, method, gw):
+        """Map with PCP or NAT-PMP: the router answers with the port it gave (the one asked for when free)."""
+        ext = next(iter(self._ports()))
+        if method == "pcp":
+            eport, ip, life, epoch = self._pcp(gw, self.lease, ext)
+        else:
+            ip, _ = self._pmp(gw, 0)
+            eport, life, epoch = self._pmp(gw, 2, self.lease, ext)
+        if eport in self.forbidden:
+            raise RouterError("forbidden")
+        self.epoch = epoch
+        if not ip or ip == "0.0.0.0":
+            try:
+                ip = self._pmp(gw, 0)[0]
+            except RouterError:
+                ip = None
+        return self._mapped(method, gw, eport, ip, life or self.lease, False)
+
+    # ---- the mapping
+
+    def _mapped(self, method, gw, port, ip, lease, permanent):
+        now = time.time()
+        old = self.mapping
+        self.mapping = {"method": method, "gateway": gw, "port": port, "external_ip": ip, "lease": lease, "since": old["since"] if old and old["port"] == port and old["method"] == method else now,
+                        "renewed": now, "permanent": permanent}
+        self.method, self.gateway = method, gw
+        self.log("remote: router mapping by %s: external TCP %d -> %s:%d (lease %ss)" % (method, port, self.internal_ip, self.port, lease or "none"))
+        return dict(self.mapping)
+
+    def open(self):
+        """Finds the router and opens the port. The result is the mapping (method, gateway, port, external_ip, lease...).
+        Raises RouterError: no_answer (no router speaks UPnP, PCP or NAT-PMP), denied, conflict..."""
+        if not self.internal_ip:
+            raise RouterError("no_address")
+        errors = []
+        for method in self.order:
+            try:
+                if method == "igd":
+                    self.igd = self.igd or self.find_igd()
+                    if not self.igd:
+                        raise RouterError("no_answer", detail="no IGD")
+                    self.gateway = self.igd["gateway"]
+                    return self._igd_map()
+                for gw in ([self.gateway] if self.gateway else []) + [g for g in self.gateways if g != self.gateway]:
+                    try:
+                        return self._pmp_like(method, gw)
+                    except RouterError as ex:
+                        if ex.code not in ("no_answer",):
+                            raise
+                raise RouterError("no_answer", detail="no " + method)
+            except RouterError as ex:
+                errors.append(ex)
+                if method == "igd" and ex.code == "no_answer":
+                    self.igd = None
+                self.log("remote: router: %s failed: %s" % (method, ex))
+        hard = [e for e in errors if e.code != "no_answer"]
+        raise (hard or errors)[0]
+
+    def renew(self):
+        """Keeps the mapping: verifies it is still there (IGD) and extends the lease. A mapping the router lost (it
+        restarted) or that points elsewhere is made again; returns (mapping, remapped)."""
+        m = self.mapping
+        if not m:
+            return self.open(), True
+        try:
+            if m["method"] == "igd":
+                entry = self._igd_entry(m["port"])
+                if entry is not None and not self._ours(entry):
+                    raise RouterError("conflict", 718)       # someone took the port: another one is chosen below
+                if entry is None:
+                    self.log("remote: router lost the mapping: made again")
+                self._igd_add(m["port"], 0 if m["permanent"] else self.lease)
+                ip = self._igd_ip()
+                port = m["port"]
+                fresh = entry is None
+            else:
+                port, ip, fresh = None, None, False
+                if m["method"] == "pcp":
+                    port, ip, life, epoch = self._pcp(m["gateway"], self.lease, m["port"])
+                else:
+                    ip, _ = self._pmp(m["gateway"], 0)
+                    port, life, epoch = self._pmp(m["gateway"], 2, self.lease, m["port"])
+                fresh = port != m["port"] or (self.epoch is not None and epoch + 60 < self.epoch)
+                self.epoch = epoch
+                ip = ip if ip and ip != "0.0.0.0" else m["external_ip"]
+            res = self._mapped(m["method"], m["gateway"], port, ip, m["lease"], m["permanent"])
+            return res, fresh or port != m["port"]
+        except RouterError as ex:
+            if ex.code in ("no_answer", "bad_answer"):
+                raise
+            self.mapping = None
+            return self.open(), True
+
+    def check(self):
+        """Without changing anything: (still mapped, external ip). Only the IGD can be asked; the others answer by renewing."""
+        m = self.mapping
+        if not m:
+            return False, None
+        if m["method"] != "igd":
+            ip = self._pmp(m["gateway"], 0)[0] if m["method"] == "natpmp" else m["external_ip"]
+            return True, ip
+        entry = self._igd_entry(m["port"])
+        return entry is not None and self._ours(entry), self._igd_ip()
+
+    def close(self, budget=2.0):
+        """Takes our mapping away (and the pinhole), within `budget` seconds. Never anything else's."""
+        m, self.mapping = self.mapping, None
+        self._end = time.time() + budget
+        try:
+            self.close_pinhole()
+            if not m:
+                return
+            if m["method"] == "igd":
+                self._igd_delete(m["port"])
+            elif m["method"] == "pcp":
+                self._pcp(m["gateway"], 0, m["port"])
+            else:
+                self._pmp(m["gateway"], 2, 0, 0)
+            self.log("remote: router mapping removed (external TCP %d)" % m["port"])
+        except RouterError as ex:
+            self.log("remote: router mapping not removed:", ex)
+        finally:
+            self._end = None
+
+    # ---- IPv6 pinhole (WANIPv6FirewallControl), only when asked for
+
+    def open_pinhole(self, addr6, port):
+        """Opens (or renews) an inbound pinhole to [addr6]:port; returns "open", "no_firewall_control" or "refused"."""
+        if not self.igd or not self.igd.get("v6ctl"):
+            return "no_firewall_control"
+        ctl, svc = self.igd["v6ctl"], self.igd["v6type"]
+        try:
+            st = self._soap(ctl, svc, "GetFirewallStatus")
+            if st.get("FirewallEnabled") == "0":
+                return "open"                                    # no firewall: nothing to open
+            if st.get("InboundPinholeAllowed") == "0":
+                return "refused"
+            if self.pinhole and self.pinhole["addr"] == addr6 and self.pinhole["port"] == port:
+                try:
+                    self._soap(ctl, svc, "UpdatePinhole", [("UniqueID", self.pinhole["id"]), ("NewLeaseTime", self.lease)])
+                    return "open"
+                except RouterError:
+                    self.pinhole = None
+            r = self._soap(ctl, svc, "AddPinhole", [("RemoteHost", ""), ("RemotePort", 0), ("InternalClient", addr6), ("InternalPort", port),
+                                                    ("Protocol", 6), ("LeaseTime", self.lease)])
+            self.pinhole = {"id": r.get("UniqueID"), "addr": addr6, "port": port}
+            return "open"
+        except RouterError as ex:
+            self.log("remote: IPv6 pinhole:", ex)
+            return "refused"
+
+    def close_pinhole(self):
+        p, self.pinhole = self.pinhole, None
+        if p and self.igd and self.igd.get("v6ctl"):
+            try:
+                self._soap(self.igd["v6ctl"], self.igd["v6type"], "DeletePinhole", [("UniqueID", p["id"])])
+            except RouterError as ex:
+                self.log("remote: IPv6 pinhole not removed:", ex)
+
+
+def remote_global_ipv6(path="/proc/net/if_inet6"):
+    """The host's stable global IPv6 addresses (temporary and deprecated ones skipped). Bridged Docker has none."""
+    out = []
+    try:
+        with open(path) as f:
+            for line in f:
+                a, _idx, _plen, scope, flags, _dev = line.split()
+                if int(scope, 16) == 0 and not int(flags, 16) & 0x21:
+                    ad = ipaddress.ip_address(int(a, 16))
+                    if ad.is_global and not ad.is_private:
+                        out.append(str(ad))
+    except (OSError, ValueError):
+        pass
+    return out
+
+
+def router_none(router):
+    """True while no router has been made, or it holds no mapping."""
+    return router is None or router.mapping is None
+
+
+def remote_publish_check(host, port, spki, timeout=3.0):
+    """Is the port really published to this very server? A TLS handshake to host:port (no client certificate, nothing is
+    asked of the server) must show this server's own key: "ok", "not_published" (nobody answers) or "other_server"."""
+    try:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        with socket.create_connection((host, port), timeout) as raw, ctx.wrap_socket(raw) as s:
+            return "ok" if X509Lite.spki_sha256(s.getpeercert(binary_form=True)) == spki else "other_server"
+    except (OSError, ssl.SSLError, ValueError):
+        return "not_published"
+
+
+class RemoteReach:
+    """Keeps the router's mapping and says how the phone can reach this server from the Internet. One background thread:
+    opens the port, looks at it every 5 minutes (the IGD entry still there? the external address the same?), extends the
+    lease at half its length, makes the mapping again when the router lost it, and removes it on stop. The status is
+    `{mode: lan|internet|cgnat|manual|error, method, external, port, since, lastRenew, error, ...}`."""
+    CHECK = 300
+    RETRY = (30, 60, 120, 300)
+    PROBLEMS = {"cgnat": "cgnat", "private": "double_nat"}
+
+    def __init__(self, port, pair_port, config, state_file=None, make_router=None, now=time.time, publish_check=None,
+                 ipv6=remote_global_ipv6, on_change=None):
+        self.port, self.pair_port = port, pair_port
+        self.config = config                      # callable -> {"autoopen", "gateway", "public_host", "ipv6", "internal"}
+        self.state_file = state_file
+        self.make_router = make_router
+        self.now = now
+        self.publish_check = publish_check
+        self.ipv6 = ipv6
+        self.on_change = on_change
+        self.lock = threading.RLock()
+        self.router = None
+        self.thread = None
+        self._stop = threading.Event()
+        self._wake = threading.Event()
+        self.version = 0                          # bumped whenever an address or the way in changes
+        self.state = {"mode": "lan", "method": None, "external": None, "port": None, "since": None, "lastRenew": None,
+                      "error": None, "problem": None, "checking": False, "publishCheck": None, "ipv6": None}
+        self.failures = 0
+        self._renewed = 0
+        self._swept = False
+
+    # ---- thread
+
+    def start(self):
+        with self.lock:
+            if self.thread and self.thread.is_alive():
+                return
+            self._stop.clear()
+            self.state["checking"] = True
+            self.thread = threading.Thread(target=self._run, name="remote-reach", daemon=True)
+            self.thread.start()
+
+    def poke(self):
+        """Look again now (the settings changed, or the person asked for another test)."""
+        self._wake.set()
+
+    def stop(self, release=True):
+        """Stops the thread and, by default, removes the mapping (2 s at most)."""
+        self._stop.set()
+        self._wake.set()
+        t = self.thread
+        if t and t is not threading.current_thread():
+            t.join(3)
+        self.thread = None
+        if release:
+            self.release()
+
+    def release(self):
+        with self.lock:
+            router, self.router = self.router, None
+            if router:
+                router.close(2.0)
+            self._forget()
+            self.state.update(mode="lan", method=None, external=None, port=None, since=None, lastRenew=None, error=None,
+                              problem=None, checking=False, publishCheck=None, ipv6=None)
+
+    def _run(self):
+        while not self._stop.is_set():
+            wait = self.cycle()
+            self._wake.wait(wait)
+            self._wake.clear()
+
+    # ---- one look at the router
+
+    def _router(self, cfg):
+        r = self.router
+        if r and r.internal_ip == cfg["internal"] and r.gateways == list(cfg["gateways"]):
+            return r
+        if r:
+            r.close(2.0)
+        self.router = r = (self.make_router or Router)(cfg["internal"], self.port, cfg["gateways"], forbidden=[self.pair_port],
+                                                        logf=log)
+        return r
+
+    def cycle(self):
+        """One look; returns the seconds to wait before the next."""
+        cfg = self.config()
+        with self.lock:
+            if not cfg["autoopen"]:
+                self.release()
+                self._publish_mode(cfg, None)
+                return self.CHECK
+            if not cfg["internal"]:
+                self._fail(cfg, RouterError("no_address"))
+                return self.CHECK
+            if not self._swept and self.state_file and router_none(self.router):
+                self._swept = True                  # once per run: a mapping of ours left by a crash (a permanent one never expires) goes first
+                if os.path.exists(self.state_file):
+                    self.cleanup_leftover()
+            router = self._router(cfg)
+            try:
+                if router.mapping is None:
+                    m, fresh = router.open(), True
+                    self._renewed = self.now()
+                else:
+                    half = (router.mapping["lease"] or 0) / 2
+                    if half and self.now() - self._renewed >= half:
+                        m, fresh = router.renew()
+                        self._renewed = self.now()
+                    else:
+                        ok, ip = router.check()
+                        if ok:
+                            m, fresh = dict(router.mapping, external_ip=ip or router.mapping["external_ip"]), False
+                        else:
+                            m, fresh = router.renew()
+                            self._renewed = self.now()
+            except RouterError as ex:
+                self._fail(cfg, ex)
+                return self.RETRY[min(self.failures - 1, len(self.RETRY) - 1)] if self.failures else self.CHECK
+            self.failures = 0
+            self._ok(cfg, router, m, fresh)
+            half = (m["lease"] or 0) / 2
+            return max(30, min(self.CHECK, half or self.CHECK))
+
+    def _changed(self, **new):
+        old = {k: self.state.get(k) for k in new}
+        self.state.update(new)
+        if old != {k: self.state.get(k) for k in new}:
+            self.version += 1
+            if self.on_change:
+                try:
+                    self.on_change(dict(self.state))
+                except Exception as ex:           # noqa: BLE001 - a listener must not stop the loop
+                    log("remote: reach listener:", repr(ex))
+
+    def _ok(self, cfg, router, m, fresh):
+        kind = router_classify(m["external_ip"])
+        mode = "internet" if kind == "public" else "cgnat" if kind in self.PROBLEMS else "error"
+        problem = self.PROBLEMS.get(kind)
+        key = (m["external_ip"], m["port"], m["method"])
+        new = key != (self.state["external"], self.state["port"], self.state["method"]) or fresh
+        self._changed(mode=mode, method=m["method"], external=m["external_ip"], port=m["port"], error=None if mode != "error" else "bad_address",
+                      problem=problem, checking=False)
+        self.state["lastRenew"] = int(self.now())
+        if self.state["since"] is None or new:
+            self.state["since"] = int(self.now())
+        if new:
+            log("remote: reachable from the Internet at %s:%s (%s)" % (m["external_ip"], m["port"], m["method"]) if mode == "internet"
+                else "remote: the router's external address %s is %s" % (m["external_ip"], problem or "not usable"))
+            if self.publish_check:
+                self.state["publishCheck"] = self.publish_check()
+        self._remember(router)
+        self._ipv6(cfg, router)
+
+    def _ipv6(self, cfg, router):
+        addrs = self.ipv6()
+        if not addrs:
+            self.state["ipv6"] = None
+            return
+        status = "off"
+        if cfg.get("ipv6"):
+            status = router.open_pinhole(addrs[0], self.port)
+        elif router.pinhole:
+            router.close_pinhole()                  # switched off: the hole goes now, not at the next stop
+        self._changed(ipv6={"address": addrs[0], "pinhole": status})
+
+    def _fail(self, cfg, ex):
+        self.failures += 1
+        mode = "manual" if ex.code in ("no_answer", "denied", "port_match", "no_address") else "error"
+        log("remote: router: cannot open the port (%s)" % ex)
+        self._changed(mode=mode, method=None, external=None, port=None, error=ex.code, problem=None, checking=False)
+        self.state["since"] = self.state["since"] or int(self.now())
+
+    def _publish_mode(self, cfg, _):
+        """Automatic opening is off: the person forwards the port, with a public name or without."""
+        self._changed(mode="manual", method=None, external=None, port=None, error=None, problem=None, checking=False)
+
+    # ---- the record of our mapping (so that a crash or a restart can still take it away)
+
+    def _remember(self, router):
+        m = router.mapping
+        if self.state_file and m:
+            remote_write_private(self.state_file, json.dumps({"method": m["method"], "gateway": m["gateway"], "port": m["port"],
+                                                             "internal": router.internal_ip, "local": self.port,
+                                                             "nonce": router.nonce.hex(), "igd": router.igd if m["method"] == "igd" else None}))
+
+    def _forget(self):
+        if self.state_file:
+            try:
+                os.remove(self.state_file)
+            except OSError:
+                pass
+
+    def cleanup_leftover(self):
+        """Remote access is off but a mapping of ours was left (a crash): take it away, only if the router says it is ours."""
+        try:
+            with open(self.state_file) as f:
+                rec = json.load(f)
+        except (OSError, ValueError, TypeError):
+            return False
+        try:
+            r = (self.make_router or Router)(rec["internal"], rec["local"], [rec["gateway"]], forbidden=[self.pair_port], logf=log)
+            r.nonce = bytes.fromhex(rec["nonce"])
+            r.igd = rec.get("igd")
+            if rec["method"] == "igd" and not r.igd:
+                r.igd = r.find_igd()
+            r.method, r.gateway = rec["method"], rec["gateway"]
+            r.mapping = {"method": rec["method"], "gateway": rec["gateway"], "port": rec["port"], "external_ip": None, "lease": 0,
+                         "since": 0, "renewed": 0, "permanent": False}
+            if rec["method"] != "igd" or r.igd:
+                r.close(2.0)
+        except (KeyError, ValueError, TypeError, RouterError) as ex:
+            log("remote: leftover mapping not removed:", repr(ex))
+        self._forget()
+        return True
+
+    # ---- what the rest of the server asks
+
+    def endpoints(self, public_host=""):
+        """{"wan": "host:port" or None, "wan6": "[addr]:port" or None}: the Internet addresses the phone may try."""
+        s = self.state
+        wan = None
+        if public_host:
+            wan = "%s:%d" % ("[%s]" % public_host if ":" in public_host else public_host, s["port"] or self.port)
+        elif s["mode"] == "internet" and s["external"]:
+            wan = "%s:%d" % (s["external"], s["port"])
+        v6 = s.get("ipv6")
+        wan6 = "[%s]:%d" % (v6["address"], self.port) if v6 and v6.get("pinhole") not in ("refused", "off") else None
+        return {"wan": wan, "wan6": wan6}
+
+    def status(self):
+        with self.lock:
+            return dict(self.state, version=self.version)
+
+
+class DuckDns:
+    """Keeps a DuckDNS name pointed at this home's Internet address: one GET to https://www.duckdns.org/update when the
+    address changes (and once every 6 hours, so that a lost update heals), nothing else leaves the server, and the token never
+    appears in a log. `addresses()` -> (ipv4 or None, ipv6 or None) as the router thread knows them; when there is none the
+    request leaves `ip` out and DuckDNS takes the address the request came from. The token lives in a 0600 file."""
+    URL = "https://www.duckdns.org/update"
+    DOMAIN_RE = re.compile(r"^[a-z0-9]([a-z0-9\-]{0,61}[a-z0-9])?$")
+    TOKEN_RE = re.compile(r"^[A-Za-z0-9\-]{8,64}$")
+    REFRESH = 6 * 3600
+    RETRY = (60, 300, 900, 3600)
+    TICK = 120
+
+    def __init__(self, token_file, domain, addresses, url=None, now=time.time, timeout=10):
+        self.token_file, self.domain, self.addresses = token_file, self.clean_domain(domain), addresses
+        self.url = url or self.URL
+        self.now, self.timeout = now, timeout
+        self.lock = threading.Lock()
+        self.last = None                  # (ip4, ip6) of the last update DuckDNS accepted
+        self.last_ok = 0
+        self.failures = 0
+        self.next_try = 0
+        self.result = None                # "ok" | "ko" | "error" | None
+        self.thread = None
+        self._stop = threading.Event()
+        self._wake = threading.Event()
+
+    @classmethod
+    def clean_domain(cls, value):
+        """The sub-domain ("home" for home.duckdns.org), lower case; "" when empty; None when it is not a valid name."""
+        v = str(value or "").strip().lower()
+        if v.endswith(".duckdns.org"):
+            v = v[:-len(".duckdns.org")]
+        if not v:
+            return ""
+        return v if cls.DOMAIN_RE.match(v) else None
+
+    def token(self):
+        try:
+            with open(self.token_file, encoding="utf-8") as f:
+                t = f.read().strip()
+        except OSError:
+            return ""
+        return t if self.TOKEN_RE.match(t) else ""
+
+    def set_token(self, value):
+        """Stores (or, with "", removes) the token. False when it does not look like one."""
+        value = str(value or "").strip()
+        if not value:
+            try:
+                os.remove(self.token_file)
+            except OSError:
+                pass
+            return True
+        if not self.TOKEN_RE.match(value):
+            return False
+        remote_write_private(self.token_file, value)
+        return True
+
+    def hostname(self):
+        return self.domain + ".duckdns.org" if self.domain else ""
+
+    def configured(self):
+        return bool(self.domain and self.token())
+
+    def scrub(self, text, token):
+        return str(text).replace(token, "***") if token else str(text)
+
+    def update(self):
+        """One update now. Returns "ok", "ko" (DuckDNS refused: wrong name or token) or "error" (no answer)."""
+        token = self.token()
+        if not self.domain or not token:
+            return None
+        ip4, ip6 = self.addresses()
+        q = {"domains": self.domain, "token": token}
+        if ip4:
+            q["ip"] = ip4
+        if ip6:
+            q["ipv6"] = ip6
+        url = self.url + ("&" if "?" in self.url else "?") + urllib.parse.urlencode(q)
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "oppo-usb-music"}), timeout=self.timeout) as r:
+                answer = r.read(64).decode("ascii", "replace").strip()
+        except (OSError, ValueError) as ex:                        # urllib.error.* are OSErrors
+            log("remote: DuckDNS: no answer for %s (%s)" % (self.hostname(), self.scrub(ex, token)))
+            return self.done("error", None)
+        if answer.startswith("OK"):
+            log("remote: DuckDNS: %s -> %s" % (self.hostname(), ", ".join(x for x in (ip4, ip6) if x) or "the address it saw"))
+            return self.done("ok", (ip4, ip6))
+        log("remote: DuckDNS: refused the update of %s (%s)" % (self.hostname(), self.scrub(answer[:20], token)))
+        return self.done("ko", None)
+
+    def done(self, result, sent):
+        with self.lock:
+            self.result = result
+            if result == "ok":
+                self.last, self.last_ok, self.failures, self.next_try = sent, self.now(), 0, 0
+            else:
+                self.next_try = self.now() + self.RETRY[min(self.failures, len(self.RETRY) - 1)]
+                self.failures += 1
+        return result
+
+    def due(self):
+        """Is an update needed now: the address differs from the last accepted one, or the last one is old."""
+        if not self.configured():
+            return False
+        t = self.now()
+        if t < self.next_try:
+            return False
+        return self.last is None or tuple(self.addresses()) != self.last or t - self.last_ok >= self.REFRESH
+
+    def check(self):
+        if self.due():
+            self.update()
+
+    def status(self):
+        with self.lock:
+            return {"domain": self.domain or "", "hostname": self.hostname(), "token": bool(self.token()), "result": self.result,
+                    "lastOk": int(self.last_ok) if self.last_ok else None}
+
+    def start(self):
+        if self.thread and self.thread.is_alive():
+            return
+        self._stop.clear()
+        self.thread = threading.Thread(target=self._run, name="duckdns", daemon=True)
+        self.thread.start()
+
+    def stop(self):
+        self._stop.set()
+        self._wake.set()
+
+    def poke(self):
+        """The settings changed or the address did: look now."""
+        with self.lock:
+            self.next_try = 0
+        self._wake.set()
+
+    def _run(self):
+        while not self._stop.is_set():
+            try:
+                self.check()
+            except Exception as ex:                                   # noqa: BLE001 - the updater must not die
+                log("remote: DuckDNS:", repr(ex)[:120])
+            self._wake.wait(self.TICK)
+            self._wake.clear()
+
+
+class Remote:
+    """What the rest of the server sees of remote access: the listener (when enabled), the pairing window and the
+    administration API served on port 8098 (GET /api/remote, POST /api/remote/...)."""
+    def __init__(self, folder, enabled, port, pair_port, bind="0.0.0.0", now=time.time, autoopen=False, gateway="",
+                 public_host="", ipv6=False, make_router=None, duckdns_domain="", duckdns_url=None, duckdns_token=""):
+        self.enabled = enabled
+        self.port = port
+        self.pair_port = pair_port
+        self.bind = bind
+        self.autoopen, self.gateway, self.public_host, self.ipv6 = bool(autoopen), gateway, public_host, bool(ipv6)
+        self.registry = RemoteDevices(folder, now)
+        self.pairing = RemotePairing(self.registry, pair_port, port, bind, now)
+        self.pairing.on_revoked = lambda i: self.server and self.server.close_device(i)
+        self.pairing.endpoints_fn = self.endpoints
+        self.server = None
+        self.error = None
+        self.reach = RemoteReach(port, pair_port, self.reach_config, os.path.join(folder, "router.json"), make_router, now,
+                                 self.publish_check, on_change=lambda _state: self.duckdns.poke())
+        self.duckdns = DuckDns(os.path.join(folder, "duckdns.token"), duckdns_domain, self.duckdns_addresses, duckdns_url, now)
+        if duckdns_token and not self.duckdns.token():
+            self.duckdns.set_token(duckdns_token)                  # seeded from the environment, kept in the private file from here on
+
+    def duckdns_addresses(self):
+        """(IPv4, IPv6) the router thread found: what DuckDNS is told; None for what is not known (DuckDNS then takes the
+        address the request came from)."""
+        s = self.reach.state
+        v6 = s.get("ipv6")
+        return (s["external"] if s.get("mode") == "internet" and s.get("external") else None,
+                v6["address"] if v6 and v6.get("pinhole") not in ("refused", "off") else None)
+
+    # ---- from the Internet (milestone 3)
+
+    def reach_config(self):
+        gateways = router_candidates(self.gateway, APP_ADDRESS)
+        return {"autoopen": self.autoopen, "gateways": gateways, "public_host": self.public_host, "ipv6": self.ipv6,
+                "internal": self.internal_address(gateways)}
+
+    @staticmethod
+    def internal_address(gateways=()):
+        """The address the router sees this host at (a mapping's internal client: MiniUPnPd wants it to be the requester's,
+        which after Docker's masquerade is the host's): APP_ADDRESS, else the address that leads to the router."""
+        try:
+            ip = socket.gethostbyname(str(APP_ADDRESS or "").split(":")[0]) if APP_ADDRESS else ""
+        except OSError:
+            ip = ""
+        if ip and not ip.startswith("127.") and not bridged(ip):
+            return ip
+        for g in gateways:
+            ip = local_ip(g)
+            if ip != "0.0.0.0" and not bridged(ip) and not ip.startswith("127."):
+                return ip
+        return None
+
+    def publish_check(self):
+        """Once per new mapping: does the host's own published port reach this server?"""
+        if not self.server:
+            return None
+        host = self.internal_address() or "127.0.0.1"
+        self.server.quiet_until = time.time() + 8
+        return remote_publish_check(host, self.server.server_address[1], self.registry.server_spki())
+
+    def endpoints(self, lan_host=None):
+        """{"lan": "host:port", "wan": "ip-or-name:port" | None, "wan6": "[addr]:port" | None}."""
+        port = self.server.server_address[1] if self.server else self.port
+        out = {"lan": "%s:%d" % (lan_host, port) if lan_host else None}
+        out.update(self.reach.endpoints(self.public_host or self.duckdns_host()) if self.enabled else {"wan": None, "wan6": None})
+        return out
+
+    def duckdns_host(self):
+        """The DuckDNS name when it is set up (domain and token) and no public name was given: the phone tries it as the wan address."""
+        return self.duckdns.hostname() if self.duckdns.configured() else ""
+
+    def reach_status(self, host=None, local=None):
+        st = self.reach.status()
+        if not self.enabled:
+            st = dict(st, mode="lan")
+        elif not self.autoopen and st["mode"] == "lan":
+            st = dict(st, mode="manual", checking=False)
+        lan = self.lan_host(local, host)
+        st.update(autoOpen=self.autoopen, publicHost=self.public_host, gateway=self.gateway, ipv6Flag=self.ipv6,
+                  duckdns=self.duckdns.status(), endpoints=self.endpoints(lan), manual={"port": self.port, "host": lan, "pairPortOpened": False})
+        return st
+
+    def apply_reach_settings(self, autoopen=None, public_host=None, gateway=None, ipv6=None):
+        """Live (no restart): the router thread follows. Returns the saved values."""
+        if autoopen is not None:
+            self.autoopen = bool(autoopen)
+        if public_host is not None:
+            self.public_host = public_host
+        if gateway is not None:
+            self.gateway = gateway
+        if ipv6 is not None:
+            self.ipv6 = bool(ipv6)
+        if self.enabled and self.server and self.autoopen:
+            self.reach.start()
+            self.reach.poke()
+        elif not self.autoopen:
+            self.reach.stop()           # the mapping goes
+        self.reach.version += 1
+
+    def shutdown(self):
+        """The process ends (or the mapping must go before a restart): the router's mapping is removed."""
+        try:
+            self.duckdns.stop()
+            self.reach.stop()
+        except Exception as ex:          # noqa: BLE001 - never block an exit
+            log("remote: shutdown:", repr(ex))
+
+    def start(self):
+        if not self.enabled:
+            if os.path.exists(self.reach.state_file or ""):        # off, but a mapping of ours was left by a crash
+                threading.Thread(target=self.reach.cleanup_leftover, daemon=True).start()
+            return
+        if self.server:
+            return
+        try:
+            self.server = RemoteServer((self.bind, self.port), self.registry, self.registry.now)
+        except OSError as ex:
+            self.error = "port"
+            log("remote access: cannot listen on port", self.port, repr(ex))
+            return
+        self.reach.port = self.server.server_address[1]
+        self.duckdns.start()
+        self.server.endpoints = lambda local: self.endpoints(self.lan_host(local))
+        self.server.start()
+        log("remote access: mutual TLS on port %d (pairing port %d, opened on demand)" % (self.port, self.pair_port))
+        if self.autoopen:
+            log("remote: router candidates: %s (internal address %s)" % (", ".join(self.reach_config()["gateways"]) or "none", self.reach_config()["internal"]))
+            self.reach.start()
+
+    def stop(self):
+        self.duckdns.stop()
+        self.reach.stop()
+        server, self.server = self.server, None
+        self.pairing.cancel()
+        if server:
+            server.stop()
+
+    def status(self, unlocked=True, ip=None, host=None, local=None):
+        reg = self.registry
+        out = {"supported": True, "enabled": self.enabled, "running": bool(self.server), "error": self.error,
+               "port": self.port, "pairPort": self.pair_port, "pinSet": reg.pin_set(), "locked": not unlocked,
+               "lockedFor": reg.pin_locked_for(ip), "reach": {"mode": "lan"}, "maxDevices": REMOTE_MAX_DEVICES,
+               "idleDays": REMOTE_IDLE_DAYS}
+        if not unlocked:
+            return out
+        out["reach"] = self.reach_status(host, local)
+        live = set(self.server.conns.values()) if self.server else set()
+        out["devices"] = [{"id": d["id"], "name": d["name"], "created": d["created"], "lastSeen": d.get("lastSeen"),
+                           "lastIp": d.get("lastIp"), "live": d["id"] in live} for d in reg.active()]
+        out["pairing"] = self.pairing.status()
+        return out
+
+    @staticmethod
+    def _clean_name(value):
+        return re.sub(r"[\x00-\x1f\"`$\\<>&]", "", str(value or "")).strip()[:40]
+
+    @staticmethod
+    def lan_host(local=None, host=None):
+        """The address the phone is told to reach the server at: this server's own LAN address (the configured one, else
+        the one the page was served on), never a name the page's client chose; the Host header only as the last resort."""
+        for cand in (APP_ADDRESS, local):
+            if cand and not bridged(cand) and cand not in ("0.0.0.0", "::") \
+                    and not str(cand).startswith("127.") and re.match(r"^[A-Za-z0-9.\-]+$", str(cand)):
+                return cand
+        host = str(host or "")
+        host = "" if host.startswith("[") else re.sub(r":\d+$", "", host)
+        if host and re.match(r"^[A-Za-z0-9.\-]+$", host) and not host.startswith(("localhost", "127.")):
+            return host
+        return None
+
+    HOST_RE = re.compile(r"^(?=.{1,253}$)([A-Za-z0-9]([A-Za-z0-9\-]{0,61}[A-Za-z0-9])?)(\.[A-Za-z0-9]([A-Za-z0-9\-]{0,61}[A-Za-z0-9])?)*$")
+
+    def reach_settings(self, body):
+        """POST /api/remote/reach/settings {autoOpen, publicHost, gateway, ipv6}: any of them; saved at once, no restart."""
+        new, saved = {}, {}
+        if "autoOpen" in body:
+            if not isinstance(body["autoOpen"], bool):
+                return 400, {"error": "bad_request"}
+            new["autoopen"], saved["remote_autoopen"] = body["autoOpen"], body["autoOpen"]
+        if "ipv6" in body:
+            if not isinstance(body["ipv6"], bool):
+                return 400, {"error": "bad_request"}
+            new["ipv6"], saved["remote_ipv6"] = body["ipv6"], body["ipv6"]
+        if "publicHost" in body:
+            host = str(body["publicHost"] or "").strip().lower()
+            if host.startswith("[") and host.endswith("]"):
+                host = host[1:-1]
+            if host:
+                try:
+                    ok = ipaddress.ip_address(host).is_global           # a public address: not this host, not a LAN one
+                except ValueError:
+                    ok = bool(self.HOST_RE.match(host)) and not host.startswith(("localhost", "127."))
+                if not ok:
+                    return 400, {"error": "bad_host"}
+            new["public_host"], saved["remote_public_host"] = host, host
+        if "duckdnsDomain" in body:
+            dom = DuckDns.clean_domain(body["duckdnsDomain"]) if isinstance(body["duckdnsDomain"], str) else None
+            if dom is None:
+                return 400, {"error": "bad_duckdns_domain"}
+            saved["remote_duckdns_domain"] = dom
+        if "duckdnsToken" in body:
+            tok = body["duckdnsToken"]
+            if not isinstance(tok, str) or (tok.strip() and not DuckDns.TOKEN_RE.match(tok.strip())):
+                return 400, {"error": "bad_duckdns_token"}
+        if "gateway" in body:
+            gw = str(body["gateway"] or "").strip()
+            if gw and not all(re.match(r"^\d{1,3}(\.\d{1,3}){3}$", x) for x in re.split(r"[,\s]+", gw) if x):
+                return 400, {"error": "bad_gateway"}
+            new["gateway"], saved["remote_gateway"] = gw, gw
+        if "duckdnsToken" in body:                      # everything checked: only now does anything change
+            self.duckdns.set_token(body["duckdnsToken"])
+        if saved:
+            save_settings_quiet(saved)
+        if "remote_duckdns_domain" in saved:
+            self.duckdns.domain = saved["remote_duckdns_domain"]
+        if "duckdnsDomain" in body or "duckdnsToken" in body:
+            self.duckdns.last = None
+            self.duckdns.poke()
+        self.apply_reach_settings(**new)
+        return 200, {"ok": True}
+
+    def admin(self, method, path, body, token=None, host=None, ip=None, local=None):
+        """(HTTP status, body) of the administration API. Everything but the (reduced) status and the PIN check
+        needs the PIN's token (header X-Remote-Admin) when a PIN is set."""
+        reg = self.registry
+        rest = path[len("/api/remote"):].strip("/")
+        if method == "GET":
+            if rest:
+                return 404, {"error": "not_found"}
+            return 200, self.status(reg.unlocked(token), ip, host, local)
+        if method != "POST":
+            return 405, {"error": "bad_method"}
+        if rest == "" and body.get("action"):
+            rest = str(body["action"]).replace("_", "/")
+        if rest == "pin/verify":
+            tok, err = reg.pin_verify(body.get("pin"), ip)
+            if err:
+                return (429 if err == "pin_locked" else 403), {"error": err, "lockedFor": reg.pin_locked_for(ip)}
+            return 200, {"ok": True, "token": tok}
+        if not reg.unlocked(token):
+            return 403, {"error": "pin_required"}
+        parts = rest.split("/")
+        if rest in ("enable", "disable"):
+            on = rest == "enable"
+            if on != self.enabled:
+                if not on:
+                    self.reach.stop()                  # the router's mapping goes before the restart
+                save_settings_and_restart({"remote_enabled": on})
+                return 200, {"ok": True, "restarting": True}
+            return 200, {"ok": True}
+        if rest == "reach/settings":
+            return self.reach_settings(body)
+        if rest == "reach/refresh":
+            if self.enabled and self.server and self.autoopen:
+                self.reach.start()
+                self.reach.poke()
+            return 200, {"ok": True}
+        if rest == "pairing/start":
+            if not (self.enabled and self.server):
+                return 409, {"error": "remote_off"}
+            host = self.lan_host(local, host)
+            if not host:
+                return 409, {"error": "no_address"}
+            try:
+                return 200, self.pairing.start(host)
+            except OSError as ex:
+                log("remote: cannot open the pairing port", self.pair_port, repr(ex))
+                return 409, {"error": "pair_port"}
+        if rest == "pairing/cancel":
+            self.pairing.cancel()
+            return 200, {"ok": True}
+        if len(parts) == 3 and parts[0] == "device" and re.match(r"^[0-9a-f]{16}$", parts[1]):
+            if parts[2] == "revoke":
+                if not reg.revoke(parts[1]):
+                    return 404, {"error": "not_found"}
+                if self.server:
+                    self.server.close_device(parts[1])
+                return 200, {"ok": True}
+            if parts[2] == "rename":
+                name = self._clean_name(body.get("name"))
+                if not name:
+                    return 400, {"error": "bad_request"}
+                return (200, {"ok": True}) if reg.rename(parts[1], name) else (404, {"error": "not_found"})
+        if rest == "pin/set":
+            try:
+                reg.pin_store(body.get("pin"))
+            except ValueError:
+                return 400, {"error": "bad_pin"}
+            return 200, {"ok": True, "token": reg.new_token()}
+        if rest == "pin/clear":
+            reg.pin_clear()
+            return 200, {"ok": True}
+        if rest == "reset":
+            self.pairing.cancel()
+            self.reach.stop()                          # the mapping goes with the identity; the new process opens it again
+            ids = [d["id"] for d in reg.active()]
+            reg.reset()
+            if self.server:
+                for i in ids:
+                    self.server.close_device(i)
+                save_settings_and_restart({"remote_enabled": self.enabled})       # the listener takes the new identity
+                return 200, {"ok": True, "restarting": True}
+            return 200, {"ok": True}
+        return 404, {"error": "not_found"}
+
+
+REMOTE = Remote(os.path.join(DATA_DIR, "remote"), bool(SETTINGS["remote_enabled"]), int(SETTINGS["remote_port"]),
+                int(SETTINGS["remote_pair_port"]), autoopen=bool(SETTINGS["remote_autoopen"]), gateway=SETTINGS["remote_gateway"],
+                public_host=SETTINGS["remote_public_host"], ipv6=bool(SETTINGS["remote_ipv6"]),
+                duckdns_domain=SETTINGS["remote_duckdns_domain"], duckdns_token=ENV("REMOTE_DUCKDNS_TOKEN", "").strip())
+atexit.register(REMOTE.shutdown)               # a clean exit (SIGTERM goes through sys.exit) takes the router's mapping away
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "OppoMusic/" + VERSION
 
@@ -13011,9 +17476,20 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
 
+    def remote_api(self, method, url, body):
+        """Remote access administration (the page's settings): see Remote.admin. A PIN, when set, is checked there."""
+        problem = remote_request_problem(method, self.headers)
+        if problem:
+            return self.send_json({"error": problem}, 403)
+        code, obj = REMOTE.admin(method, url.path, body, self.headers.get("X-Remote-Admin"), self.headers.get("Host"),
+                                 self.client_address[0], self.connection.getsockname()[0])
+        return self.send_json(obj, code)
+
     def do_GET(self):
         url = urllib.parse.urlsplit(self.path)
         q = urllib.parse.parse_qs(url.query)
+        if url.path == "/api/remote" or url.path.startswith("/api/remote/"):
+            return self.remote_api("GET", url, {})
         if url.path.startswith("/pi/tidal/"):
             return self.send_pi_tidal(url.path)
         if url.path.startswith("/fonts/"):
@@ -13034,10 +17510,8 @@ class Handler(BaseHTTPRequestHandler):
             if not artist:
                 return self.send_json({"error": "not_found"}, 404)
             if len(parts) > 4 and parts[4] == "image":
-                kind = (q.get("kind") or ["photo"])[0]
-                name = "fanart.jpg" if kind == "fanart" else ("custom.jpg" if os.path.isfile(Artists.path(artist["id"], "custom.jpg")) else "photo.jpg")
-                path = Artists.path(artist["id"], name)
-                if not os.path.isfile(path):
+                path = artist_image_file(artist, (q.get("kind") or ["photo"])[0])
+                if not path:
                     return self.send_json({"error": "not_found"}, 404)
                 return self.send_file(path, "image/jpeg", "max-age=86400")
             if len(parts) > 4 and parts[4] == "candidates":
@@ -13053,16 +17527,12 @@ class Handler(BaseHTTPRequestHandler):
                 keys = {album_match_key(LIB.album(x)["title"]) for x in artist["albums"] if LIB.album(x)}
                 _, cands = ARTIST_TIDAL.match(artist["name"], keys)
                 return self.send_json({"artists": cands})
-            info = Artists.get(artist) or {}
-            return self.send_json(info | {"id": artist["id"], "name": artist["name"], "albums": artist["albums"],
-                                          "composed": artist.get("composed") or [], "composer": bool(artist.get("composer")),
-                                          "custom": os.path.isfile(Artists.path(artist["id"], "custom.jpg"))})
+            return self.send_json(artist_detail(artist))
         if url.path.startswith("/api/album/") and url.path.endswith("/info"):
             album = LIB.album(url.path.split("/")[3])
             if not album:
                 return self.send_json({"error": "not_found"}, 404)
-            info = AlbumInfo.get(album) or {}
-            return self.send_json(info | {"tagLabel": album.get("label") or "", "tagged": bool(album.get("mbRelease"))})
+            return self.send_json(album_info_view(album))
         if url.path == "/api/lyrics":
             album = LIB.album((q.get("album") or [""])[0])
             try:
@@ -13099,42 +17569,7 @@ class Handler(BaseHTTPRequestHandler):
             album = LIB.album(url.path.rsplit("/", 1)[1])
             if not album:
                 return self.send_json({"error": "not_found"}, 404)
-            names = Edits.get(album["id"]).get("tracks") or {}
-            info = {k: v for k, v in album.items() if k not in ("dir", "discs", "folder_cover")} | {"cover": bool(album["cover"])}
-            info["customCover"] = bool(Edits.get(album["id"]).get("cover"))
-            info["inFolder"] = in_folder(album)       # no cover in the folder: the page offers the one of the tags
-            info["tagCover"] = bool(not info["inFolder"] and AlbumFiles.embedded(album))
-            info["discs"] = []
-            # Composers of the tracks: tags or SACD texts, else MusicBrainz (when its tracks match the album's)
-            mb = AlbumInfo.cached(album["id"]) or {}
-            mb_tracks = mb.get("trackComposers") or []
-            mb_flat = [names_ for medium in mb_tracks for names_ in medium]
-
-            def mb_composers(disc, n):
-                if album["discs"] and disc is not None:      # a track of a disc image
-                    if [len(m) for m in mb_tracks] == AlbumInfo.our_counts(album) and 0 < n <= len(mb_tracks[disc]):
-                        return ", ".join(mb_tracks[disc][n - 1])
-                elif len(mb_flat) == len(album["tracks"]) and 0 < n <= len(mb_flat):
-                    return ", ".join(mb_flat[n - 1])
-                return ""
-            for i, d in enumerate(album["discs"]):
-                toc = sacd_toc(os.path.join(MUSIC_ROOT, album["dir"], d["file"])) or {}
-                drs = DR.disc(os.path.join(MUSIC_ROOT, album["dir"], d["file"])) or []
-                tracks = [tr | {"origTitle": tr.get("title"), "title": names.get("d%d:%d" % (i, tr["n"])) or tr.get("title"),
-                                "dr": drs[tr["n"] - 1] if tr["n"] - 1 < len(drs) else None,
-                                "composer": ", ".join(composer_names([tr.get("composer")])) or mb_composers(i, tr["n"])}
-                          for tr in toc.get("tracks") or []]
-                info["discs"].append(d | {"tracks": tracks, "areas": toc.get("areas") or []})
-            tracks = []
-            for t in album["tracks"]:
-                tag = audio_info(os.path.join(MUSIC_ROOT, album["dir"], t["file"]))
-                title = tag.get("title") or t["title"]
-                tracks.append(t | {"title": names.get("f:%d" % t["n"]) or title, "origTitle": title, "duration": tag.get("duration"),
-                                   "dr": DR.track(os.path.join(MUSIC_ROOT, album["dir"], t["file"])),
-                                   "channels": channel_label(tag.get("channels")), "rate": tag.get("rate"),
-                                   "bits": tag.get("bits"),
-                                   "composer": ", ".join(composer_names(tag.get("composer"))) or mb_composers(None, t["n"])})
-            info["tracks"] = tracks
+            info = album_detail(album)
             return self.send_json(info)
         if url.path.startswith(("/api/tidal/", "/api/cover/t")):
             return self.tidal_get(url, q)
@@ -13183,12 +17618,10 @@ class Handler(BaseHTTPRequestHandler):
             album = LIB.album(url.path.rsplit("/", 1)[1])
             if not album or not album["cover"]:
                 return self.send_json({"error": "not_found"}, 404)
-            size = 600 if q.get("s", ["300"])[0] == "600" else 300
-            path, _ = Thumbs.path(album, size)
+            path, ctype = album_cover_file(album, q.get("s", ["300"])[0])
             if not path:
                 return self.send_json({"error": "not_found"}, 404)
-            ext = os.path.splitext(path)[1].lower()
-            return self.send_file(path, "image/png" if ext == ".png" else "image/jpeg", "public, max-age=604800")
+            return self.send_file(path, ctype, "public, max-age=604800")
         if url.path.startswith("/api/radio/"):
             return self.radio_get(url, q)
         if url.path.startswith("/api/pi/cover/") and PI:
@@ -13324,6 +17757,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(Updates.view())
         if url.path == "/api/favorites":
             return self.send_json(FAVORITES.get())
+        if url.path == "/api/folders":
+            return self.send_json(library_folders())
+        if url.path == "/api/playlists":
+            return self.send_json(library_playlists())
         if url.path == "/api/history":
             return self.send_json(HISTORY.get())
         if url.path == "/api/tracks":
@@ -13418,6 +17855,8 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(length) or b"{}") if length else {}
         except ValueError:
             return self.send_json({"error": "bad_request"}, 400)
+        if url.path == "/api/remote" or url.path.startswith("/api/remote/"):
+            return self.remote_api("POST", url, body if isinstance(body, dict) else {})
         if url.path.startswith("/api/tidal/"):
             return self.tidal_post(url, body)
         if url.path.startswith("/api/queue/"):
@@ -13789,6 +18228,7 @@ def main():
             threading.Thread(target=push.serve_forever, daemon=True).start()
         except OSError as ex:
             log("cannot listen for the OPPO's notifications on port", PUSH_PORT, repr(ex))
+    REMOTE.start()
     server = QuietHTTPServer(("0.0.0.0", PORT), Handler)
     server.daemon_threads = True
     log("listening on port", PORT)

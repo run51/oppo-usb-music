@@ -23,4 +23,16 @@
     <string name="apk_text">Touchez pour la télécharger (Réglages › Mises à jour).</string>
     <string name="patch_title">Le patch de l\'OPPO n\'a pas pu se mettre à jour</string>
     <string name="patch_text">Touchez pour voir ce qui s\'est passé (Réglages › Mises à jour).</string>
+    <string name="remote_pair_title">Appairer ce téléphone ?</string>
+    <string name="remote_pair_message">Appairer ce téléphone avec le serveur OPPO USB Music %1$s ?\n\nEmpreinte de la clé du serveur : %2$s\n\nNe continuez que si vous avez lancé cet appairage vous-même, sur votre propre serveur.</string>
+    <string name="remote_pair_ok">Appairer</string>
+    <string name="remote_cancel">Annuler</string>
+    <string name="remote_unpair_title">Désappairer ce téléphone ?</string>
+    <string name="remote_unpair_message">Il ne pourra plus joindre le serveur hors de chez vous.</string>
+    <string name="remote_unpair_ok">Désappairer</string>
+    <string name="channel_local">Lecture sur ce téléphone</string>
+    <string name="remote_unreachable_title">Serveur injoignable</string>
+    <string name="remote_unreachable_text">Le serveur OPPO USB Music ne répond pas. Vérifiez la connexion (Wi-Fi, données mobiles, VPN) et que le serveur est allumé.</string>
+    <string name="remote_no_endpoint_hint">Aucune adresse Internet connue pour l’instant. Ouvrez l’appli une fois sur le Wi-Fi de la maison.</string>
+    <string name="remote_retry">Réessayer</string>
 </resources>

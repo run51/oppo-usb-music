@@ -105,6 +105,17 @@ path down to the OPPO's DAC, and drives the OPPO, the amplifier and the volume.
 a notification on the Android app; one button updates the app and the USB player (the Android app: a new APK to
 download). The OPPO's patch updates itself at the OPPO's start.
 
+### Remote access (the Android app away from home)
+
+Off by default; the app is the only client (nothing is exposed but a read-only library, covers and audio, to phones you paired).
+
+1. **Turn it on**: Settings › Remote access on the page. In a container, publish the remote port (8099, `REMOTE_PORT`) and the pairing port (8100, `REMOTE_PAIR_PORT`) with the same numbers outside; on a Synology the package lists both for DSM's firewall. Never forward the pairing port on your router: it opens for 5 minutes only while a phone pairs, and only for the home network.
+2. **Pair each phone at home**: open the page in the Android app, on the home Wi-Fi, and press "Pair this phone". The phone's key stays in its Keystore, and it pins the server's key. Paired phones are listed in the same panel, where you can rename or revoke them.
+3. **Reach your home from outside**: the server opens the remote port on the router by itself (UPnP, else PCP or NAT-PMP) and tells you what it found. If your router or provider does not allow it (CGNAT, a second router, UPnP off), forward TCP port 8099 to this server by hand; the panel says which. With a changing address, give a public name (any DDNS name) or let the server keep a DuckDNS name up to date (name and token in the panel).
+4. **Pick the quality** in the app: Original, CD quality, Balanced (Opus 320 kbit/s) or Bandwidth saver (Opus 96 kbit/s), for Wi-Fi and for mobile data, or Automatic (steps down when the network cannot keep up). SACD images stream from their stereo area. Conversions need `ffmpeg` on the server (Original of a stereo file needs none).
+
+Memory: a DST SACD conversion keeps about 100 MB in flight; at most 2 run at once (`REMOTE_DST_MAX`). Full details are in the [CHANGELOG](CHANGELOG.md).
+
 ### On a Synology
 
 A package for DSM 7 (no Container Manager needed), attached to each release (`oppo-usb-music-<version>.spk`).
@@ -121,7 +132,7 @@ A package for DSM 7 (no Container Manager needed), attached to each release (`op
 
 The app's settings and data stay in the package's own folder: kept by updates (from the app, as anywhere else),
 removed with the package. Its ports, 8098 (the page) and 4360 (the OPPO's notifications), are listed for DSM's
-firewall as "OPPO USB Music". When a package with ffmpeg is installed (SynoCommunity's for one), the app also measures
+firewall as "OPPO USB Music", and 8099 (remote access) and 8100 (pairing, home network only) as separate entries. When a package with ffmpeg is installed (SynoCommunity's for one), the app also measures
 the albums' dynamic range.
 
 ## Screenshots

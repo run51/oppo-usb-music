@@ -95,16 +95,31 @@ final class ServerFinder {
 
     /** Port 8098 open, then an answer of the service (its version under "current"). */
     private static boolean probe(String host) {
+        return probe(host, PORT, 400, 1500, 2500);
+    }
+
+    /** Is the configured service ("http://host:port") answering, within about connectMs + readMs? Used to tell home from away. */
+    static boolean reachable(String serverUrl, int connectMs, int readMs) {
+        try {
+            java.net.URI u = new java.net.URI(serverUrl);
+            if (u.getHost() == null) return false;
+            return probe(u.getHost(), u.getPort() < 0 ? PORT : u.getPort(), connectMs, connectMs, readMs);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private static boolean probe(String host, int port, int tcpMs, int connectMs, int readMs) {
         try (Socket s = new Socket()) {
-            s.connect(new InetSocketAddress(host, PORT), 400);
+            s.connect(new InetSocketAddress(host, port), tcpMs);
         } catch (Exception e) {
             return false;
         }
         HttpURLConnection c = null;
         try {
-            c = (HttpURLConnection) new URL("http://" + host + ":" + PORT + "/api/updates").openConnection();
-            c.setConnectTimeout(1500);
-            c.setReadTimeout(2500);
+            c = (HttpURLConnection) new URL("http://" + host + ":" + port + "/api/updates").openConnection();
+            c.setConnectTimeout(connectMs);
+            c.setReadTimeout(readMs);
             if (c.getResponseCode() != 200) return false;
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             try (InputStream in = c.getInputStream()) {

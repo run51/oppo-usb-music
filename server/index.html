@@ -1107,6 +1107,25 @@ details.su-dbg .su-copy { margin: 6px 12px 12px; height: 30px; padding: 0 12px; 
 .su-sim-cases a { padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line); font-size: 12px; color: var(--muted); }
 .su-sim-cases a.on { background: var(--text); color: var(--ink); border-color: var(--text); }
 .su-state .btn { margin-top: 2px; }
+/* Remote mode (the Android app away from home): nothing of the home system is shown */
+.r-badge { display: none; flex: none; align-items: center; gap: 6px; height: 24px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--line);
+  background: rgba(255, 255, 255, .06); color: var(--muted); font: 500 11px var(--font-spec); letter-spacing: .03em; white-space: nowrap; }
+.r-badge::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+html.remote .r-badge { display: inline-flex; }
+html.remote.offline .r-badge { color: var(--dr-mid); border-color: rgba(230, 207, 134, .5); }
+html.remote.offline .r-badge::before { background: var(--dr-mid); }
+html.remote .side-h, html.remote #side-device, html.remote #home-dev, html.remote .jobs-host, html.remote #sound-alert { display: none !important; }
+html.remote.nofav [data-fav-album], html.remote a[href^="#/edit"], html.remote a[href^="#/artist-edit"], html.remote .note-line button { display: none !important; }
+.trow.na, .lrow.na { opacity: .5; cursor: default; }
+.trow.na:hover { background: none; }
+.sigpath { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px; margin: 14px auto 0; max-width: 420px; }
+.sigpath .step { display: flex; flex-direction: column; align-items: center; gap: 1px; padding: 7px 11px; border-radius: 12px; border: 1px solid var(--line); background: rgba(255, 255, 255, .05); min-width: 0; }
+.sigpath .step small { font: 500 9.5px var(--font-spec); letter-spacing: .1em; text-transform: uppercase; color: var(--faint); }
+.sigpath .step b { font-weight: 600; font-size: 13px; text-align: center; }
+.sigpath .step.warn { border-color: rgba(230, 207, 134, .5); }
+.sigpath .arr { color: var(--faint); }
+.rp-note { margin: 10px 0 0; text-align: center; color: var(--muted); font-size: 13px; }
+.rp-note.err { color: var(--dr-mid); }
 </style>
 </head>
 <body>
@@ -1118,6 +1137,7 @@ details.su-dbg .su-copy { margin: 6px 12px 12px; height: 30px; padding: 0 12px; 
   <button class="icon-btn" id="back" type="button" hidden></button>
   <span class="tb-slot" id="back-slot"></span>
   <div class="tb-title" id="title">OPPO USB Music</div>
+  <span class="r-badge" id="r-badge" hidden></span>
   <button class="icon-btn" id="fs" type="button" hidden></button>
   <span class="tb-slot" id="fs-slot"></span>
 </header>
@@ -1208,7 +1228,64 @@ details.su-dbg .su-copy { margin: 6px 12px 12px; height: 30px; padding: 0 12px; 
       ai_retry: 'Try again', ai_all_credits: 'Show all the credits ({0})',
       cg_performers: 'Performers', cg_writing: 'Writing', cg_production: 'Production', cg_artwork: 'Artwork', cg_other: 'Other',
       lyrics: 'Lyrics', ly_loading: 'Looking for the lyrics…', ly_none: 'No lyrics found for this track.', ly_instrumental: 'Instrumental',
-      ly_source: 'Lyrics: {0}', err_lyrics_unreachable: 'LRCLIB cannot be reached.'
+      ly_source: 'Lyrics: {0}', err_lyrics_unreachable: 'LRCLIB cannot be reached.',
+      ph_title: 'This phone', ph_not_paired: 'This phone is not paired. Pair it from the server\'s Settings › Remote access, on the home network.',
+      ph_incomplete: 'Pairing incomplete — pair again', ph_incomplete_help: 'This phone kept only part of its pairing (an update, a restored backup). Pair it again from the server\'s Settings › Remote access, on the home network.',
+      ph_diag_title: 'Diagnostic', ph_diag_mode: 'Mode', ph_diag_endpoints: 'Addresses', ph_diag_winner: 'Last address that answered', ph_diag_errors: 'Last error per address', ph_diag_none: 'none',
+      ph_diag_send: 'Send the diagnostic', ph_diag_sending: 'Sending…', ph_diag_sent: '✔ Diagnostic sent to the server', ph_diag_fail: 'Not sent: {0}', ph_diag_app: 'App',
+      ph_via_lan: 'home network', ph_via_wan: 'Internet', ph_via_wan6: 'Internet (IPv6)',
+      ph_paired: '✔ Paired with {0}', ph_check: 'Checking the encrypted connection…', ph_hello_ok: '✔ Encrypted connection OK ({0} ms) · {1}',
+      ph_hello_ko: 'Cannot reach the server: {0}', ph_unpair: 'Unpair', ph_unpair_confirm: 'Unpair this phone? It will no longer reach the server away from home.',
+      ph_quality: 'Playback quality', ph_downloads: 'Downloads', ph_soon: 'coming soon',
+      ph_home_only: 'The other settings are available at home, on the home network.', ph_server: 'Server', ph_mode: 'Connection', ph_mode_remote: 'Away from home (encrypted connection)',
+      starting_remote: 'Starting on this phone…', remote_badge: 'Remote', remote_offline: 'Server unreachable', err_unreachable: 'Server unreachable. Check the connection (Wi-Fi, mobile data, VPN).',
+      err_remote_unavailable: 'Available at home.', err_not_paired: 'This phone is no longer paired.',
+      na_sacd: 'This server cannot convert SACD (ffmpeg with DSD needed)', na_generic: 'Not available away from home', rp_nothing: 'Nothing is playing on this phone.',
+      rp_source: 'Source', rp_server: 'Server', rp_phone: 'Phone', rp_original: 'Original', rp_converted: 'Converted to stereo FLAC', rp_phone_name: 'Phone',
+      ph_play: 'Playback', ph_auto: 'Automatically pick the best quality', ph_auto_help: 'The setting for the network in use is a ceiling: the quality steps down for the next track when the connection cannot keep up, and comes back up later.',
+      ph_wifi: 'On Wi-Fi', ph_mobile: 'On mobile data', ph_mobile_help: 'A Wi-Fi that is metered (a phone’s hotspot) counts as mobile data.', ph_more: 'More levels',
+      ph_now: 'Now: {0} on {1}', ph_net_wifi: 'Wi-Fi', ph_net_mobile: 'mobile data', ph_stepped: 'Automatic lowered it to {0} ({1})',
+      lv_orig: 'Original', lv_cd: 'CD quality', lv_balanced: 'Balanced (Opus 320)', lv_bandwidth: 'Bandwidth saver', lv_hires96: 'Hi-Res up to 96 kHz',
+      lv_orig_d: 'as stored; SACD and DSD as 24-bit FLAC', lv_cd_d: 'FLAC 16-bit', lv_balanced_d: 'Opus 320 kbit/s', lv_bandwidth_d: 'Opus 96 kbit/s', lv_hires96_d: 'FLAC up to 24-bit/96 kHz',
+      rp_sacd: 'SACD', rp_stereo: 'stereo', rp_downmix: 'stereo downmix', rp_dither: 'dither', rp_pcm: 'PCM', rp_cached: 'from the server’s cache', rp_live: 'converted as it plays',
+      rp_slow: 'The SACD decodes at {0}× real time: playback waited for a buffer.', rp_auto_bps: 'connection at {0} Mbit/s', rp_auto_underrun: 'the player ran dry',
+      rp_route_speaker: 'speaker', rp_route_earpiece: 'earpiece', rp_route_wired: 'wired headphones', rp_route_bluetooth: 'Bluetooth', rp_route_usb: 'USB', rp_route_other: 'audio output',
+      rp_mix: 'Android mixes at {0} kHz', rp_got: '{0} Mbit/s received',
+      rp_buffering: 'Buffering…', rp_retry: 'Connection lost, trying again ({0})…', rp_err_network: 'Connection lost. Press play to try again.',
+      rp_err_unavailable: 'This track cannot be streamed.', rp_err_not_found: 'This track was not found on the server.', rp_err_revoked: 'This phone is no longer allowed by the server.',
+      rp_err_bad_queue: 'The track could not be started.',
+      rm_title: 'Remote access', rm_help: 'Listen to your library away from home, from the Android app, on a paired phone (encrypted connection, paired phones only).',
+      rm_on: 'Remote access', rm_on_help: 'On: the server answers paired phones only (mutual TLS, port {0}). Off: nothing listens.',
+      rm_reach_checking: 'Looking for the router…', rm_reach_internet: '✔ Reachable from the Internet: {0}:{1} ({2})', rm_reach_lan: 'Reachable on the home network only.',
+      rm_reach_cgnat: 'Your provider shares its IPv4 address with others (the router reports {0}): reaching this server from the Internet over IPv4 is not possible without a relay. IPv6 is used when available. Some providers give a full IPv4 address on request.',
+      rm_reach_double: 'Two routers are in the way (this one reports the private address {0}): put the provider\'s box in bridge mode, or forward TCP port {1} on that box to your own router.',
+      rm_reach_manual: 'Open the port by hand on your router: forward TCP port {0} to {1}:{0}. Never forward the pairing port ({2}).',
+      rm_reach_why_no_answer: 'The router did not answer UPnP, PCP or NAT-PMP: it may be switched off in the router\'s settings, or this server cannot reach it (Docker in bridge mode: give the router\'s address below).',
+      rm_reach_why_denied: 'The router refused to open the port (UPnP is restricted there).', rm_reach_why_conflict: 'The router has no free port to give.',
+      rm_reach_why_no_address: 'This server\'s own address is not known (set APP_ADDRESS).', rm_reach_why_error: 'The router answered something unexpected.',
+      rm_reach_published_ko: 'Port {0} does not reach this server from this machine: publish it (Docker: map {0} to {0}).', rm_reach_published_other: 'Something else answers on port {0} of this machine.',
+      rm_reach_public: 'Public name given: phones also try {0}', rm_reach_v6: 'IPv6 address of this server: {0}', rm_reach_v6_pinhole: ' (firewall: {0})',
+      rm_auto: 'Open the port on the router automatically', rm_auto_help: 'UPnP, PCP or NAT-PMP, only port {0}; taken away when remote access is turned off.',
+      rm_host: 'Public name or address (optional)', rm_host_help: 'A DDNS name, or a fixed address, of your home: phones try it when they are away. Empty: the address the router reports.',
+      rm_gateway: 'Router address (optional)', rm_gateway_help: 'Only when the router is not found by itself (Docker in bridge mode).', rm_save: 'Save', rm_reach_retest: 'Test again',
+      rm_dd: 'DuckDNS name (optional)', rm_dd_ph: 'myhome (for myhome.duckdns.org)', rm_dd_token: 'DuckDNS token', rm_dd_token_ph: 'Paste to set or change; empty keeps it',
+      rm_dd_help: 'This server keeps the name pointed at your home address (one request to duckdns.org when the address changes). It is used as the public name when none is given above.',
+      rm_dd_state_ok: 'DuckDNS: {0} is up to date.', rm_dd_state_ko: 'DuckDNS refused the update: check the name and the token.', rm_dd_state_error: 'DuckDNS did not answer; trying again.',
+      rm_dd_state_none: 'DuckDNS: waiting for the first update.', rm_dd_token_set: 'A token is stored.', rm_bad_dd: 'This is not a valid DuckDNS name or token.',
+      rm_bad_host: 'This is not a valid public name or address.', rm_bad_gateway: 'This is not a valid router address.', rm_ipv6_pinhole: 'Open an IPv6 firewall pinhole (when the router offers it)',
+      rm_not_running: 'The listener did not start (is port {0} in use?).', rm_restarting: 'Restarting…',
+      rm_pair_title: 'Pair a phone', rm_pair: 'Pair this phone', rm_pair_help: 'Opens a 5-minute window in which this phone, on the home Wi-Fi, pairs with the server.',
+      rm_pair_web: 'To pair a phone, open this page in the OPPO USB Music Android app, on the home Wi-Fi.', rm_pair_open: 'Pairing window open: {0}',
+      rm_pair_last: '✔ {0} paired from {1}.', rm_paired_ok: '{0} is paired.', rm_pair_fail: 'Pairing failed: {0}',
+      rm_devices: 'Paired phones', rm_no_devices: 'No paired phone.', rm_seen: 'last seen {0}', rm_live: 'connected', rm_rename: 'Rename', rm_ok: 'OK',
+      rm_revoke: 'Revoke', rm_revoke_confirm: 'Revoke "{0}"? It will no longer reach the server.', rm_revoked: 'Revoked.',
+      rm_pin: 'Admin code', rm_pin_help: 'Optional. A code of 4 characters or more protects this panel (switching on and off, pairing, revoking); 5 wrong tries lock it for 15 minutes.',
+      rm_pin_new: 'New code', rm_pin_set: 'Set the code', rm_pin_change: 'Change the code', rm_pin_clear: 'Remove the code', rm_pin_is_set: '✔ A code protects this panel.', rm_pin_saved: 'Code saved.',
+      rm_locked: 'This panel is protected by a code.', rm_locked_recover: 'Forgotten the code? Delete the file remote/admin.json in the server\'s data folder (this needs access to the server itself), then reload this page.', rm_unlock: 'Unlock', rm_pin_ph: 'Code', rm_locked_for: 'Too many tries: locked, try again in {0} min.',
+      rm_reset: 'Reset remote access', rm_reset_help: 'New keys: every phone has to pair again.', rm_reset_confirm: 'Reset remote access? Every paired phone will have to pair again.',
+      err_pin_required: 'Enter the admin code first.', err_bad_pin: 'Wrong code (a new code needs 4 characters or more).', err_pin_locked: 'Too many wrong codes: locked for 15 minutes.',
+      err_remote_off: 'Remote access is off.', err_no_address: 'This server\'s address is unknown: set it in Settings › Advanced.', err_pair_port: 'The pairing port is in use.',
+      err_max_devices: 'Ten phones are already paired: revoke one first.', err_closed: 'The pairing window is closed.', err_not_home_network: 'Pairing is only possible from the home Wi-Fi (turn the VPN off, e.g. Tailscale, then try again).', err_pair_unreachable: 'The server could not be reached for pairing: check that the phone is on the home Wi-Fi and turn any VPN off (e.g. Tailscale), then try again.', err_other_server: 'This is not the server this app is set to.', err_bad_code: 'The pairing code was refused: start again.', err_pin_mismatch: 'The server\'s key does not match: start again.', err_bad_spki: 'The phone\'s key was refused.', err_bad_host: 'This page was reached by a name the server does not trust: use its IP address (or list the name in REMOTE_ALLOWED_HOSTS).', err_bad_origin: 'Request refused (other origin).', err_bad_content_type: 'Request refused.'
     },
     fr: {
       music: 'Musique', artists: 'Artistes', albums: 'Albums', search: 'Rechercher', back: 'Retour',
@@ -1285,7 +1362,64 @@ details.su-dbg .su-copy { margin: 6px 12px 12px; height: 30px; padding: 0 12px; 
       ai_retry: 'Réessayer', ai_all_credits: 'Afficher tous les crédits ({0})',
       cg_performers: 'Interprètes', cg_writing: 'Écriture', cg_production: 'Production', cg_artwork: 'Visuel', cg_other: 'Autres',
       lyrics: 'Paroles', ly_loading: 'Recherche des paroles…', ly_none: 'Pas de paroles trouvées pour ce titre.', ly_instrumental: 'Instrumental',
-      ly_source: 'Paroles : {0}', err_lyrics_unreachable: 'LRCLIB est injoignable.'
+      ly_source: 'Paroles : {0}', err_lyrics_unreachable: 'LRCLIB est injoignable.',
+      ph_title: 'Ce téléphone', ph_not_paired: 'Ce téléphone n’est pas appairé. Appairez-le depuis les Réglages › Accès à distance du serveur, sur le réseau de la maison.',
+      ph_incomplete: 'Appairage incomplet — appairez à nouveau', ph_incomplete_help: 'Ce téléphone n’a gardé qu’une partie de son appairage (mise à jour, sauvegarde restaurée). Appairez-le à nouveau depuis les Réglages › Accès à distance du serveur, sur le réseau de la maison.',
+      ph_diag_title: 'Diagnostic', ph_diag_mode: 'Mode', ph_diag_endpoints: 'Adresses', ph_diag_winner: 'Dernière adresse qui a répondu', ph_diag_errors: 'Dernière erreur par adresse', ph_diag_none: 'aucune',
+      ph_diag_send: 'Envoyer le diagnostic', ph_diag_sending: 'Envoi…', ph_diag_sent: '✔ Diagnostic envoyé au serveur', ph_diag_fail: 'Non envoyé : {0}', ph_diag_app: 'Appli',
+      ph_via_lan: 'réseau de la maison', ph_via_wan: 'Internet', ph_via_wan6: 'Internet (IPv6)',
+      ph_paired: '✔ Appairé avec {0}', ph_check: 'Vérification de la connexion chiffrée…', ph_hello_ok: '✔ Connexion chiffrée OK ({0} ms) · {1}',
+      ph_hello_ko: 'Le serveur est injoignable : {0}', ph_unpair: 'Désappairer', ph_unpair_confirm: 'Désappairer ce téléphone ? Il ne pourra plus joindre le serveur hors de chez vous.',
+      ph_quality: 'Qualité de lecture', ph_downloads: 'Téléchargements', ph_soon: 'bientôt',
+      ph_home_only: 'Les autres réglages sont disponibles à la maison, sur le réseau local.', ph_server: 'Serveur', ph_mode: 'Connexion', ph_mode_remote: 'Hors de la maison (connexion chiffrée)',
+      starting_remote: 'Lancement sur ce téléphone…', remote_badge: 'À distance', remote_offline: 'Serveur injoignable', err_unreachable: 'Serveur injoignable. Vérifiez la connexion (Wi-Fi, données mobiles, VPN).',
+      err_remote_unavailable: 'Disponible à la maison.', err_not_paired: 'Ce téléphone n’est plus appairé.',
+      na_sacd: 'Ce serveur ne peut pas convertir les SACD (ffmpeg avec DSD requis)', na_generic: 'Indisponible hors de la maison', rp_nothing: 'Rien en lecture sur ce téléphone.',
+      rp_source: 'Source', rp_server: 'Serveur', rp_phone: 'Téléphone', rp_original: 'Original', rp_converted: 'Converti en FLAC stéréo', rp_phone_name: 'Téléphone',
+      ph_play: 'Lecture', ph_auto: 'Choisir automatiquement la meilleure qualité', ph_auto_help: 'Le réglage du réseau utilisé est un plafond : la qualité baisse pour le titre suivant quand la connexion ne suit pas, puis remonte plus tard.',
+      ph_wifi: 'En Wi-Fi', ph_mobile: 'En données mobiles', ph_mobile_help: 'Un Wi-Fi facturé à l’usage (le partage de connexion d’un téléphone) compte comme des données mobiles.', ph_more: 'Autres niveaux',
+      ph_now: 'Maintenant : {0} en {1}', ph_net_wifi: 'Wi-Fi', ph_net_mobile: 'données mobiles', ph_stepped: 'Abaissée par Automatique à {0} ({1})',
+      lv_orig: 'Original', lv_cd: 'Qualité CD', lv_balanced: 'Équilibré (Opus 320)', lv_bandwidth: 'Économie de débit', lv_hires96: 'Hi-Res jusqu’à 96 kHz',
+      lv_orig_d: 'tel que stocké ; SACD et DSD en FLAC 24 bits', lv_cd_d: 'FLAC 16 bits', lv_balanced_d: 'Opus 320 kbit/s', lv_bandwidth_d: 'Opus 96 kbit/s', lv_hires96_d: 'FLAC jusqu’à 24 bits/96 kHz',
+      rp_sacd: 'SACD', rp_stereo: 'stéréo', rp_downmix: 'downmix stéréo', rp_dither: 'dither', rp_pcm: 'PCM', rp_cached: 'depuis le cache du serveur', rp_live: 'converti pendant la lecture',
+      rp_slow: 'Le SACD se décode à {0}× le temps réel : la lecture a attendu une réserve.', rp_auto_bps: 'connexion à {0} Mbit/s', rp_auto_underrun: 'la lecture a manqué de données',
+      rp_route_speaker: 'haut-parleur', rp_route_earpiece: 'écouteur', rp_route_wired: 'casque filaire', rp_route_bluetooth: 'Bluetooth', rp_route_usb: 'USB', rp_route_other: 'sortie audio',
+      rp_mix: 'Android mixe à {0} kHz', rp_got: '{0} Mbit/s reçus',
+      rp_buffering: 'Mise en mémoire…', rp_retry: 'Connexion perdue, nouvelle tentative ({0})…', rp_err_network: 'Connexion perdue. Appuyez sur lecture pour réessayer.',
+      rp_err_unavailable: 'Ce titre ne peut pas être diffusé.', rp_err_not_found: 'Ce titre est introuvable sur le serveur.', rp_err_revoked: 'Ce téléphone n’est plus autorisé par le serveur.',
+      rp_err_bad_queue: 'Le titre n’a pas pu être lancé.',
+      rm_title: 'Accès à distance', rm_help: 'Écoutez votre bibliothèque hors de chez vous, depuis l’application Android, sur un téléphone appairé (connexion chiffrée, téléphones appairés uniquement).',
+      rm_on: 'Accès à distance', rm_on_help: 'Activé : le serveur ne répond qu’aux téléphones appairés (TLS mutuel, port {0}). Désactivé : rien n’écoute.',
+      rm_reach_checking: 'Recherche de la box…', rm_reach_internet: '✔ Joignable depuis Internet : {0}:{1} ({2})', rm_reach_lan: 'Joignable sur le réseau de la maison seulement.',
+      rm_reach_cgnat: 'Votre fournisseur partage son adresse IPv4 avec d’autres (la box annonce {0}) : joindre ce serveur depuis Internet en IPv4 est impossible sans relais. L’IPv6 sert quand elle existe. Certains fournisseurs donnent une IPv4 complète sur demande.',
+      rm_reach_double: 'Deux routeurs se suivent (celui-ci annonce l’adresse privée {0}) : mettez la box du fournisseur en mode pont, ou redirigez le port TCP {1} de cette box vers votre routeur.',
+      rm_reach_manual: 'Ouvrez le port à la main sur votre box : redirigez le port TCP {0} vers {1}:{0}. Ne redirigez jamais le port d’appairage ({2}).',
+      rm_reach_why_no_answer: 'La box n’a pas répondu à UPnP, PCP ni NAT-PMP : ils sont peut-être désactivés dans ses réglages, ou ce serveur ne la joint pas (Docker en mode pont : indiquez l’adresse de la box ci-dessous).',
+      rm_reach_why_denied: 'La box a refusé d’ouvrir le port (UPnP y est restreint).', rm_reach_why_conflict: 'La box n’a plus de port libre à donner.',
+      rm_reach_why_no_address: 'L’adresse de ce serveur n’est pas connue (renseignez APP_ADDRESS).', rm_reach_why_error: 'La box a répondu de façon inattendue.',
+      rm_reach_published_ko: 'Le port {0} n’atteint pas ce serveur depuis cette machine : publiez-le (Docker : associez {0} à {0}).', rm_reach_published_other: 'Autre chose répond sur le port {0} de cette machine.',
+      rm_reach_public: 'Nom public indiqué : les téléphones essaient aussi {0}', rm_reach_v6: 'Adresse IPv6 de ce serveur : {0}', rm_reach_v6_pinhole: ' (pare-feu : {0})',
+      rm_auto: 'Ouvrir automatiquement le port sur la box', rm_auto_help: 'UPnP, PCP ou NAT-PMP, le port {0} seulement ; retiré quand l’accès à distance est désactivé.',
+      rm_host: 'Nom ou adresse publique (facultatif)', rm_host_help: 'Un nom DDNS, ou une adresse fixe, de votre maison : les téléphones l’essaient hors de chez vous. Vide : l’adresse annoncée par la box.',
+      rm_gateway: 'Adresse de la box (facultatif)', rm_gateway_help: 'Seulement si la box n’est pas trouvée toute seule (Docker en mode pont).', rm_save: 'Enregistrer', rm_reach_retest: 'Tester à nouveau',
+      rm_dd: 'Nom DuckDNS (facultatif)', rm_dd_ph: 'machaine (pour machaine.duckdns.org)', rm_dd_token: 'Jeton DuckDNS', rm_dd_token_ph: 'Collez-le pour le définir ou le changer ; vide : on le garde',
+      rm_dd_help: 'Ce serveur garde ce nom pointé sur l’adresse de votre domicile (une requête à duckdns.org quand l’adresse change). Il sert de nom public quand aucun n’est indiqué ci-dessus.',
+      rm_dd_state_ok: 'DuckDNS : {0} est à jour.', rm_dd_state_ko: 'DuckDNS a refusé la mise à jour : vérifiez le nom et le jeton.', rm_dd_state_error: 'DuckDNS n’a pas répondu ; nouvel essai.',
+      rm_dd_state_none: 'DuckDNS : en attente de la première mise à jour.', rm_dd_token_set: 'Un jeton est enregistré.', rm_bad_dd: 'Ce n’est pas un nom ou un jeton DuckDNS valide.',
+      rm_bad_host: 'Ce n’est pas un nom ou une adresse publique valide.', rm_bad_gateway: 'Ce n’est pas une adresse de box valide.', rm_ipv6_pinhole: 'Ouvrir un accès dans le pare-feu IPv6 (si la box le propose)',
+      rm_not_running: 'L’écoute n’a pas démarré (le port {0} est-il utilisé ?).', rm_restarting: 'Redémarrage…',
+      rm_pair_title: 'Appairer un téléphone', rm_pair: 'Appairer ce téléphone', rm_pair_help: 'Ouvre une fenêtre de 5 minutes pendant laquelle ce téléphone, sur le Wi-Fi de la maison, s’appaire avec le serveur.',
+      rm_pair_web: 'Pour appairer un téléphone, ouvrez cette page dans l’application Android OPPO USB Music, sur le Wi-Fi de la maison.', rm_pair_open: 'Fenêtre d’appairage ouverte : {0}',
+      rm_pair_last: '✔ {0} appairé depuis {1}.', rm_paired_ok: '{0} est appairé.', rm_pair_fail: 'Échec de l’appairage : {0}',
+      rm_devices: 'Téléphones appairés', rm_no_devices: 'Aucun téléphone appairé.', rm_seen: 'vu {0}', rm_live: 'connecté', rm_rename: 'Renommer', rm_ok: 'OK',
+      rm_revoke: 'Révoquer', rm_revoke_confirm: 'Révoquer « {0} » ? Il ne pourra plus joindre le serveur.', rm_revoked: 'Révoqué.',
+      rm_pin: 'Code d’administration', rm_pin_help: 'Facultatif. Un code d’au moins 4 caractères protège ce panneau (activation, appairage, révocation) ; 5 essais faux le bloquent 15 minutes.',
+      rm_pin_new: 'Nouveau code', rm_pin_set: 'Définir le code', rm_pin_change: 'Changer le code', rm_pin_clear: 'Supprimer le code', rm_pin_is_set: '✔ Un code protège ce panneau.', rm_pin_saved: 'Code enregistré.',
+      rm_locked: 'Ce panneau est protégé par un code.', rm_locked_recover: 'Code oublié ? Supprimez le fichier remote/admin.json dans le dossier de données du serveur (il faut accéder au serveur lui-même), puis rechargez cette page.', rm_unlock: 'Déverrouiller', rm_pin_ph: 'Code', rm_locked_for: 'Trop d’essais : bloqué, réessayez dans {0} min.',
+      rm_reset: 'Réinitialiser l’accès à distance', rm_reset_help: 'De nouvelles clés : chaque téléphone devra s’appairer à nouveau.', rm_reset_confirm: 'Réinitialiser l’accès à distance ? Chaque téléphone appairé devra s’appairer à nouveau.',
+      err_pin_required: 'Saisissez d’abord le code d’administration.', err_bad_pin: 'Code faux (un nouveau code compte au moins 4 caractères).', err_pin_locked: 'Trop de codes faux : bloqué 15 minutes.',
+      err_remote_off: 'L’accès à distance est désactivé.', err_no_address: 'L’adresse de ce serveur est inconnue : renseignez-la dans Réglages › Avancé.', err_pair_port: 'Le port d’appairage est utilisé.',
+      err_max_devices: 'Dix téléphones sont déjà appairés : révoquez-en un d’abord.', err_closed: 'La fenêtre d’appairage est fermée.', err_not_home_network: 'Appairage possible seulement depuis le Wi-Fi de la maison (coupez le VPN, p. ex. Tailscale, puis réessayez).', err_pair_unreachable: 'Le serveur est injoignable pour l’appairage : vérifiez que le téléphone est sur le Wi-Fi de la maison et coupez tout VPN (p. ex. Tailscale), puis réessayez.', err_other_server: 'Ce n’est pas le serveur configuré dans cette application.', err_bad_code: 'Le code d’appairage a été refusé : recommencez.', err_pin_mismatch: 'La clé du serveur ne correspond pas : recommencez.', err_bad_spki: 'La clé du téléphone a été refusée.', err_bad_host: 'Cette page a été jointe par un nom auquel le serveur ne fait pas confiance : utilisez son adresse IP (ou ajoutez le nom à REMOTE_ALLOWED_HOSTS).', err_bad_origin: 'Requête refusée (autre origine).', err_bad_content_type: 'Requête refusée.'
     }
   };
   // the page's language: the one chosen in the settings (kept on this device), else this device's own
@@ -1301,7 +1435,8 @@ details.su-dbg .su-copy { margin: 6px 12px 12px; height: 30px; padding: 0 12px; 
     stat_albums: 'albums', stat_artists: 'artists', stat_composers: 'composers', stat_tracks: 'tracks', stat_sacd: 'SACD discs', stat_mch: 'multichannel',
     now_card: 'Now playing', resume: 'Played last', recent_artists: 'Recent artists', genres: 'Genres', see_all: 'All', other_ones: 'More',
     rel_today: 'today', rel_yesterday: 'yesterday', rel_days: '{0} d ago', rel_weeks: '{0} wk ago', rel_months: '{0} mo ago',
-    tab_albums: 'Albums', tab_artists: 'Artists', tab_composers: 'Composers', tab_genres: 'Genres', tab_tracks: 'Tracks',
+    tab_albums: 'Albums', tab_artists: 'Artists', tab_composers: 'Composers', tab_genres: 'Genres', tab_tracks: 'Tracks', tab_folders: 'Folders', tab_playlists: 'Playlists',
+    folders_root: 'Library', folders_empty: 'No folders.', pl_none: 'No playlists yet.', pl_soon: 'Listen Later is coming later.',
     view_grid: 'Grid', view_list: 'List', composers_note: 'Sorted by last name · {0} composers, with those found on MusicBrainz',
     tracks_note: 'The first {0} of {1} tracks · the search finds them all', n_tracks: '{0} tracks', one_track: '1 track',
     search_ph: 'Artist, album, composer, track…', search_hint: 'Type at least two letters: the search covers artists, composers, albums and the {0} tracks.',
@@ -1334,7 +1469,8 @@ details.su-dbg .su-copy { margin: 6px 12px 12px; height: 30px; padding: 0 12px; 
     stat_albums: 'albums', stat_artists: 'artistes', stat_composers: 'compositeurs', stat_tracks: 'pistes', stat_sacd: 'disques SACD', stat_mch: 'multicanal',
     now_card: 'En cours', resume: 'Écouté en dernier', recent_artists: 'Artistes récents', genres: 'Genres', see_all: 'Tout', other_ones: 'Autres',
     rel_today: 'aujourd’hui', rel_yesterday: 'hier', rel_days: 'il y a {0} j', rel_weeks: 'il y a {0} sem.', rel_months: 'il y a {0} mois',
-    tab_albums: 'Albums', tab_artists: 'Artistes', tab_composers: 'Compositeurs', tab_genres: 'Genres', tab_tracks: 'Pistes',
+    tab_albums: 'Albums', tab_artists: 'Artistes', tab_composers: 'Compositeurs', tab_genres: 'Genres', tab_tracks: 'Pistes', tab_folders: 'Dossiers', tab_playlists: 'Listes de lecture',
+    folders_root: 'Bibliothèque', folders_empty: 'Aucun dossier.', pl_none: 'Aucune liste de lecture pour l’instant.', pl_soon: 'Écouter plus tard arrivera plus tard.',
     view_grid: 'Grille', view_list: 'Liste', composers_note: 'Triés par nom de famille · {0} compositeurs, dont ceux trouvés sur MusicBrainz',
     tracks_note: 'Les {0} premières pistes sur {1} · la recherche les trouve toutes', n_tracks: '{0} pistes', one_track: '1 piste',
     search_ph: 'Artiste, album, compositeur, piste…', search_hint: 'Tapez au moins deux lettres : la recherche couvre les artistes, les compositeurs, les albums et les {0} pistes.',
@@ -1611,6 +1747,24 @@ details.su-dbg .su-copy { margin: 6px 12px 12px; height: 30px; padding: 0 12px; 
   }
   Array.prototype.forEach.call(document.querySelectorAll('[data-i18n]'), function (n) { n.textContent = t(n.getAttribute('data-i18n')); });
 
+  // Remote mode: the Android app, away from home, shows this page from the paired server (https://oppo.remote/, every request
+  // answered by the app over the encrypted connection). The phone plays the music itself (OppoMusic.playLocal); the OPPO, the
+  // amplifier, the USB player, Roon, Tidal, radio, editing, setup and the admin settings do not exist. Without the bridge (a
+  // browser, the app at home) REMOTE is false and nothing below changes anything.
+  var REMOTE = false;
+  try { REMOTE = !!(window.OppoMusic && OppoMusic.mode && OppoMusic.mode() === 'remote'); } catch (e) { REMOTE = false; }
+  var REMOTE_FAV = false;       // the app can send a heart to the server (an older app cannot: no heart then)
+  try { REMOTE_FAV = REMOTE && typeof OppoMusic.favorite === 'function'; } catch (e) { REMOTE_FAV = false; }
+  if (REMOTE) document.documentElement.classList.add('remote');
+  if (REMOTE && !REMOTE_FAV) document.documentElement.classList.add('nofav');
+  var REMOTE_API = /^(library|tracks|favorites|history|folders|playlists|lyrics\?.*|album\/[0-9a-f]{12}(\/info)?|artist\/[0-9a-f]{12}(\/appears-on)?)$/;   // what the remote port serves
+  var REMOTE_BLOCK = /^(tidal|radio|remote|source|queue|edit|artist-edit|setup|player-setup|dsp|covers)$/;                              // routes that do not exist away from home
+  function setReach(ok) {
+    if (!REMOTE) return;
+    document.documentElement.classList.toggle('offline', !ok);
+    var b = $('r-badge'); if (b) { b.hidden = false; b.textContent = ok ? t('remote_badge') : t('remote_offline'); }
+  }
+
   function $(id) { return document.getElementById(id); }
   function el(tag, attrs, kids) {
     var n = document.createElement(tag);
@@ -1627,14 +1781,19 @@ details.su-dbg .su-copy { margin: 6px 12px 12px; height: 30px; padding: 0 12px; 
   }
   var STARTING = 0;          // a play asked for: the USB player's chain opens and the OPPO its outputs (about 5 s of silence)
   function api(path, body) {
+    if (REMOTE && (body || !REMOTE_API.test(path))) {        // nothing the remote port does not serve leaves the page
+      var ru = new Error('remote_unavailable'); ru.code = 'remote_unavailable';
+      return Promise.reject(ru);
+    }
     if (body && /^(play|queue\/play|tidal\/play|radio\/play)$/.test(path)) STARTING = Date.now();
     var opts = body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {};
     return fetch('api/' + path, opts).then(function (r) {
       return r.json().catch(function () { return {}; }).then(function (j) {
+        if (REMOTE) setReach(!(r.status === 503 && j.error === 'unreachable'));
         if (!r.ok) { var e = new Error(j.error || ('http_' + r.status)); e.code = j.error || ''; throw e; }
         return j;
       });
-    });
+    }, function (e) { if (REMOTE) setReach(false); throw e; });
   }
   var toastTimer;
   function toast(msg, err) {
@@ -1830,10 +1989,24 @@ details.su-dbg .su-copy { margin: 6px 12px 12px; height: 30px; padding: 0 12px; 
     'chanson': 'chanson française', 'french pop': 'pop française', 'rock opera': 'opéra rock', 'classic rock': 'rock classique', 'art rock': 'art rock' };
   function mbGenre(g) { return LANG === 'fr' && MBGENRE_FR[g] ? MBGENRE_FR[g] : genreName(g); }
   function loadFavorites() {
-    return api('favorites').then(function (ids) { FAVS = {}; (ids || []).forEach(function (id) { FAVS[id] = 1; }); }).catch(function () { /* none */ });
+    return api('favorites').then(function (ids) { FAVS = {}; (ids || []).forEach(function (id) { FAVS[id] = 1; }); favPending(); }).catch(function () { favPending(); });
+  }
+  // Remote mode: the choices the app has not yet delivered to the server are laid over what the server says
+  function favPending() {
+    if (!REMOTE_FAV || typeof OppoMusic.favoritePending !== 'function') return;
+    try {
+      var p = JSON.parse(OppoMusic.favoritePending() || '{}');
+      Object.keys(p).forEach(function (id) { if (p[id]) FAVS[id] = 1; else delete FAVS[id]; });
+    } catch (e) { /* none */ }
   }
   function setFavorite(id, on) {
     if (on) FAVS[id] = 1; else delete FAVS[id];
+    if (REMOTE) {                                  // optimistic: the app keeps the choice and sends it (later when there is no network)
+      var kept = false;
+      try { kept = REMOTE_FAV && !!OppoMusic.favorite(id, !!on); } catch (e) { kept = false; }
+      if (!kept) toast(errText({ code: 'remote_unavailable' }), true);
+      return Promise.resolve();
+    }
     return api('favorite', { album: id, on: on }).catch(function (e) { toast(errText(e), true); });
   }
   function loadHistory() { return api('history').then(function (h) { HISTORY = h || []; return HISTORY; }).catch(function () { HISTORY = []; return HISTORY; }); }
@@ -1872,7 +2045,7 @@ details.su-dbg .su-copy { margin: 6px 12px 12px; height: 30px; padding: 0 12px; 
         var photos = function (l) { return l.artists.concat(l.composers || []).filter(function (x) { return x.photo; }).length + '/' + (l.composers || []).length; };
         setTimeout(function () { load().then(function (next) { if (photos(next) !== photos(lib) && /^#\/?(library|home)?$/.test(location.hash)) refresh(); }); }, 30000);
       }
-      if (first) jobsWatch();
+      if (first && !REMOTE) jobsWatch();
       return lib;
     });
   }
@@ -1995,9 +2168,9 @@ details.su-dbg .su-copy { margin: 6px 12px 12px; height: 30px; padding: 0 12px; 
   var NAV = { nav: 'home', fav: false };
   function renderShell() {
     TOP = { home: 'nav_home', library: 'nav_library' };
-    if (tidalOn()) TOP.tidal = 'nav_tidal';
-    if (radioOn()) TOP.radio = 'nav_radio';
-    TOP.search = 'nav_search'; TOP.remote = 'nav_remote';
+    if (!REMOTE && tidalOn()) TOP.tidal = 'nav_tidal';
+    if (!REMOTE && radioOn()) TOP.radio = 'nav_radio';
+    TOP.search = 'nav_search'; if (!REMOTE) TOP.remote = 'nav_remote';
     var icons = { home: 'home', library: 'library', tidal: 'audio', radio: 'radio', search: 'search', remote: 'remote' };
     var links = Object.keys(TOP).map(function (k) { return [k, t(TOP[k]), icons[k]]; });
     $('tabbar').classList.toggle('five', links.length === 5);
@@ -2044,6 +2217,7 @@ details.su-dbg .su-copy { margin: 6px 12px 12px; height: 30px; padding: 0 12px; 
     VIEW_N++;
     if (stack.length > 1 && stack[stack.length - 2] === raw) stack.pop(); else if (stack[stack.length - 1] !== raw) stack.push(raw);
     var h = raw.split('/');
+    if (REMOTE && REMOTE_BLOCK.test(h[0])) { h = ['']; raw = ''; }     // away from home these pages do not exist: the home page
     var main = $('main'); main.textContent = '';
     if (!LIB && h[0] !== 'settings' && h[0] !== 'tidal' && h[0] !== 'player-setup' && h[0] !== 'setup') { main.appendChild(el('div', { 'class': 'empty', text: t('loading') })); return; }
     // former tabs
@@ -2057,9 +2231,11 @@ details.su-dbg .su-copy { margin: 6px 12px 12px; height: 30px; padding: 0 12px; 
     NAV = { nav: nav, fav: favs };
     applyNav();
     setTitle('OPPO USB Music');
-    NP = null; QV = null; SV = null;
+    NP = null; QV = null; SV = null; RNP = null;
     closeSheet();
-    if (h[0] === 'settings') { ambient(); viewSettings(main); }
+    if (REMOTE && h[0] === 'settings') { ambient(); viewSettingsRemote(main); }
+    else if (REMOTE && h[0] === 'now') viewNowRemote(main);
+    else if (h[0] === 'settings') { ambient(); viewSettings(main); }
     else if (h[0] === 'player-setup') { ambient(); viewPlayerSetup(main); }
     else if (h[0] === 'setup') { ambient(); viewSetup(main); }
     else if (h[0] === 'edit') { setBackdrop(ALBUMS[h[1]] || null); viewEdit(main, h[1]); }
@@ -2164,6 +2340,7 @@ details.su-dbg .su-copy { margin: 6px 12px 12px; height: 30px; padding: 0 12px; 
     return el('span', { style: 'display:inline-flex;align-items:center;gap:2px' }, [b, more]);
   }
   function deviceCard(compact) {
+    if (REMOTE) return el('span');
     var s = lastStatus;
     var hv = volCtl(s);
     var line = devLine([t('dev_oppo'), stateText(s)].concat(s && s.reachable && s.signal ? String(s.signal).split(' · ') : [],
@@ -2219,8 +2396,8 @@ details.su-dbg .su-copy { margin: 6px 12px 12px; height: 30px; padding: 0 12px; 
     main.append(el('section', {}, [el('div', { 'class': 'hello-row' }, [
       el('h1', { 'class': 'page-h display', text: t(hour < 6 ? 'hello_night' : hour < 12 ? 'hello_morning' : hour < 18 ? 'hello_day' : 'hello_evening') }),
       gear])]), updSlot, box);
-    homeUpdate(updSlot, gear);
-    if (!/[?&]simuler/.test(location.search)) api('jb/patch').then(function (r) {       // the player patch installed but not running
+    if (!REMOTE) homeUpdate(updSlot, gear);
+    if (!REMOTE && !/[?&]simuler/.test(location.search)) api('jb/patch').then(function (r) {       // the player patch installed but not running
       if (!r || !r.lost) return;
       updSlot.after(el('div', { 'class': 's-warn' }, [el('span', { text: t('home_patch_lost') }),
         el('a', { 'class': 'btn', href: '#/setup', text: t('home_patch_lost_btn'), onclick: function () { try { sessionStorage.setItem('oum.setup', JSON.stringify({ step: 1 })); } catch (e) { /* none */ } } })]));
@@ -2395,12 +2572,12 @@ details.su-dbg .su-copy { margin: 6px 12px 12px; height: 30px; padding: 0 12px; 
     setTitle(t('nav_library'));
     var genres = topGenres();
     var tabs = [['albums', 'tab_albums', LIB.albums.length], ['artists', 'tab_artists', LIB.artists.length], ['composers', 'tab_composers', (LIB.composers || []).length],
-                ['genres', 'tab_genres', genres.length], ['tracks', 'tab_tracks', trackCount()]];
+                ['genres', 'tab_genres', genres.length], ['tracks', 'tab_tracks', trackCount()], ['folders', 'tab_folders', null], ['playlists', 'tab_playlists', null]];
     if (!tabs.some(function (x) { return x[0] === LIB_TAB; })) LIB_TAB = 'albums';
     var body = el('div');
     main.append(el('h1', { 'class': 'page-h display', text: t('nav_library') }),
       el('div', { 'class': 'pills', role: 'tablist' }, tabs.map(function (x) {
-        return el('button', { 'class': 'pill', type: 'button', role: 'tab', 'aria-selected': String(LIB_TAB === x[0]), onclick: function () { LIB_TAB = x[0]; saveLibTab(); refresh(); } }, [t(x[1]), el('small', { text: nf(x[2]) })]);
+        return el('button', { 'class': 'pill', type: 'button', role: 'tab', 'aria-selected': String(LIB_TAB === x[0]), onclick: function () { LIB_TAB = x[0]; saveLibTab(); refresh(); } }, [t(x[1]), x[2] === null ? null : el('small', { text: nf(x[2]) })]);
       })), el('div', { 'class': 'jobs-host in-lib' }), body);
     jobsDraw();
     if (LIB_TAB === 'artists') {
@@ -2416,6 +2593,10 @@ details.su-dbg .su-copy { margin: 6px 12px 12px; height: 30px; padding: 0 12px; 
           el('div', { 'class': 't2', text: plural(personAlbums(x.p).length, 'one_album', 'n_albums') })])]));
       });
       body.append(el('p', { 'class': 'note', style: 'margin:14px 0 0', text: t('composers_note', nf(cs.length)) }), rows);
+    } else if (LIB_TAB === 'folders') {
+      body.append(foldersBody());
+    } else if (LIB_TAB === 'playlists') {
+      body.append(playlistsBody());
     } else if (LIB_TAB === 'genres') {
       body.append(el('div', { style: 'height:18px' }), genreTiles(genres));
     } else if (LIB_TAB === 'tracks') {
@@ -2429,6 +2610,61 @@ details.su-dbg .su-copy { margin: 6px 12px 12px; height: 30px; padding: 0 12px; 
         markCurrent();
       }).catch(function (e) { holder.textContent = errText(e); });
     } else body.append.apply(body, albumsBody());
+  }
+  // Folders: the library as the folders the albums are in (GET /api/folders: [{dir, album}], at home and away from home)
+  var FOLDER_PATH = [];
+  function folderTree(rows) {
+    var root = { kids: {}, albums: [], n: 0 };
+    (rows || []).forEach(function (r) {
+      if (!ALBUMS[r.album]) return;
+      var node = root; root.n++;
+      (r.dir ? r.dir.split('/') : []).forEach(function (seg) { node = node.kids[seg] || (node.kids[seg] = { kids: {}, albums: [], n: 0 }); node.n++; });
+      node.albums.push(r.album);
+    });
+    return root;
+  }
+  function foldersBody() {
+    var holder = el('div', {}, [el('div', { 'class': 'empty', text: t('loading') })]);
+    api('folders').then(function (r) {
+      var root = folderTree(r.folders);
+      function show() {
+        var node = root, path = [];
+        FOLDER_PATH.forEach(function (seg) { if (node.kids[seg]) { node = node.kids[seg]; path.push(seg); } });
+        FOLDER_PATH = path;
+        holder.textContent = '';
+        var crumbs = el('div', { 'class': 'pills crumbs' }, [el('button', { 'class': 'pill', type: 'button', 'data-folder': '', 'aria-selected': String(!path.length), text: t('folders_root'), onclick: function () { FOLDER_PATH = []; show(); } })]);
+        path.forEach(function (seg, i) {
+          crumbs.appendChild(el('button', { 'class': 'pill', type: 'button', 'data-folder': path.slice(0, i + 1).join('/'), 'aria-selected': String(i === path.length - 1), text: seg,
+            onclick: function () { FOLDER_PATH = path.slice(0, i + 1); show(); } }));
+        });
+        holder.appendChild(crumbs);
+        var names = Object.keys(node.kids).sort(function (a, b) { return sortKey(a) < sortKey(b) ? -1 : sortKey(a) > sortKey(b) ? 1 : 0; });
+        if (!names.length && !node.albums.length) holder.appendChild(el('div', { 'class': 'empty', text: t('folders_empty') }));
+        var rows = el('div', { 'class': 'rows' });
+        names.forEach(function (name) {
+          var kid = node.kids[name];
+          rows.appendChild(el('button', { 'class': 'lrow', type: 'button', 'data-folder-open': path.concat([name]).join('/'), onclick: function () { FOLDER_PATH = path.concat([name]); show(); } },
+            [el('div', { 'class': 'tx' }, [el('div', { 'class': 't1', text: name }), el('div', { 'class': 't2', text: plural(kid.n, 'one_album', 'n_albums') })])]));
+        });
+        if (names.length) holder.appendChild(rows);
+        var albums = node.albums.map(function (id) { return ALBUMS[id]; }).filter(Boolean).sort(compareAlbums);
+        if (albums.length) holder.appendChild(el('div', { style: 'height:12px' })), holder.appendChild(chunkGrid(albums, function (a) { return albumCard(a); }));
+        markCurrent();
+      }
+      show();
+    }).catch(function (e) { holder.textContent = errText(e); });
+    return holder;
+  }
+  // Playlists: none yet; Listen Later is announced
+  function playlistsBody() {
+    var holder = el('div', {}, [el('div', { 'class': 'empty', text: t('loading') })]);
+    api('playlists').then(function (r) {
+      holder.textContent = '';
+      var list = r.playlists || [];
+      if (!list.length) holder.appendChild(el('div', { 'class': 'empty', 'data-playlists-empty': '1', text: t('pl_none') }));
+      holder.appendChild(el('p', { 'class': 'note', text: (r.soon || []).indexOf('listen_later') >= 0 ? t('pl_soon') : '' }));
+    }).catch(function (e) { holder.textContent = errText(e); });
+    return holder;
   }
   function focusCss() {
     if ($('focus-css')) return;
@@ -2711,9 +2947,11 @@ details.su-dbg .su-copy { margin: 6px 12px 12px; height: 30px; padding: 0 12px; 
     for (var i = 1; i <= 20; i++) m.appendChild(el('i', { 'class': i <= dr ? 'on ' + cls : '' }));
     return m;
   }
-  function trackRow(albumId, req, n, title, duration, dr, composer) {
+  function trackRow(albumId, req, n, title, duration, dr, composer, tr) {
     var meta = [dr != null ? 'DR' + Math.round(dr) : null, composer].filter(Boolean).join(' · ');
-    var row = el('button', { 'class': 'trow', type: 'button', onclick: function () { play(req); } }, [
+    var na = REMOTE && tr && tr.remotePlayable === false;      // away from home: a track the server cannot stream (a SACD for now) stays, greyed, with its reason
+    if (na) meta = t(tr.source && tr.source.format === 'SACD' ? 'na_sacd' : 'na_generic');
+    var row = el('button', { 'class': 'trow' + (na ? ' na' : ''), type: 'button', disabled: na ? true : null, onclick: function () { play(req); } }, [
       el('span', { 'class': 'tn' }, [el('span', { 'class': 'num', text: String(n) }), el('span', { 'class': 'eq' }, [el('i'), el('i'), el('i')])]),
       el('span', { 'class': 'tt' }, [el('span', { 'class': 'tt1', text: title || t('track_n', n) }), meta ? el('span', { 'class': 'tt2', text: meta }) : null]),
       el('span', { 'class': 'td', text: duration ? fmtTime(duration) : '' })
@@ -2723,6 +2961,14 @@ details.su-dbg .su-copy { margin: 6px 12px 12px; height: 30px; padding: 0 12px; 
   }
   // Highlight the track being played wherever it is listed.
   function markCurrent() {
+    if (REMOTE) {
+      var li = LS && LS.item && LS.state !== 'idle' ? LS.item : null, lk = li ? /^(f|d(\d+)):(\d+)$/.exec(li.key) : null;
+      var lcur = lk ? li.album + '/' + (lk[2] !== undefined ? lk[2] : 'f') + '/' + lk[3] : null;
+      Array.prototype.forEach.call(document.querySelectorAll('[data-track]'), function (r) {
+        r.classList.toggle('cur', !!lcur && r.getAttribute('data-album') + '/' + r.getAttribute('data-disc') + '/' + r.getAttribute('data-track') === lcur);
+      });
+      return;
+    }
     var s = lastStatus, cur = s && s.now && s.track ? s.now.album + '/' + (s.now.disc != null ? s.now.disc : 'f') + '/' + s.track : null;
     Array.prototype.forEach.call(document.querySelectorAll('[data-track]'), function (r) {
       var on = !!cur && r.getAttribute('data-album') + '/' + r.getAttribute('data-disc') + '/' + r.getAttribute('data-track') === cur;
@@ -2771,7 +3017,7 @@ details.su-dbg .su-copy { margin: 6px 12px 12px; height: 30px; padding: 0 12px; 
       toast(t('starting_pi'));
       api('pi/radio', { album: id, random: true }).then(function () { setTimeout(poll, 1500); setTimeout(poll, 6000); }).catch(function (e) { toast(errText(e), true); });
     } }, [svgIcon('station')]) : null;
-    var actions = el('div', { 'class': 'actions' }, [playBtn, fav, radioBtn,
+    var actions = el('div', { 'class': 'actions' }, REMOTE ? [playBtn, fav] : [playBtn, fav, radioBtn,
       el('a', { 'class': 'round', href: '#/edit/' + id, 'aria-label': t('edit_album_short'), title: t('edit_album_short') }, [editIcon()]), menuBtn(cover)]);
     var hero = el('div', { 'class': 'a-hero' }, [
       cover,
@@ -2794,7 +3040,7 @@ details.su-dbg .su-copy { margin: 6px 12px 12px; height: 30px; padding: 0 12px; 
     if (others.length) section(main, t('same_artist'), shelfAlbums(others, { noArtist: true }));
     api('album/' + id).then(function (full) {
       ALBUM_FULL[id] = full;
-      if (full.inFolder === false) hero.appendChild(coverTip(id, full));
+      if (!REMOTE && full.inFolder === false) hero.appendChild(coverTip(id, full));
       var discs = full.discs || [], tracks = full.tracks || [], total = 0, sp;
       trackBox.textContent = '';
       function composerOf(c) { return c && nameKey(c) !== nameKey(a.artist) ? c : ''; }
@@ -2803,16 +3049,17 @@ details.su-dbg .su-copy { margin: 6px 12px 12px; height: 30px; padding: 0 12px; 
         discs.forEach(function (d, i) {
           var ts = d.tracks || [];
           if (discs.length > 1) trackBox.appendChild(el('div', { 'class': 'disc-h', text: t('disc_n', i + 1) + ' · ' + d.name }));
-          ts.forEach(function (tr) { total += tr.duration || 0; trackBox.appendChild(trackRow(id, { album: id, disc: i, track: tr.n }, tr.n, tr.title, tr.duration, tr.dr, composerOf(tr.composer))); });
+          ts.forEach(function (tr) { total += tr.duration || 0; trackBox.appendChild(trackRow(id, { album: id, disc: i, track: tr.n }, tr.n, tr.title, tr.duration, tr.dr, composerOf(tr.composer), tr)); });
           if (!ts.length) trackBox.appendChild(trackRow(id, { album: id, disc: i }, i + 1, d.name, null, null, ''));
         });
         if (discs.length > 1) playBtn.lastChild.textContent = t('play_disc') + ' 1';
-        if ((discs[0].areas || []).length > 1) hero.appendChild(sacdSwitch());
+        if (!REMOTE && (discs[0].areas || []).length > 1) hero.appendChild(sacdSwitch());
       } else {
         sp = fileSpecs(tracks[0], a);
-        tracks.forEach(function (tr) { total += tr.duration || 0; trackBox.appendChild(trackRow(id, { album: id, track: tr.n }, tr.n, tr.title, tr.duration, tr.dr, composerOf(tr.composer))); });
+        tracks.forEach(function (tr) { total += tr.duration || 0; trackBox.appendChild(trackRow(id, { album: id, track: tr.n }, tr.n, tr.title, tr.duration, tr.dr, composerOf(tr.composer), tr)); });
       }
       specs.append.apply(specs, specChips(sp));
+      if (REMOTE) { var firstOk = remoteItems(full)[0]; playBtn.disabled = !firstOk; if (!firstOk) playBtn.title = t('na_sacd'); }
       meta.textContent = [plural(a.n || discs.reduce(function (n, d) { return n + (d.tracks || []).length; }, 0) || tracks.length, 'one_track', 'n_tracks'),
         discs.length > 1 ? t('n_discs', discs.length) : null, total ? durationText(total) : null].filter(Boolean).join(' · ');
       tiles.append(
@@ -2934,6 +3181,7 @@ details.su-dbg .su-copy { margin: 6px 12px 12px; height: 30px; padding: 0 12px; 
   }
   var busy = false;
   function play(req, btn) {
+    if (REMOTE) return playRemote(req, btn);
     if (busy) return;
     busy = true; if (btn) btn.disabled = true;
     toast(t(LIB && LIB.pi ? 'starting_pi' : 'starting'));
@@ -5186,6 +5434,7 @@ details.su-dbg .su-copy { margin: 6px 12px 12px; height: 30px; padding: 0 12px; 
       var updTop = el('div'), updBottom = el('div');
       box.appendChild(updTop);
       box.appendChild(setupEntry());
+      thisPhoneSettings(box);          // inside the Android app only
       updatesInfo(true).then(function (u) {
         var behind = u.player && u.player.host && u.player.version && u.latest && verNewer(u.latest, u.player.version);
         (u.available || behind ? updTop : updBottom).appendChild(updatesSection(u));
@@ -5394,6 +5643,9 @@ details.su-dbg .su-copy { margin: 6px 12px 12px; height: 30px; padding: 0 12px; 
 
       // 6. Tidal
       tidalSettings(box, info);
+
+      // 6a. Remote access (the server's side)
+      remoteSettings(box);
 
       // 6b. Language of the page, on this device: automatic (the device's), Français or English
       box.appendChild(el('h2', { text: t('s_language') }));
@@ -5683,7 +5935,7 @@ details.su-dbg .su-copy { margin: 6px 12px 12px; height: 30px; padding: 0 12px; 
   // (until it is known, the last state seen in this browser: the tab bar does not change at each start)
   var TD = null, TD_LOADING = null, TD_HINT = false, TD_FAILED = null, TD_RETRY = null, TD_RETRY_MS = 5000, VIEW_N = 0;
   try { TD_HINT = localStorage.getItem('oppoMusic.tidal') === '1'; } catch (e) { /* not remembered */ }
-  function tidalOn() { return TD ? !!TD.enabled : TD_HINT; }
+  function tidalOn() { if (REMOTE) return false; return TD ? !!TD.enabled : TD_HINT; }
   function setTidal(s) {
     TD = s || { enabled: false };
     TD_FAILED = null; clearTimeout(TD_RETRY);
@@ -6573,6 +6825,355 @@ details.su-dbg .su-copy { margin: 6px 12px 12px; height: 30px; padding: 0 12px; 
       .catch(function (e) { acct.textContent = ''; acct.appendChild(el('div', { 'class': 'result ko', text: errText(e) })); });
     if (/^#\/?settings\/tidal/.test(location.hash)) setTimeout(function () { window.scrollTo(0, Math.max(0, sec.getBoundingClientRect().top + window.scrollY - 70)); }, 60);
   }
+  // ---- settings: "This phone" (inside the Android app only) and Remote access (the server's side)
+  // The app's bridge (OppoMusic.remoteState / pair / unpair / remoteHello) holds the phone's key and certificate; the
+  // page only shows its state and passes it the pairing payload.
+  function inApp() { return !!(androidVersion() && window.OppoMusic && OppoMusic.remoteState); }
+  function appRemote() { try { return JSON.parse(OppoMusic.remoteState() || '{}'); } catch (e) { return {}; } }
+  var REMOTE_TOKEN = null;          // the admin code's token (in memory only: closing the page locks the panel again)
+  function remoteApi(path, body) {
+    var opts = body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : { headers: {} };
+    if (REMOTE_TOKEN) opts.headers['X-Remote-Admin'] = REMOTE_TOKEN;
+    return fetch('api/remote' + (path ? '/' + path : ''), opts).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (j) {
+        if (!r.ok) { var e = new Error(j.error || ('http_' + r.status)); e.code = j.error || ''; e.data = j; throw e; }
+        return j;
+      });
+    });
+  }
+  // what the app (or the server through it) says when pairing fails, in words: a phone on a VPN (Tailscale...) reaches the
+  // server from an address outside the home network, which the pairing port refuses (or a closed connection / timeout)
+  function pairError(code) {
+    code = String(code || '');
+    if (code === 'not_home_network') return t('err_not_home_network');
+    if (code === 'other_server') return t('err_other_server');
+    if (/^(bad_code|closed|max_devices|bad_spki|pin_mismatch)$/.test(code)) return errText({ code: code });
+    if (!code || code === 'unreachable' || /clos|timed? ?out|timeout|unreachable|refused|reset|abort|handshake|connect/i.test(code)) return t('err_pair_unreachable');
+    return code;
+  }
+  // The connection diagnostic of the app: mode and why, addresses, the last winner, the last error per address; and the
+  // button that sends the crash/error log to the server (POST /r/v1/diag, written to the server's log, never shown).
+  function appDiag() { try { return JSON.parse(OppoMusic.diagInfo() || '{}'); } catch (e) { return null; } }
+  function drawDiag(body) {
+    if (!window.OppoMusic || !OppoMusic.diagInfo) return;
+    var d = appDiag();
+    if (!d) return;
+    var none = t('ph_diag_none'), eps = d.endpoints || {}, errs = d.errors || {};
+    var epText = ['lan', 'wan6', 'wan'].filter(function (k) { return eps[k]; }).map(function (k) { return k + ' ' + eps[k]; }).join(' · ') || none;
+    var errText_ = Object.keys(errs).map(function (k) { return k + ': ' + errs[k]; }).join(' · ') || none;
+    var dl = el('dl', { 'class': 'facts', id: 's-ph-diag', style: 'margin-top:14px' }, [
+      el('div', {}, [el('dt', { text: t('ph_diag_mode') }), el('dd', { id: 's-ph-diag-mode', text: (d.mode || '?') + (d.why ? ' — ' + d.why : '') })]),
+      el('div', {}, [el('dt', { text: t('ph_diag_endpoints') }), el('dd', { id: 's-ph-diag-eps', text: epText })]),
+      el('div', {}, [el('dt', { text: t('ph_diag_winner') }), el('dd', { id: 's-ph-diag-winner', text: d.winner || none })]),
+      el('div', {}, [el('dt', { text: t('ph_diag_errors') }), el('dd', { id: 's-ph-diag-errors', text: errText_ })]),
+      el('div', {}, [el('dt', { text: t('ph_diag_app') }), el('dd', { text: [d.app, d.android, d.device].filter(Boolean).join(' · ') })])]);
+    var out = el('div', { 'class': 'result', id: 's-ph-diag-result', style: 'display:none' });
+    var btn = el('button', { 'class': 'btn', type: 'button', id: 's-ph-diag-send', text: t('ph_diag_send') });
+    btn.addEventListener('click', function () {
+      btn.disabled = true;
+      out.style.display = ''; result(out, true, t('ph_diag_sending'));
+      window.onDiagSent = function (json) {
+        var r; try { r = JSON.parse(json); } catch (e) { r = { ok: false, error: 'bad_answer' }; }
+        btn.disabled = false;
+        if (r.ok) result(out, true, t('ph_diag_sent')); else result(out, false, t('ph_diag_fail', r.error || '?'));
+      };
+      try { OppoMusic.diagSend(); } catch (e) { btn.disabled = false; result(out, false, t('ph_diag_fail', '?')); }
+    });
+    body.appendChild(el('h3', { text: t('ph_diag_title'), style: 'margin:18px 0 0;font-size:15px' }));
+    body.appendChild(dl);
+    body.appendChild(btn);
+    body.appendChild(out);
+  }
+  // Settings > This phone > Playback (the ARC model): Automatic, the level on Wi-Fi, the level on mobile data
+  var LEVELS = ['orig', 'cd', 'balanced', 'bandwidth'], LEVELS_MORE = ['hires96'];
+  function levelName(l) { return I18N.en['lv_' + l] ? t('lv_' + l) : String(l); }
+  function drawPlayback(body) {
+    var s;
+    try { s = JSON.parse(OppoMusic.playbackSettings()); } catch (e) { return; }          // an older app: nothing to set
+    var box = el('div', { id: 's-ph-play' });
+    body.appendChild(el('h3', { text: t('ph_play'), style: 'margin:18px 0 0;font-size:15px' }));
+    body.appendChild(box);
+    function note() {
+      var n = $('s-ph-now');
+      if (!n) return;
+      var txt = t('ph_now', levelName(s.using), t(s.network === 'mobile' ? 'ph_net_mobile' : 'ph_net_wifi'));
+      if (s.auto && s.steps > 0) txt += ' · ' + t('ph_stepped', levelName(s.using), autoReason(s.reason));
+      n.textContent = txt;
+    }
+    function save(patch) {
+      try { s = JSON.parse(OppoMusic.setPlayback(JSON.stringify(patch))); } catch (e) { /* kept */ }
+      note();
+    }
+    function select(id, label, key, help) {
+      var sel = el('select', { id: id, 'class': 'select', style: 'max-width:none;height:44px;border-radius:12px', 'aria-label': label });
+      var opts = function (list, parent) {
+        list.forEach(function (l) {
+          if (s.levels.indexOf(l) < 0) return;
+          var o = el('option', { value: l, text: levelName(l) + ' — ' + t('lv_' + l + '_d') });
+          if (s[key] === l) o.selected = true;
+          parent.appendChild(o);
+        });
+      };
+      opts(LEVELS, sel);
+      if (LEVELS_MORE.some(function (l) { return s.levels.indexOf(l) >= 0; })) { var g = el('optgroup', { label: t('ph_more') }); opts(LEVELS_MORE, g); sel.appendChild(g); }
+      if (s.levels.indexOf(s[key]) < 0) sel.value = '';
+      sel.addEventListener('change', function () { var p = {}; p[key] = sel.value; save(p); });
+      return el('div', { 'class': 'field', style: 'margin-top:12px' }, [el('label', { 'for': id, text: label }), sel, help ? el('div', { 'class': 'help', text: help }) : null]);
+    }
+    var auto = checkbox('s-ph-auto', t('ph_auto'), t('ph_auto_help'), s.auto);
+    auto.querySelector('input').addEventListener('change', function (e) { save({ auto: e.target.checked }); });
+    box.appendChild(auto);
+    box.appendChild(select('s-ph-wifi', t('ph_wifi'), 'wifi'));
+    box.appendChild(select('s-ph-mobile', t('ph_mobile'), 'mobile', t('ph_mobile_help')));
+    box.appendChild(el('div', { 'class': 'help', id: 's-ph-now', style: 'margin-top:8px' }));
+    note();
+  }
+  function autoReason(r) {
+    var m = /^bps:(\d+)/.exec(r || '');
+    if (m) return t('rp_auto_bps', (m[1] / 1e6).toLocaleString(LANG === 'fr' ? 'fr-FR' : 'en-GB', { maximumFractionDigits: 1 }));
+    return /^underrun/.test(r || '') ? t('rp_auto_underrun') : '';
+  }
+  function thisPhoneSettings(box) {
+    if (!inApp()) return;
+    var sec = el('section', { id: 's-phone' }), body = el('div');
+    box.appendChild(sec);
+    sec.appendChild(el('h2', { text: t('ph_title') }));
+    sec.appendChild(body);
+    function draw() {
+      var s = appRemote();
+      body.textContent = '';
+      if (s.incomplete) {
+        body.appendChild(el('div', { 'class': 'result ko', id: 's-ph-state', text: '⚠ ' + t('ph_incomplete') }));
+        body.appendChild(el('div', { 'class': 'help', text: t('ph_incomplete_help') }));
+        body.appendChild(el('button', { 'class': 'btn', type: 'button', id: 's-ph-unpair', text: t('ph_unpair'), onclick: function () {
+          window.onRemoteUnpaired = draw;
+          try { OppoMusic.unpair(); } catch (e) { /* old app */ }
+        } }));
+      } else if (!s.paired) body.appendChild(el('div', { 'class': 'help', id: 's-ph-state', text: t('ph_not_paired') }));
+      else {
+        var hello = el('div', { 'class': 'result', id: 's-ph-hello', text: t('ph_check') });
+        body.appendChild(el('div', { 'class': 'result ok', id: 's-ph-state', text: t('ph_paired', s.server || '') }));
+        body.appendChild(hello);
+        window.onRemoteHello = function (json) {
+          var r; try { r = JSON.parse(json); } catch (e) { r = { ok: false, error: 'bad_answer' }; }
+          if (r.ok) result(hello, true, t('ph_hello_ok', r.ms, (r.server && r.server.name) || '') + (r.via ? ' · ' + t('ph_via_' + r.via) : ''));
+          else result(hello, false, t('ph_hello_ko', r.error || '?'));
+        };
+        try { OppoMusic.remoteHello(); } catch (e) { result(hello, false, t('ph_hello_ko', '?')); }
+        body.appendChild(el('button', { 'class': 'btn', type: 'button', id: 's-ph-unpair', text: t('ph_unpair'), onclick: function () {
+          window.onRemoteUnpaired = draw;       // the app asks for confirmation itself (a native dialog), then calls this
+          try { OppoMusic.unpair(); } catch (e) { /* old app */ }
+        } }));
+      }
+      drawDiag(body);
+      drawPlayback(body);
+      // the next milestone: downloads (ARC model), shown so the page's shape is known
+      body.appendChild(el('div', { 'class': 'field', style: 'opacity:.5;margin-top:14px' }, [el('label', { text: t('ph_downloads') }), el('div', { 'class': 'ro', text: t('ph_soon') })]));
+    }
+    draw();
+  }
+  // Away from home Settings is only "This phone": pairing state, the server, a connection test, unpairing (quality and downloads
+  // come later). The server's own settings are at home.
+  function viewSettingsRemote(main) {
+    $('title').textContent = t('settings');
+    var box = el('div', { 'class': 'settings' });
+    main.appendChild(box);
+    thisPhoneSettings(box);
+    var s = inApp() ? appRemote() : {};
+    var sec = $('s-phone');
+    if (sec && s.paired) {
+      var dl = el('dl', { 'class': 'facts', style: 'margin-top:14px' }, [
+        el('div', {}, [el('dt', { text: t('ph_server') }), el('dd', { text: s.server || '' })]),
+        el('div', {}, [el('dt', { text: t('ph_mode') }), el('dd', { text: t('ph_mode_remote') })])]);
+      sec.appendChild(dl);
+    }
+    box.appendChild(el('p', { 'class': 'help', style: 'margin-top:22px', text: t('ph_home_only') }));
+  }
+  function remoteSettings(box) {
+    var sec = el('section', { id: 's-remote' }), body = el('div');
+    box.appendChild(sec);
+    sec.appendChild(el('h2', { text: t('rm_title') }));
+    sec.appendChild(el('div', { 'class': 'help', style: 'margin: -4px 0 12px', text: t('rm_help') }));
+    sec.appendChild(body);
+    var tick = null;
+    function waitRestart() {
+      body.textContent = '';
+      body.appendChild(el('div', { 'class': 'result ok', text: t('rm_restarting') }));
+      var tries = 0;
+      (function wait() {
+        setTimeout(function () {
+          api('settings').then(function () { location.reload(); }).catch(function () { if (++tries < 40) wait(); });
+        }, 1500);
+      })();
+    }
+    function fail(e) {
+      if (e && e.code === 'pin_required') { REMOTE_TOKEN = null; load(); }
+      toast(errText(e), true);
+    }
+    function load() {
+      remoteApi('').then(draw).catch(function (e) { body.textContent = ''; body.appendChild(el('div', { 'class': 'result ko', text: errText(e) })); });
+    }
+    function draw(s) {
+      clearInterval(tick);
+      body.textContent = '';
+      var on = el('input', { id: 's-rm-on', type: 'checkbox' });
+      on.checked = !!s.enabled;
+      if (s.locked) { drawLocked(s); return; }
+      on.addEventListener('change', function () {
+        on.disabled = true;
+        remoteApi(on.checked ? 'enable' : 'disable', {}).then(function (r) { if (r.restarting) waitRestart(); else load(); }).catch(function (e) { on.checked = !on.checked; on.disabled = false; fail(e); });
+      });
+      body.appendChild(el('label', { 'class': 'check', 'for': 's-rm-on' }, [on, el('span', {}, [el('div', { text: t('rm_on') }), el('div', { 'class': 'help', text: t('rm_on_help', s.port) })])]));
+      if (s.enabled) {
+        if (!s.running) body.appendChild(el('div', { 'class': 'result ko', id: 's-rm-status', text: t('rm_not_running', s.port) }));
+        else drawReach(s);
+        drawPairing(s);
+        drawDevices(s);
+      }
+      drawPin(s);
+      if (s.enabled || (s.devices && s.devices.length)) {
+        body.appendChild(el('button', { 'class': 'btn', type: 'button', id: 's-rm-reset', style: 'margin-top:14px', text: t('rm_reset'), onclick: function (ev) {
+          actionBar(t('rm_reset_confirm'), t('rm_reset'), function () {
+            remoteApi('reset', {}).then(function (r) { if (r.restarting) waitRestart(); else load(); }).catch(fail);
+          }, ev.currentTarget);
+        } }));
+        body.appendChild(el('div', { 'class': 'help', text: t('rm_reset_help') }));
+      }
+    }
+    var REACH_METHODS = { igd: 'UPnP', pcp: 'PCP', natpmp: 'NAT-PMP' };
+    // Where the server can be reached from: the Internet (and how), or the precise problem with what to do by hand.
+    function drawReach(s) {
+      var r = s.reach || {}, m = r.manual || {}, box = el('div', { id: 's-rm-reach' }), line, why = null;
+      var hostPort = (m.host || '…') + ':' + (m.port || s.port);
+      if (r.checking && r.mode === 'lan') line = el('div', { 'class': 'result', id: 's-rm-status', text: t('rm_reach_checking') });
+      else if (r.mode === 'internet') line = el('div', { 'class': 'result ok', id: 's-rm-status', text: t('rm_reach_internet', r.external, r.port, REACH_METHODS[r.method] || r.method || '') });
+      else if (r.mode === 'cgnat') line = el('div', { 'class': 'result ko', id: 's-rm-status', text: r.problem === 'double_nat' ? t('rm_reach_double', r.external, s.port) : t('rm_reach_cgnat', r.external) });
+      else if (r.mode === 'manual' || r.mode === 'error') {
+        line = el('div', { 'class': 'result ko', id: 's-rm-status', text: t('rm_reach_manual', s.port, m.host || '…', s.pairPort) });
+        if (r.error) why = el('div', { 'class': 'help', id: 's-rm-why', text: t('rm_reach_why_' + (/^(no_answer|denied|conflict|no_address)$/.test(r.error) ? r.error : 'error')) });
+      } else line = el('div', { 'class': 'result ok', id: 's-rm-status', text: '✔ ' + t('rm_reach_lan') });
+      box.appendChild(line);
+      if (why) box.appendChild(why);
+      if (r.publishCheck === 'not_published') box.appendChild(el('div', { 'class': 'result ko', id: 's-rm-published', text: t('rm_reach_published_ko', s.port) }));
+      if (r.publishCheck === 'other_server') box.appendChild(el('div', { 'class': 'result ko', id: 's-rm-published', text: t('rm_reach_published_other', s.port) }));
+      if (r.publicHost) box.appendChild(el('div', { 'class': 'help', text: t('rm_reach_public', (r.endpoints && r.endpoints.wan) || r.publicHost) }));
+      if (r.ipv6) box.appendChild(el('div', { 'class': 'help', text: t('rm_reach_v6', r.ipv6.address) + (r.ipv6.pinhole && r.ipv6.pinhole !== 'off' ? t('rm_reach_v6_pinhole', r.ipv6.pinhole) : '') }));
+      body.appendChild(box);
+      var auto = el('input', { id: 's-rm-auto', type: 'checkbox' });
+      auto.checked = r.autoOpen !== false;
+      auto.addEventListener('change', function () {
+        auto.disabled = true;
+        remoteApi('reach/settings', { autoOpen: auto.checked }).then(function () { setTimeout(load, 600); }).catch(function (e) { auto.checked = !auto.checked; auto.disabled = false; fail(e); });
+      });
+      body.appendChild(el('label', { 'class': 'check', 'for': 's-rm-auto', style: 'margin-top:10px' }, [auto, el('span', {}, [el('div', { text: t('rm_auto') }), el('div', { 'class': 'help', text: t('rm_auto_help', s.port) })])]));
+      var host = el('input', { id: 's-rm-host', type: 'text', value: r.publicHost || '', placeholder: 'home.example.org', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false' });
+      var gw = el('input', { id: 's-rm-gateway', type: 'text', value: r.gateway || '', placeholder: '192.168.1.1', autocomplete: 'off' });
+      body.appendChild(el('div', { 'class': 'field' }, [el('label', { 'for': 's-rm-host', text: t('rm_host') }), host, el('div', { 'class': 'help', text: t('rm_host_help') })]));
+      body.appendChild(el('div', { 'class': 'field' }, [el('label', { 'for': 's-rm-gateway', text: t('rm_gateway') }), gw, el('div', { 'class': 'help', text: t('rm_gateway_help') })]));
+      var dd = r.duckdns || {};
+      var ddName = el('input', { id: 's-rm-dd', type: 'text', value: dd.domain || '', placeholder: t('rm_dd_ph'), autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false' });
+      var ddToken = el('input', { id: 's-rm-dd-token', type: 'password', value: '', placeholder: t('rm_dd_token_ph'), autocomplete: 'off', spellcheck: 'false' });
+      var ddState = dd.domain && dd.token ? (dd.result === 'ok' ? t('rm_dd_state_ok', dd.hostname) : dd.result ? t('rm_dd_state_' + dd.result) : t('rm_dd_state_none')) : '';
+      body.appendChild(el('div', { 'class': 'field' }, [el('label', { 'for': 's-rm-dd', text: t('rm_dd') }), ddName, el('div', { 'class': 'help', text: t('rm_dd_help') }),
+        el('label', { 'for': 's-rm-dd-token', text: t('rm_dd_token') }), ddToken, el('div', { 'class': 'help', text: dd.token ? t('rm_dd_token_set') : '' }),
+        ddState ? el('div', { 'class': 'help', id: 's-rm-dd-state', text: ddState }) : null]));
+      body.appendChild(el('button', { 'class': 'btn', type: 'button', id: 's-rm-reach-save', text: t('rm_save'), onclick: function () {
+        var patch = { publicHost: host.value, gateway: gw.value, duckdnsDomain: ddName.value };
+        if (ddToken.value.trim()) patch.duckdnsToken = ddToken.value.trim();           // never sent back by the server: only set here
+        remoteApi('reach/settings', patch).then(function () { toast(t('e_saved')); setTimeout(load, 600); })
+          .catch(function (e) { if (e.code === 'bad_host') toast(t('rm_bad_host'), true); else if (e.code === 'bad_duckdns_domain' || e.code === 'bad_duckdns_token') toast(t('rm_bad_dd'), true); else if (e.code === 'bad_gateway') toast(t('rm_bad_gateway'), true); else fail(e); });
+      } }));
+      if (r.autoOpen !== false) body.appendChild(el('button', { 'class': 'btn', type: 'button', id: 's-rm-reach-retest', style: 'margin-left:8px', text: t('rm_reach_retest'), onclick: function () {
+        remoteApi('reach/refresh', {}).then(function () { setTimeout(load, 1500); }).catch(fail);
+      } }));
+      if (r.checking) setTimeout(function () { if (document.body.contains(box)) load(); }, 3000);
+    }
+    function drawLocked(s) {
+      var input = el('input', { id: 's-rm-pin', type: 'password', inputmode: 'numeric', autocomplete: 'off', placeholder: t('rm_pin_ph') });
+      var res = el('div', { 'class': 'result', id: 's-rm-lock-result' });
+      if (s.lockedFor) result(res, false, t('rm_locked_for', Math.ceil(s.lockedFor / 60)));
+      function go() {
+        remoteApi('pin/verify', { pin: input.value }).then(function (r) { REMOTE_TOKEN = r.token; load(); })
+          .catch(function (e) { input.value = ''; result(res, false, e.data && e.data.lockedFor ? t('rm_locked_for', Math.ceil(e.data.lockedFor / 60)) : errText(e)); });
+      }
+      input.addEventListener('keydown', function (ev) { if (ev.key === 'Enter') go(); });
+      body.appendChild(el('div', { 'class': 'help', text: t('rm_locked') }));
+      body.appendChild(el('div', { 'class': 'help', id: 's-rm-recover', text: t('rm_locked_recover') }));
+      body.appendChild(el('div', { 'class': 'field' }, [input]));
+      body.appendChild(el('button', { 'class': 'btn primary', type: 'button', id: 's-rm-unlock', text: t('rm_unlock'), onclick: go }));
+      body.appendChild(res);
+    }
+    function drawPairing(s) {
+      var p = s.pairing || {};
+      var res = el('div', { 'class': 'result', id: 's-rm-pair-result' });
+      body.appendChild(el('h2', { text: t('rm_pair_title') }));
+      if (p.last && !p.open) result(res, true, t('rm_pair_last', p.last.name, p.last.ip));
+      if (p.open) {
+        var left = p.expiresIn, clock = el('div', { 'class': 'result ok', id: 's-rm-clock' });
+        var paint = function () { clock.textContent = t('rm_pair_open', Math.floor(left / 60) + ':' + ('0' + (left % 60)).slice(-2)); };
+        paint();
+        tick = setInterval(function () {
+          if (!document.body.contains(clock)) { clearInterval(tick); return; }
+          left -= 1; paint();
+          if (left % 3 === 0 || left <= 0) remoteApi('').then(function (n) { if (!n.pairing || !n.pairing.open) draw(n); }).catch(function () { /* next tick */ });
+        }, 1000);
+        body.appendChild(clock);
+        body.appendChild(el('button', { 'class': 'btn', type: 'button', text: t('cancel'), onclick: function () { remoteApi('pairing/cancel', {}).then(load).catch(fail); } }));
+      } else if (inApp() && s.running) {
+        body.appendChild(el('div', { 'class': 'help', text: t('rm_pair_help') }));
+        body.appendChild(el('button', { 'class': 'btn primary', type: 'button', id: 's-rm-pair', text: t('rm_pair'), onclick: function () {
+          remoteApi('pairing/start', {}).then(function (payload) {
+            window.onRemotePair = function (json) {
+              var r; try { r = JSON.parse(json); } catch (e) { r = { ok: false, error: 'bad_answer' }; }
+              if (r.ok) toast(t('rm_paired_ok', r.name || '')); else if (r.error !== 'cancelled') toast(t('rm_pair_fail', pairError(r.error)), true);
+              load();
+            };
+            OppoMusic.pair(JSON.stringify(payload));
+            load();
+          }).catch(fail);
+        } }));
+      } else if (s.running) body.appendChild(el('div', { 'class': 'help', text: t('rm_pair_web') }));
+      body.appendChild(res);
+    }
+    function drawDevices(s) {
+      body.appendChild(el('h2', { text: t('rm_devices') }));
+      var list = s.devices || [];
+      if (!list.length) { body.appendChild(el('div', { 'class': 'help', text: t('rm_no_devices') })); return; }
+      list.forEach(function (d) {
+        var name = el('span', { 'class': 'rm-name', text: d.name, style: 'font-weight:600' });
+        var row = el('div', { 'class': 'rm-device', 'data-id': d.id, style: 'display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:8px 0' }, [
+          el('span', { style: 'flex:1;min-width:150px' }, [name, el('div', { 'class': 'help', text: (d.live ? t('rm_live') + ' · ' : '') + t('rm_seen', d.lastSeen ? ago(d.lastSeen) : '?') + (d.lastIp ? ' · ' + d.lastIp : '') })]),
+          el('button', { 'class': 'btn', type: 'button', text: t('rm_rename'), onclick: function () {
+            var input = el('input', { type: 'text', value: d.name, maxlength: '40', 'aria-label': t('rm_rename') });
+            var ok = el('button', { 'class': 'btn primary', type: 'button', text: t('rm_ok'), onclick: function () {
+              remoteApi('device/' + d.id + '/rename', { name: input.value }).then(load).catch(fail);
+            } });
+            row.textContent = ''; row.append(input, ok);
+          } }),
+          el('button', { 'class': 'btn', type: 'button', text: t('rm_revoke'), onclick: function (ev) {
+            actionBar(t('rm_revoke_confirm', d.name), t('rm_revoke'), function () {
+              remoteApi('device/' + d.id + '/revoke', {}).then(function () { toast(t('rm_revoked')); load(); }).catch(fail);
+            }, ev.currentTarget);
+          } })]);
+        body.appendChild(row);
+      });
+    }
+    function drawPin(s) {
+      body.appendChild(el('h2', { text: t('rm_pin') }));
+      body.appendChild(el('div', { 'class': 'help', style: 'margin: -4px 0 8px', text: t('rm_pin_help') }));
+      if (s.pinSet) body.appendChild(el('div', { 'class': 'result ok', text: t('rm_pin_is_set') }));
+      var input = el('input', { id: 's-rm-newpin', type: 'password', inputmode: 'numeric', autocomplete: 'new-password', placeholder: t('rm_pin_new') });
+      body.appendChild(el('div', { 'class': 'field' }, [input]));
+      body.appendChild(el('button', { 'class': 'btn', type: 'button', id: 's-rm-setpin', text: s.pinSet ? t('rm_pin_change') : t('rm_pin_set'), onclick: function () {
+        remoteApi('pin/set', { pin: input.value }).then(function (r) { REMOTE_TOKEN = r.token; toast(t('rm_pin_saved')); load(); }).catch(fail);
+      } }));
+      if (s.pinSet) body.appendChild(el('button', { 'class': 'btn', type: 'button', id: 's-rm-clearpin', style: 'margin-left:8px', text: t('rm_pin_clear'), onclick: function () {
+        remoteApi('pin/clear', {}).then(function () { REMOTE_TOKEN = null; load(); }).catch(fail);
+      } }));
+    }
+    load();
+  }
+
   function tidalSettingsValues() {
     var on = $('s-td-on');
     if (!on) return {};
@@ -6586,11 +7187,11 @@ details.su-dbg .su-copy { margin: 6px 12px 12px; height: 30px; padding: 0 12px; 
   // what it did. Nothing is prevented when a touch starts: scrolling, the shelves' sideways swipe and text selection go
   // on as before (a move or a scroll cancels the long press).
   var MENUS = new WeakMap(), SHEET = null;
-  function menuOn(node, make) { MENUS.set(node, make); node.setAttribute('data-menu', ''); return node; }
+  function menuOn(node, make) { if (REMOTE) return node; MENUS.set(node, make); node.setAttribute('data-menu', ''); return node; }
   // A row with its menu and its "⋯" (none on a row that cannot be played). The "⋯" is inside the row's own button or link
   // (a span with the button role: the rows keep their place in their list); its clicks are caught before the row's own
   // (see the click listener below)
-  function rowMenu(row, make) { return row.disabled ? row : rowMore(menuOn(row, make)); }
+  function rowMenu(row, make) { return row.disabled || REMOTE ? row : rowMore(menuOn(row, make)); }
   function rowMore(row) {
     var m = el('span', { 'class': 'row-more', role: 'button', tabindex: '0', 'aria-haspopup': 'dialog', 'aria-label': t('more_actions'), title: t('more_actions') }, [svgIcon('more')]);
     m.addEventListener('keydown', function (e) {
@@ -6603,6 +7204,7 @@ details.su-dbg .su-copy { margin: 6px 12px 12px; height: 30px; padding: 0 12px; 
   }
   // The "⋯" of a header, next to its play button: the menu of the header's cover
   function menuBtn(host) {
+    if (REMOTE) return null;
     var b = roundBtn('more', t('more_actions'), function () { openMenu(host, b); });
     b.setAttribute('aria-haspopup', 'dialog');
     return b;
@@ -7820,6 +8422,205 @@ details.su-dbg .su-copy { margin: 6px 12px 12px; height: 30px; padding: 0 12px; 
     }
   }
 
+  // ---------------------------------------------------------------- remote mode: the phone plays
+  // The app's player (OppoMusic.localState / playLocal / localControl) is the only player away from home. Its state (JSON:
+  // state idle|playing|paused, item, position and duration in seconds, buffering, error, signal) arrives with window.onLocalState
+  // at every change and is asked again every few seconds; the position moves on by itself between two pushes.
+  var LS = null, LS_AT = 0, RNP = null, LS_TIMER = null;
+  function localCall(cmd, arg) { try { OppoMusic.localControl(cmd, arg === undefined ? 0 : arg); } catch (e) { toast(t('err_generic', 'bridge'), true); } }
+  function localPos() {
+    if (!LS || !LS.item) return 0;
+    var p = +LS.position || 0;
+    if (LS.state === 'playing' && !LS.buffering) p += (Date.now() - LS_AT) / 1000;
+    var d = +LS.duration || 0;
+    return Math.max(0, d ? Math.min(d, p) : p);
+  }
+  function localActive() { return !!(LS && LS.item && LS.state !== 'idle'); }
+  window.onLocalState = function (json) {
+    try { LS = typeof json === 'string' ? JSON.parse(json) : json; } catch (e) { return; }
+    LS_AT = Date.now();
+    renderLocal();
+  };
+  function localPoll() {
+    clearTimeout(LS_TIMER);
+    try { window.onLocalState(OppoMusic.localState()); } catch (e) { /* the bridge is gone */ }
+    LS_TIMER = setTimeout(localPoll, localActive() ? 5000 : 15000);
+  }
+  document.addEventListener('visibilitychange', function () { if (REMOTE && !document.hidden) localPoll(); });
+  // every playable track of an album, in the order of its page: [{tr, disc}], the SACD's (not playable yet) first as on the page
+  function remoteItems(full) {
+    var out = [];
+    (full.discs || []).forEach(function (d, i) { (d.tracks || []).forEach(function (tr) { if (tr.remotePlayable && tr.key) out.push({ tr: tr, disc: i }); }); });
+    (full.tracks || []).forEach(function (tr) { if (tr.remotePlayable && tr.key) out.push({ tr: tr, disc: null }); });
+    return out.map(function (x) {
+      var a = ALBUMS[full.id] || {};
+      var tr = x.tr;
+      return { album: full.id || a.id, key: tr.key, title: tr.title || t('track_n', tr.n), artist: tr.artist || a.artist || '', albumTitle: a.title || full.title || '',
+        cover: a.cover ? '/api/cover/' + a.id + '?s=600' : '', duration: tr.duration || 0, mode: tr.remoteMode || '', source: tr.source || null };
+    });
+  }
+  function playRemote(req, btn) {
+    var id = req.album, a = ALBUMS[id];
+    if (!a || busy) return;
+    busy = true; if (btn) btn.disabled = true;
+    (ALBUM_FULL[id] ? Promise.resolve(ALBUM_FULL[id]) : api('album/' + id).then(function (f) { ALBUM_FULL[id] = f; return f; })).then(function (full) {
+      full = Object.assign({}, full, { id: id });
+      var list = remoteItems(full), key = req.track == null ? null : (req.disc != null ? 'd' + req.disc : 'f') + ':' + req.track;
+      var at = key ? list.map(function (x) { return x.key; }).indexOf(key) : 0;
+      if (!list.length || at < 0) { toast(t('na_sacd'), true); return; }
+      try { OppoMusic.playLocal(JSON.stringify({ items: list, index: at })); } catch (e) { toast(t('err_generic', 'bridge'), true); return; }
+      toast(t('starting_remote'));
+      setTimeout(localPoll, 800);
+    }).catch(function (e) { toast(errText(e), true); }).then(function () { busy = false; if (btn) btn.disabled = false; });
+  }
+  var CH_LABEL = { 1: 'mono', 2: '2.0', 3: '3.0', 4: '4.0', 5: '5.0', 6: '5.1', 7: '6.1', 8: '7.1' };
+  function sigText(sg) {
+    if (!sg || !sg.format) return '';
+    if (sg.format === 'SACD') {           // "SACD stereo DSD64", "SACD DST 5.1": the area the server uses, DST when the disc is compressed
+      var mch = sg.area === 'mch' || sg.channels > 2;
+      return t('rp_sacd') + (sg.dst ? ' DST' : '') + ' ' + (mch ? (CH_LABEL[sg.channels] || sg.channels + 'ch') : t('rp_stereo')) + (sg.dst ? '' : ' ' + chainRate(sg.rate || 2822400));
+    }
+    var f = sg.format === 'DSF' || sg.format === 'DFF' ? (sg.rate ? chainRate(sg.rate) : 'DSD') : sg.format + (sg.bits || sg.rate ? ' ' + (sg.bits ? sg.bits + '/' : '') + (sg.rate ? tkHz(sg.rate) : '') : '');
+    return f + (sg.channels ? ' ' + (CH_LABEL[sg.channels] || sg.channels + 'ch') : '');
+  }
+  // The conversion steps the server reports (X-Steps), as short texts: "DSD64", "PCM 24/88.2", "stereo downmix", "44.1 kHz", "dither", "FLAC 16/44.1", "Opus 320 kbit/s"
+  function sigSteps(sg) {
+    var out = [], st = (sg && sg.steps) || [];
+    st.forEach(function (x) {
+      if (x === 'dst') out.push(chainRate(sg.rate || 2822400));
+      else if (x === 'dsd2pcm') out.push(t('rp_pcm') + (st.indexOf('resample') < 0 && sg.dBits ? ' ' + sg.dBits + '/' + tkHz(sg.dRate) : ''));
+      else if (x === 'downmix') out.push(t('rp_downmix'));
+      else if (x === 'resample') out.push(tkHz(sg.dRate) + ' kHz');
+      else if (x === 'dither') out.push(t('rp_dither'));
+      else if (x === 'flac') out.push('FLAC' + (sg.dBits ? ' ' + sg.dBits + '/' + tkHz(sg.dRate) : ''));
+      else if (x === 'opus') out.push('Opus ' + Math.round((sg.dBitrate || 0) / 1000) + ' kbit/s');
+    });
+    return out;
+  }
+  function sigPhone(sg) {
+    var bits = [t('rp_phone_name')];
+    if (sg && sg.route) bits.push(t('rp_route_' + sg.route));
+    if (sg && sg.mixRate) bits.push(t('rp_mix', tkHz(sg.mixRate)));
+    return bits;
+  }
+  function sigPath(box, sg) {
+    var steps = [[t('rp_source'), sigText(sg) || '—', false]];
+    if (sg && sg.delivered === 'orig') steps.push([t('rp_server'), t('rp_original'), false]);
+    else if (sg && (sg.delivered === 'flac' || sg.delivered === 'opus')) {
+      var conv = sigSteps(sg);
+      if (!conv.length) conv = [sg.delivered === 'opus' ? 'Opus ' + Math.round((sg.dBitrate || 0) / 1000) + ' kbit/s' : 'FLAC'];
+      conv.forEach(function (x, i) { steps.push([i ? '' : t('rp_server'), x, i === conv.length - 1]); });
+    } else steps.push([t('rp_server'), '…', false]);
+    var ph = sigPhone(sg);
+    steps.push([t('rp_phone'), ph[0], false]);
+    var kids = [];
+    steps.forEach(function (x, i) {
+      if (i) kids.push(el('span', { 'class': 'arr', 'aria-hidden': 'true', text: '→' }));
+      kids.push(el('span', { 'class': 'step' + (x[2] ? ' warn' : '') }, [el('small', { text: x[0] || '\u00a0' }), el('b', { text: x[1] })]));
+    });
+    var notes = [];
+    if (sg && sg.cache === 'hit') notes.push(t('rp_cached'));
+    else if (sg && sg.cache === 'live' && sg.delivered !== 'orig') notes.push(t('rp_live'));
+    if (sg && sg.realtime && sg.realtime < 1.3) notes.push(t('rp_slow', (+sg.realtime).toFixed(1)));
+    if (sg && sg.auto && sg.autoSteps > 0) notes.push(t('ph_stepped', levelName(sg.level), autoReason(sg.autoReason)));
+    if (ph.length > 1) notes.push(ph.slice(1).join(' · '));
+    if (sg && sg.bps) notes.push(t('rp_got', (sg.bps / 1e6).toLocaleString(LANG === 'fr' ? 'fr-FR' : 'en-GB', { maximumFractionDigits: 1 })));
+    if (notes.length) kids.push(el('div', { 'class': 'rp-notes', style: 'flex-basis:100%;text-align:center;font-size:11.5px;color:var(--faint);margin-top:2px', text: notes.join(' · ') }));
+    box.replaceChildren.apply(box, kids);
+  }
+  function localNote() {
+    if (!LS) return ['', false];
+    if (LS.error) return [I18N.en['rp_err_' + LS.error] ? t('rp_err_' + LS.error) : String(LS.error), true];
+    if (LS.buffering && LS.retry) return [t('rp_retry', LS.retry), true];
+    if (LS.buffering) return [t('rp_buffering'), false];
+    return ['', false];
+  }
+  function renderLocal() {
+    markCurrent();
+    renderMiniRemote();
+    renderNowRemote();
+    drawLocalLive();
+    var a = LS && LS.item && ALBUMS[LS.item.album];
+    if (a && /^#\/?(home|library|search|)?$/.test(location.hash)) { /* the page colours stay those of what is shown */ }
+  }
+  function drawLocalLive() {
+    var d = LS && +LS.duration || 0, pos = localPos();
+    drawMini(pos, d);
+    if (RNP && !seeking) { RNP.elapsed.textContent = fmtTime(pos); RNP.total.textContent = d ? fmtTime(d) : ''; RNP.range.max = String(d || 1); RNP.range.value = String(pos); RNP.range.style.setProperty('--p', (d ? pos / d * 100 : 0) + '%'); }
+    var on = !!(LS && LS.state === 'playing');
+    Array.prototype.forEach.call(document.querySelectorAll('[data-ltoggle]'), function (b) { b.replaceChildren(svgIcon(on ? 'pause' : 'play')); });
+  }
+  setInterval(function () { if (REMOTE && localActive() && !document.hidden && LS.state === 'playing') drawLocalLive(); }, 500);
+  function renderMiniRemote() {
+    var m = $('mini'), act = localActive();
+    m.hidden = !act;
+    if (!act) { m.removeAttribute('data-key'); return; }
+    var it = LS.item, a = ALBUMS[it.album];
+    var key = [it.album, it.key, it.title].join('|');
+    if (m.getAttribute('data-key') === key) return;
+    m.setAttribute('data-key', key);
+    m.textContent = '';
+    var open = function (e) { e.stopPropagation(); location.hash = '#/now'; };
+    var btn = function (icon, label, fn, cls) { return el('button', { 'class': 'm-btn' + (cls ? ' ' + cls : ''), type: 'button', 'aria-label': label, title: label, onclick: function (e) { e.stopPropagation(); fn(); } }, [svgIcon(icon)]); };
+    var toggle = function (cls) { var b = btn('play', t('play_pause'), function () { localCall('toggle'); }, cls); b.setAttribute('data-ltoggle', '1'); return b; };
+    m.append(
+      el('div', { onclick: open }, [a ? coverEl(a.id, a.title, 300) : el('div', { 'class': 'cv' }, [el('span', { 'class': 'ini', text: '♪' })])]),
+      el('div', { 'class': 'm-text', onclick: open }, [el('div', { 'class': 'm-title', text: it.title }), el('div', { 'class': 'm-sub', text: [it.artist, it.albumTitle].filter(Boolean).join(' · ') })]),
+      el('div', { 'class': 'm-wide m-center' }, [
+        el('div', { 'class': 'm-transport' }, [btn('stop', t('stop'), function () { localCall('stop'); }, 'stop'), btn('prev', t('prev'), function () { localCall('prev'); }), toggle('big'), btn('next', t('next'), function () { localCall('next'); })]),
+        el('div', { 'class': 'm-seek mono' }, [el('span', { id: 'm-pos' }), el('span', { 'class': 'bar' }, [el('i', { id: 'm-bar' })]), el('span', { id: 'm-dur' })])
+      ]),
+      el('span', { 'class': 'm-narrow' }, [toggle('')]),
+      el('span', { 'class': 'm-narrow' }, [btn('next', t('next'), function () { localCall('next'); })]),
+      el('div', { 'class': 'm-prog' }, [el('i', { id: 'm-prog-i' })])
+    );
+    m.onclick = function () { if (window.matchMedia('(max-width: 979px)').matches) location.hash = '#/now'; };
+  }
+  function viewNowRemote(main) {
+    setTitle(t('now_playing'));
+    var R = RNP = {
+      cover: el('div', { 'class': 'np-cover' }), title: el('h1', { 'class': 'np-title display' }), sub: el('div', { 'class': 'np-sub' }),
+      path: el('div', { 'class': 'sigpath', id: 'rp-path' }), note: el('div', { 'class': 'rp-note' }),
+      range: el('input', { type: 'range', min: '0', max: '1', step: 'any', value: '0', 'aria-label': t('seek') }),
+      elapsed: el('span', { text: '0:00' }), total: el('span', { text: '' }),
+      toggle: el('button', { 'class': 't-btn t-main', type: 'button', 'aria-label': t('play_pause'), 'data-ltoggle': '1', onclick: function () { localCall('toggle'); } }, [svgIcon('play')]),
+      empty: el('div', { 'class': 'empty', text: t('rp_nothing') }), coverKey: null
+    };
+    R.range.addEventListener('input', function () { seeking = true; R.elapsed.textContent = fmtTime(+R.range.value); R.range.style.setProperty('--p', (+R.range.value / Math.max(1, +R.range.max) * 100) + '%'); });
+    R.range.addEventListener('change', function () { localCall('seek', +R.range.value); setTimeout(function () { seeking = false; }, 600); });
+    var info = el('div', { 'class': 'np' }, [R.title, R.sub, R.path,
+      el('div', { 'class': 'np-seek' }, [R.range, el('div', { 'class': 'np-times mono' }, [R.elapsed, R.total])]),
+      el('div', { 'class': 'np-transport' }, [
+        el('button', { 'class': 't-btn t-side', type: 'button', 'aria-label': t('stop'), title: t('stop'), onclick: function () { localCall('stop'); } }, [svgIcon('stop', 'M5 5h14v14H5z')]),
+        el('button', { 'class': 't-btn', type: 'button', 'aria-label': t('prev'), onclick: function () { localCall('prev'); } }, [svgIcon('prev')]), R.toggle,
+        el('button', { 'class': 't-btn', type: 'button', 'aria-label': t('next'), onclick: function () { localCall('next'); } }, [svgIcon('next')]),
+        el('span', { 'class': 't-btn t-side', 'aria-hidden': 'true' })]),
+      R.note]);
+    R.body = el('div', {}, [el('div', { 'class': 'np-wrap' }, [el('div', { style: 'display:flex;justify-content:center' }, [R.cover]), info])]);
+    main.append(R.empty, R.body);
+    localPoll();
+    renderNowRemote();
+  }
+  function renderNowRemote() {
+    if (!RNP || !document.body.contains(RNP.body)) { RNP = null; return; }
+    var R = RNP, act = localActive();
+    R.empty.hidden = act; R.body.hidden = !act;
+    if (!act) {
+      if (R.wasActive) { R.wasActive = false; if (history.length > 1) history.back(); else location.hash = '#/'; }      // stopped: back to the page it was started from
+      return;
+    }
+    R.wasActive = true;
+    var it = LS.item, a = ALBUMS[it.album], ck = it.album;
+    setBackdrop(a || null);
+    if (R.coverKey !== ck) { R.coverKey = ck; R.cover.replaceChildren(a ? coverEl(a.id, a.title, 600, { eager: true }) : el('div', { 'class': 'cv' }, [el('span', { 'class': 'ini', text: '♪' })])); }
+    R.title.textContent = it.title;
+    R.sub.replaceChildren.apply(R.sub, [a ? el('a', { href: '#/artist/' + a.artistId, text: it.artist || a.artist }) : document.createTextNode(it.artist || ''), document.createTextNode(' — '),
+      a ? el('a', { href: '#/album/' + a.id, text: it.albumTitle || a.title }) : document.createTextNode(it.albumTitle || '')]);
+    sigPath(R.path, LS.signal);
+    var n = localNote(); R.note.textContent = n[0]; R.note.classList.toggle('err', n[1]);
+    R.range.disabled = !(+LS.duration);
+  }
+
   // ---------------------------------------------------------------- player status (mini-player, player bar)
   var pollTimer, lastStatus = null;
   // The mini player's progress: from the last status, moved on smoothly while playing (as the playing screen's bar)
@@ -7924,6 +8725,7 @@ details.su-dbg .su-copy { margin: 6px 12px 12px; height: 30px; padding: 0 12px; 
     if (was !== now && /^#\/?(home|library|search|remote|tidal)?$/.test(location.hash)) ambient();
   }
   function poll() {
+    if (REMOTE) { localPoll(); return; }
     clearTimeout(pollTimer);
     if (document.hidden) return;
     api('status').then(renderNow).catch(function () { renderNow(null); }).then(function () {
@@ -7933,7 +8735,8 @@ details.su-dbg .su-copy { margin: 6px 12px 12px; height: 30px; padding: 0 12px; 
   }
   document.addEventListener('visibilitychange', function () { if (!document.hidden) poll(); });
 
-  loadTidal();
+  if (!REMOTE) loadTidal();
+  if (REMOTE) setReach(true);
   renderShell();
   route();
   (function () {

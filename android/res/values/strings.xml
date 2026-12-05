@@ -25,4 +25,16 @@
     <string name="apk_text">Touch to download it (Settings › Updates).</string>
     <string name="patch_title">The OPPO\'s patch could not update itself</string>
     <string name="patch_text">Touch to see what happened (Settings › Updates).</string>
+    <string name="remote_pair_title">Pair this phone?</string>
+    <string name="remote_pair_message">Pair this phone with the OPPO USB Music server %1$s?\n\nServer key fingerprint: %2$s\n\nContinue only if you started this pairing yourself, on your own server.</string>
+    <string name="remote_pair_ok">Pair</string>
+    <string name="remote_cancel">Cancel</string>
+    <string name="remote_unpair_title">Unpair this phone?</string>
+    <string name="remote_unpair_message">It will no longer reach the server away from home.</string>
+    <string name="remote_unpair_ok">Unpair</string>
+    <string name="channel_local">Playback on this phone</string>
+    <string name="remote_unreachable_title">Server unreachable</string>
+    <string name="remote_unreachable_text">The OPPO USB Music server does not answer. Check the connection (Wi-Fi, mobile data, VPN) and that the server is on.</string>
+    <string name="remote_no_endpoint_hint">No Internet address is known yet. Open the app once on your home Wi-Fi.</string>
+    <string name="remote_retry">Try again</string>
 </resources>

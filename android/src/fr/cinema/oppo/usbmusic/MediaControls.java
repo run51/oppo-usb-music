@@ -111,6 +111,7 @@ final class MediaControls {
      * otherwise. Returns true when it plays or is paused.
      */
     boolean apply(String serverBase, String json) {
+        if (LocalPlayer.active()) { hide(); return false; }      // the phone plays: the OPPO's session stays out of the way
         JSONObject s;
         try { s = new JSONObject(json); } catch (Exception e) { return false; }
         String state = s.optBoolean("reachable", false) ? str(s, "state").toUpperCase(Locale.ROOT) : "";
