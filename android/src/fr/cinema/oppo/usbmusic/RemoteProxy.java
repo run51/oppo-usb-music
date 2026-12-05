@@ -283,7 +283,7 @@ final class RemoteProxy {
             return new WebResourceResponse(b.length > 3 && (b[0] & 255) == 0x89 ? "image/png" : "image/jpeg", null, 200, "OK", h, new ByteArrayInputStream(b));
         }
         if ("/api/library".equals(path)) return json(200, "OK", OfflineStore.syntheticLibrary(c));
-        if ("/api/favorites".equals(path) || "/api/history".equals(path) || "/api/folders".equals(path) || "/api/playlists".equals(path)) return json(200, "OK", "[]");
+        if ("/api/favorites".equals(path) || "/api/later".equals(path) || "/api/history".equals(path) || "/api/folders".equals(path) || "/api/playlists".equals(path)) return json(200, "OK", "[]");
         if ("/api/tracks".equals(path)) return json(200, "OK", "{\"tracks\":[]}");
         return null;
     }

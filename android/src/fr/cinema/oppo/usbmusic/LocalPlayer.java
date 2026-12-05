@@ -26,6 +26,7 @@ import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
 
+import javax.net.ssl.HttpsURLConnection;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -1190,6 +1191,7 @@ final class LocalPlayer {
             if (!errorNote.isEmpty() && "station_refused".equals(error)) o.put("errorNote", errorNote);
             o.put("session", active).put("repeat", QueueOps.repeatName(repeat)).put("qv", qv);
             if (!radioSeed.isEmpty()) o.put("radio", true);
+            if (has && it.station() && !onAir.isEmpty() && stationKey(it).equals(onAirFor)) o.put("onAir", onAir);
             if (tries > 0 && buffering) o.put("retry", tries);
             if (has) {
                 JSONObject sig = new JSONObject();
@@ -1265,8 +1267,58 @@ final class LocalPlayer {
         try { return t.get(1500, java.util.concurrent.TimeUnit.MILLISECONDS); } catch (Exception e) { return lastJson; }
     }
 
+    // ---------------------------------------------------------------- the title on air (stations)
+
+    private static final long ON_AIR_MS = 20000, ON_AIR_FIRST_MS = 3000;
+    private String onAir = "", onAirFor = "";      // the title the station says is on air, and the station (id|address) it was read for
+    private boolean onAirTicking;
+
+    private static String stationKey(Item it) { return it.sid + "|" + it.url; }
+
+    /** The station being played right now (the title is only asked for while it sounds), else null. */
+    private Item onAirItem() { return active && wantPlay && !queue.isEmpty() && index < queue.size() && queue.get(index).station() ? queue.get(index) : null; }
+
+    /** Starts asking for the on-air title when a station plays (from publish). A station that sends none changes nothing. */
+    private void onAirCheck() {
+        if (onAirTicking || onAirItem() == null) return;
+        onAirTicking = true;
+        onAirTick(ON_AIR_FIRST_MS);
+    }
+
+    private void onAirTick(long delay) {
+        MAIN.postDelayed(() -> guarded("on air", () -> {
+            final Item it = onAirItem();
+            if (it == null) { onAirTicking = false; return; }
+            final String key = stationKey(it);
+            final boolean relayed = it.relayed;
+            IO.execute(() -> {
+                String title = "";
+                try {
+                    if (relayed) {               // the server reads it from the relay it runs for this phone
+                        HttpsURLConnection h = RemoteClient.request(ctx, "GET", "/r/v1/radio/title", null, null, 5000, 8000);
+                        byte[] b = RemoteClient.body(h, 4096);
+                        if (h.getResponseCode() == 200) {
+                            JSONObject o = new JSONObject(new String(b, "UTF-8"));
+                            if (it.sid.equals(o.optString("station", ""))) title = o.optString("title", "");
+                        }
+                    } else if (RadioQueue.validStationUrl(it.url)) {
+                        title = IcyTitle.fetch(it.url, 6000);          // the phone looks at the station itself: the server is not involved
+                    }
+                } catch (Throwable ignored) { /* no title this time */ }
+                final String got = title == null ? "" : title;
+                MAIN.post(() -> guarded("on air", () -> {
+                    if (!key.equals(onAirFor)) { onAir = ""; onAirFor = key; }
+                    Item now = onAirItem();
+                    if (now != null && key.equals(stationKey(now)) && !got.equals(onAir)) { onAir = got; publish(true); }
+                    if (onAirItem() != null) onAirTick(ON_AIR_MS); else onAirTicking = false;
+                }));
+            });
+        }), delay);
+    }
+
     private void publish(boolean push) {
         lastJson = snapshot();
+        onAirCheck();
         updateSession();
         Listener l = listener;
         if (l != null) { try { l.onState(lastJson); } catch (Throwable e) { Diag.error("listener", e); } }
@@ -1325,10 +1377,11 @@ final class LocalPlayer {
         if (!active || queue.isEmpty() || index >= queue.size()) return;
         ensureSession();
         Item it = queue.get(index);
+        boolean onAirNow = it.station() && !onAir.isEmpty() && stationKey(it).equals(onAirFor);        // a station: the title on air first, the station under it
         MediaMetadata.Builder md = new MediaMetadata.Builder()
-                .putString(MediaMetadata.METADATA_KEY_TITLE, it.title)
-                .putString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE, it.title)
-                .putString(MediaMetadata.METADATA_KEY_ARTIST, it.artist)
+                .putString(MediaMetadata.METADATA_KEY_TITLE, onAirNow ? onAir : it.title)
+                .putString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE, onAirNow ? onAir : it.title)
+                .putString(MediaMetadata.METADATA_KEY_ARTIST, onAirNow ? it.title : it.artist)
                 .putString(MediaMetadata.METADATA_KEY_ALBUM, it.albumTitle);
         long dur = durationMs();
         if (dur > 0) md.putLong(MediaMetadata.METADATA_KEY_DURATION, dur);

@@ -315,6 +315,28 @@ final class OfflineStore {
         return out;
     }
 
+    /** The downloaded albums as library entries (the fields the page's tiles use), in order of first download: the page shows
+     *  these when its library does not know an album it holds (renamed or removed on the server, library not loaded). */
+    static synchronized String albumsInfo(Context c) {
+        load(c);
+        JSONArray out = new JSONArray();
+        try {
+            List<String> seen = new ArrayList<>();
+            for (Entry e : tracks) {
+                if (seen.contains(e.album)) continue;
+                seen.add(e.album);
+                String js = albumJson(c, e.album);
+                if (js == null) continue;
+                JSONObject a = new JSONObject(js), s = new JSONObject();
+                for (String k : new String[] { "id", "artist", "artistId", "title", "year", "tags", "format", "channels", "layouts", "added", "genre", "hires", "dr", "composers", "cover", "n" })
+                    if (a.has(k)) s.put(k, a.get(k));
+                s.put("inFolder", true).put("count", a.optInt("n"));
+                out.put(s);
+            }
+        } catch (Exception ignored) { /* as far as it went */ }
+        return out.toString();
+    }
+
     /** The library the page shows when the server cannot be reached and no copy of it exists: the downloaded albums only. */
     static synchronized String syntheticLibrary(Context c) {
         load(c);

@@ -256,6 +256,15 @@ class SmartTests(DownloadBase):
     def smart(self, budget, q="cd", extra=""):
         return self.jget("/r/v1/smart?budget=%d&q=%s%s" % (budget, q, extra))
 
+    def test_listen_later_comes_after_recent_and_before_discoveries(self):
+        S.FAVORITES.items, S.HISTORY.items = [], [{"album": self.one, "at": int(time.time()) - 50}]
+        S.LATER.items = [{"album": self.disc, "at": 2}, {"album": self.plain, "at": 1}]
+        try:
+            got = [(a["album"], a["reason"]) for a in self.smart(10 ** 10, extra="&sources=favorite,recent,later")["albums"]]
+            self.assertEqual(got, [(self.one, "recent"), (self.disc, "later"), (self.plain, "later")])
+        finally:
+            S.LATER.items = []
+
     def test_order_favourites_then_recent_and_budget_respected(self):
         S.FAVORITES.items = [self.plain]
         now = int(time.time())

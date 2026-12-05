@@ -176,7 +176,7 @@ final class RemoteClient {
         drop();
         RemoteProxy.clear(c);
         PlayedLog.clear(c);                                           // nothing of this server's history stays on the phone
-        FavoriteLog.clear(c);
+        FavoriteLog.FAVORITES.clear(c); FavoriteLog.LATER.clear(c);
     }
 
     private static void deleteKey(String alias) {
@@ -247,7 +247,7 @@ final class RemoteClient {
             drop();
             RemoteProxy.clear(c);                                       // nothing cached from another server
             PlayedLog.clear(c);
-            FavoriteLog.clear(c);
+            FavoriteLog.FAVORITES.clear(c); FavoriteLog.LATER.clear(c);
             return name;
         } catch (Exception e) {
             deleteKey(alias);                                           // the previous pairing, if any, is untouched

@@ -267,7 +267,7 @@ public class MainActivity extends Activity {
         errorShown = false;
         load(path);
         if (first && "home".equals(target)) watchUpdates();
-        if ("remote".equals(target)) { PlayedLog.flush(getApplicationContext()); FavoriteLog.flush(getApplicationContext()); }
+        if ("remote".equals(target)) { PlayedLog.flush(getApplicationContext()); FavoriteLog.FAVORITES.flush(getApplicationContext()); FavoriteLog.LATER.flush(getApplicationContext()); }
     }
 
     @Override
@@ -609,13 +609,37 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public boolean favorite(String album, boolean on) {
             if (!"remote".equals(mode) || album == null) return false;
-            try { return FavoriteLog.add(MainActivity.this, album, on); } catch (Throwable e) { Diag.error("favorite", e); return false; }
+            try { return FavoriteLog.FAVORITES.add(MainActivity.this, album, on); } catch (Throwable e) { Diag.error("favorite", e); return false; }
         }
 
         /** Remote mode: the choices the server has not taken yet, {"<album>":true|false}, to lay over its favourites list. */
         @JavascriptInterface
         public String favoritePending() {
-            try { return FavoriteLog.pendingJson(MainActivity.this); } catch (Throwable e) { return "{}"; }
+            try { return FavoriteLog.FAVORITES.pendingJson(MainActivity.this); } catch (Throwable e) { return "{}"; }
+        }
+
+        /** Remote mode: "Listen later" on an album. Kept and sent to the server like the heart; false when it cannot be kept. */
+        @JavascriptInterface
+        public boolean later(String album, boolean on) {
+            if (!"remote".equals(mode) || album == null) return false;
+            try { return FavoriteLog.LATER.add(MainActivity.this, album, on); } catch (Throwable e) { Diag.error("later", e); return false; }
+        }
+
+        /** Remote mode: the Listen later choices the server has not taken yet, {"<album>":true|false}. */
+        @JavascriptInterface
+        public String laterPending() {
+            try { return FavoriteLog.LATER.pendingJson(MainActivity.this); } catch (Throwable e) { return "{}"; }
+        }
+
+        /** Whether the home page shows its "Listen later" row (a setting of this phone; on by default). */
+        @JavascriptInterface
+        public boolean homeLater() {
+            return getSharedPreferences("ui", MODE_PRIVATE).getBoolean("homeLater", true);
+        }
+
+        @JavascriptInterface
+        public void setHomeLater(boolean on) {
+            getSharedPreferences("ui", MODE_PRIVATE).edit().putBoolean("homeLater", on).apply();
         }
 
         /** Remote mode: plays a queue on this phone: {"items":[{album,key,title,artist,albumTitle,cover,duration,mode,source}],"index":n}. */
@@ -736,6 +760,18 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String downloadState(String album) {
             return Downloads.stateJson(MainActivity.this, album);
+        }
+
+        /** Saves {quality?, wifiOnly?, smart?} (Settings > This phone > Downloads; levels as in downloadState); returns downloadState. */
+        @JavascriptInterface
+        public String setDownloadSettings(final String json) {
+            return Downloads.saveSettings(MainActivity.this, json, "");
+        }
+
+        /** [{id, title, artist, ...}]: the downloaded albums as library entries, for those the server's library does not list. Works with no server. */
+        @JavascriptInterface
+        public String downloadedAlbums() {
+            try { return OfflineStore.albumsInfo(MainActivity.this); } catch (Throwable e) { return "[]"; }
         }
 
         /** {albums:{id:{origin,n,bytes}}, keys:{id:["f:1","d0:2"]}}: every downloaded album and track in one call, to badge tiles and rows. Works with no server. */

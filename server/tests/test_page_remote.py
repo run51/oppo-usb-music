@@ -50,12 +50,14 @@ FOLDERS = {"folders": [{"dir": "", "album": A3}, {"dir": "Jazz/Miles/Kind of Blu
 STUB = r"""
 <script>
 (function () {
-  window.__fav = []; window.__pending = %PENDING%; window.__calls = []; window.__local = { state: 'idle' };
+  window.__dlset = { quality: 'cd', wifiOnly: true, smart: false }; window.__dlInfo = []; window.__dlActive = undefined;
+  window.__pb = { auto: true, wifi: 'orig', mobile: 'balanced', levels: ['orig', 'hires96', 'cd', 'balanced', 'bandwidth'], network: 'wifi', ceiling: 'orig', using: 'orig', steps: 0, reason: '' };
+  window.__later = []; window.__laterPending = {}; window.__homeLater = true; window.__fav = []; window.__pending = %PENDING%; window.__calls = []; window.__local = { state: 'idle' };
   window.__dl = { tracks: { 'aaaaaaaaaaa2': { 'f:1': 'smart' } }, albums: { 'aaaaaaaaaaa2': { origin: 'smart', n: 1, bytes: 1000 } } };
   window.__queue = { index: 0, repeat: 'off', qv: 1, items: [{ album: 'aaaaaaaaaaa1', key: 'f:1', title: 'One', artist: 'Miles', albumTitle: 'Kind of Blue', duration: 201 },
     { album: 'aaaaaaaaaaa1', key: 'f:2', title: 'Two', artist: 'Miles', albumTitle: 'Kind of Blue', duration: 202 }] };
   window.OppoMusic = {
-    mode: function () { return 'remote'; }, version: function () { return '1.0'; },
+    mode: function () { return location.search.indexOf('home') >= 0 ? 'local' : 'remote'; }, version: function () { return '1.0'; },
     remoteState: function () { return JSON.stringify({ paired: true, server: 'test:8099' }); },
     remoteHello: function () { setTimeout(function () { window.onRemoteHello && window.onRemoteHello(JSON.stringify({ ok: true, ms: 12, server: { name: 'Test server', version: '1.0.28-test' } })); }, 50); }, diagInfo: function () { return JSON.stringify({ mode: 'remote' }); },
     localState: function () { return JSON.stringify(window.__local); },
@@ -73,13 +75,23 @@ NEW_API = """queueAdd: function (j, where) { window.__calls.push(['queueAdd', wh
     download: function (a, k) { window.__calls.push(['download', a, k]); var d = window.__dl; d.tracks[a] = d.tracks[a] || {}; d.tracks[a][k || 'f:1'] = 'manual'; d.albums[a] = { origin: 'manual', n: 1, bytes: 1000 }; },
     downloadRemove: function (a, k) { window.__calls.push(['downloadRemove', a, k]); var d = window.__dl; if (k) delete d.tracks[a][k]; else delete d.tracks[a]; if (!d.tracks[a] || !Object.keys(d.tracks[a]).length) delete d.albums[a]; },
     downloadKeep: function (a) { window.__calls.push(['downloadKeep', a]); var d = window.__dl; Object.keys(d.tracks[a] || {}).forEach(function (k) { d.tracks[a][k] = 'manual'; }); if (d.albums[a]) d.albums[a].origin = 'manual'; },
-    downloadState: function (a) { var d = window.__dl; return JSON.stringify(a ? { tracks: d.tracks[a] || {}, queue: [], used: 5e8, limit: 8e9 } : { albums: d.albums, queue: [], used: 5e8, limit: 8e9 }); },
+    downloadState: function (a) { var d = window.__dl, base = { queue: [], used: 5e8, limit: 8e9, free: 2e10, quality: window.__dlset.quality, wifiOnly: window.__dlset.wifiOnly, smart: window.__dlset.smart, levels: ['orig', 'cd', 'balanced', 'bandwidth', 'hires96'], active: window.__dlActive };
+      return JSON.stringify(Object.assign(base, a ? { tracks: d.tracks[a] || {} } : { albums: d.albums })); },
+    setDownloadSettings: function (j) { var o = JSON.parse(j); window.__calls.push(['setDownloadSettings', o]); Object.assign(window.__dlset, o); return OppoMusic.downloadState(''); },
+    downloadedAlbums: function () { return JSON.stringify(window.__dlInfo); },
+    copyDiag: function () { window.__calls.push(['copyDiag']); },
+    playbackSettings: function () { return JSON.stringify(window.__pb); },
+    setPlayback: function (j) { var o = JSON.parse(j); window.__calls.push(['setPlayback', o]); Object.assign(window.__pb, o); return JSON.stringify(window.__pb); },
     openDownloads: function () { window.__calls.push(['openDownloads']); },
-    appInfo: function () { return JSON.stringify({ name: '1.0.7-beta', code: 11 }); },
+    appInfo: function () { return JSON.stringify({ name: '1.0.9-beta', code: 13 }); },
     downloadedMap: function () { var d = window.__dl, keys = {}; Object.keys(d.tracks).forEach(function (a) { keys[a] = Object.keys(d.tracks[a]); }); return JSON.stringify({ albums: d.albums, keys: keys }); },
     deviceId: function () { return 'dddddddddddddddd'; },"""
 FAV_API = """favorite: function (a, on) { window.__fav.push([a, on]); return true; },
-    favoritePending: function () { return JSON.stringify(window.__pending); },"""
+    favoritePending: function () { return JSON.stringify(window.__pending); },
+    later: function (a, on) { window.__later.push([a, on]); window.__laterPending[a] = !!on; return true; },
+    laterPending: function () { return JSON.stringify(window.__laterPending); },
+    homeLater: function () { return window.__homeLater; },
+    setHomeLater: function (on) { window.__homeLater = !!on; },"""
 
 CHECKS = r"""
 <script>
@@ -100,6 +112,20 @@ window.addEventListener('load', function () {
       out.favAfter = q('[data-fav-album]') && q('[data-fav-album]').getAttribute('aria-pressed');
       out.sent = window.__fav.slice();
       out.toast = text('#toast');
+      // Listen later: the clock on the album page, the home row, the switch
+      out.laterBtn = !!q('[data-later-album]');
+      out.laterBefore = q('[data-later-album]') && q('[data-later-album]').getAttribute('aria-pressed');
+      click('[data-later-album]'); await wait(200);
+      out.laterAfter = q('[data-later-album]') && q('[data-later-album]').getAttribute('aria-pressed');
+      out.laterSent = window.__later.slice();
+      out.laterToast = text('#toast');
+      location.hash = '#/home'; await wait(500);
+      out.laterShelf = Array.prototype.map.call(document.querySelectorAll('.sec'), function (s) { return text('#' + (s.id || 'x')) || s.querySelector('h2').textContent + ':' + Array.prototype.map.call(s.querySelectorAll('.acard .t'), function (n) { return n.textContent; }).join('|'); })
+        .filter(function (x) { return /^(Listen later|À écouter plus tard):/.test(x); });
+      out.laterMark = document.querySelectorAll('.later-mark').length;
+      window.__homeLater = false; location.hash = '#/library'; await wait(200); location.hash = '#/home'; await wait(400);
+      out.laterShelfOff = document.querySelectorAll('.later-mark').length;
+      window.__homeLater = true;
       // library: folders
       location.hash = '#/library'; await wait(400);
       out.tabs = Array.prototype.map.call(document.querySelectorAll('[role=tab]'), function (b) { return b.firstChild.textContent; });
@@ -233,12 +259,34 @@ window.addEventListener('load', function () {
       setLocal(Object.assign({}, ACTIVE, { item: Object.assign({}, ACTIVE.item, { album: 'aaaaaaaaaaa3', key: 'd1:1', title: 'Other disc' }), qv: 2 })); await wait(700);
       out.discPos = text('[data-np-pos]');
       // settings: language, versions, downloads
-      location.hash = '#/settings'; await wait(900);
+      location.hash = '#/settings/general'; await wait(900);
       out.langButtons = Array.prototype.map.call(document.querySelectorAll('#s-language button'), function (b) { return b.textContent; });
+      location.hash = '#/settings/phone'; await wait(300);
       out.appVersion = text('#s-ph-aver'); out.serverVersion = text('#s-ph-sver');
-      out.dlSummary = text('#s-ph-downloads .help');
+      out.dlSummary = text('#s-ph-dl-open .t2');
+      out.setGroups = Array.prototype.map.call(document.querySelectorAll('#s-phone .sgroup > h3'), function (n) { return n.textContent; });
+      out.setRows = Array.prototype.map.call(document.querySelectorAll('#s-ph-downloads .srow'), function (n) { return [n.id, text('#' + n.id + ' .t1'), (n.querySelector('.val') || {}).textContent || '', n.getAttribute('aria-checked')]; });
+      out.homeRowBefore = q('#s-ph-later').getAttribute('aria-checked'); out.homeRowText = text('#s-ph-later .t1');
+      click('#s-ph-later'); await wait(100);
+      out.homeRowAfter = q('#s-ph-later').getAttribute('aria-checked'); out.homeStored = window.__homeLater; window.__homeLater = true;
+      out.pairedRow = text('#s-ph-state .t1'); out.pairedHello = text('#s-ph-hello');
+      out.addr = text('#s-ph-addr'); out.mode = text('#s-ph-mode');
+      out.advClosed = !q('#s-ph-adv').open;
+      click('#s-ph-dl-wifi'); await wait(100);
+      out.wifiOnlyAfter = q('#s-ph-dl-wifi').getAttribute('aria-checked');
+      click('#s-ph-dl-q'); await wait(150);
+      out.dlSheet = Array.prototype.map.call(document.querySelectorAll('.pick-sheet .pick-it'), function (b) { return [b.getAttribute('data-pick'), b.getAttribute('aria-checked')]; });
+      out.dlSheetTitle = text('.pick-sheet h3');
+      click('.pick-sheet .pick-it[data-pick="balanced"]'); await wait(150);
+      out.dlQuality = text('#s-ph-dl-q .val');
+      out.smartRow = text('#s-ph-dl-smart .val') + ' | ' + text('#s-ph-dl-smart .t2');
+      click('#s-ph-dl-smart'); await wait(100);
+      out.openSmart = calls('openDownloads').length;
       click('#s-ph-dl-open'); await wait(100);
       out.openDl = calls('openDownloads').length;
+      out.setCalls = calls('setDownloadSettings').slice();
+      click('#s-ph-diag-copy'); out.copied = calls('copyDiag').length;
+
       // with no server: albums that are not on the phone are dimmed
       setLocal({ state: 'idle' });
       document.documentElement.classList.add('offline');
@@ -300,6 +348,11 @@ window.addEventListener('load', function () {
       out.livePos = text('[data-np-pos]');
       out.liveSig = Array.prototype.map.call(document.querySelectorAll('#rp-path .step'), function (n) { return [n.querySelector('small').textContent, n.querySelector('b').textContent]; });
       out.liveLyrics = shown('.lyrics');
+      out.noTitle = [text('.np-title'), text('.np-sub'), text('#mini .m-title'), text('#mini .m-sub')];
+      setLocal(Object.assign({}, LIVE, { onAir: 'Bill Evans - Waltz for Debby', qv: 5.5 })); await wait(500);
+      out.onAir = [text('.np-title'), text('.np-sub'), text('#mini .m-title'), text('#mini .m-sub')];
+      setLocal(LIVE); await wait(400);
+      out.onAirGone = [text('.np-title'), text('.np-sub')];
       setLocal(Object.assign({}, LIVE, { error: 'station_format', state: 'paused', qv: 6 })); await wait(600);
       out.liveErr = text('.rp-note');
       setLocal(Object.assign({}, LIVE, { error: 'network', state: 'paused', qv: 7, signal: { format: 'MP3', delivered: 'direct' }, item: Object.assign({}, LIVE.item, { codec: 'mp3', relay: false }) })); await wait(600);
@@ -333,7 +386,93 @@ window.addEventListener('load', function () {
 </script>
 """
 
-STATE = {"favs": [A1], "pending": {}, "bridge": True, "hits": {}}
+NARROW = r"""
+<script>
+window.addEventListener('load', function () {
+  var out = {}, q = function (s) { return document.querySelector(s); };
+  function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  function text(s) { var n = q(s); return n ? n.textContent.replace(/\s+/g, ' ').trim() : null; }
+  function hrefs() { return Array.prototype.map.call(document.querySelectorAll('main .acard'), function (a) { return a.getAttribute('href'); }).sort(); }
+  function titles() { return Array.prototype.map.call(document.querySelectorAll('main .acard .t'), function (a) { return a.textContent; }).sort(); }
+  function fits() { return document.documentElement.scrollWidth <= window.innerWidth; }
+  (async function () {
+    try {
+      await wait(500);
+      out.width = window.innerWidth;
+      // the Downloaded tab: the title and the button never overlap on a narrow phone
+      location.hash = '#/downloaded'; await wait(700);
+      var h = q('.rc-head h1').getBoundingClientRect(), b = q('.rc-head .btn').getBoundingClientRect();
+      out.noOverlap = h.bottom <= b.top + 1 || h.right <= b.left + 1;
+      out.titleFits = q('.rc-head h1').scrollWidth <= q('.rc-head h1').clientWidth + 1;
+      out.headFits = fits();
+      out.first = hrefs();
+      // a download that finishes shows up without leaving the tab (a single track makes the album appear)
+      window.__dl.albums['aaaaaaaaaaa1'] = { origin: 'manual', n: 1, bytes: 5e6 }; window.__dl.tracks['aaaaaaaaaaa1'] = { 'f:1': 'manual' };
+      await wait(3500);
+      out.afterDownload = hrefs();
+      // held by the app but unknown to the server's library: the app's own copy of its tags
+      window.__dl.albums['cccccccccccc'] = { origin: 'manual', n: 2, bytes: 1000 }; window.__dl.tracks['cccccccccccc'] = { 'f:1': 'manual', 'f:2': 'manual' };
+      window.__dlInfo = [{ id: 'cccccccccccc', artist: 'Phone Only', artistId: null, title: 'Only here', year: 2001, tags: [], format: 'FLAC', channels: 2, layouts: ['2.0'], added: 1, genre: '', hires: false, dr: null, composers: [], cover: false, n: 2, inFolder: true, count: 2 }];
+      await wait(3500);
+      out.withInfo = titles();
+      // ... and with an app that cannot say: never "nothing downloaded" when something is held
+      window.__dlInfo = []; window.__dl.albums = { dddddddddddd: { origin: 'manual', n: 2, bytes: 1000 } }; window.__dl.tracks = { dddddddddddd: { 'f:1': 'manual', 'f:2': 'manual' } };
+      location.hash = '#/'; await wait(200); location.hash = '#/downloaded'; await wait(500);
+      out.unlisted = text('[data-dl-none]');
+      window.__dl.albums = {}; window.__dl.tracks = {};
+      await wait(3500);
+      out.none = text('[data-dl-none]');
+      // the album page: the size at the download quality, then the progress, then done
+      location.hash = '#/album/aaaaaaaaaaa3'; await wait(900);
+      out.sizeLine = text('[data-dl-cap]');
+      window.__dlActive = { album: 'aaaaaaaaaaa3', key: 'd0:1', title: 'Disc one', done: 1, total: 2, albumDone: 20971520, albumTotal: 52428800 };
+      await wait(3000);
+      out.progress = text('[data-dl-cap]');
+      out.bar = q('[data-dl-cap] .bar i') && q('[data-dl-cap] .bar i').style.width;
+      // home and settings fit
+      window.__dlActive = undefined;
+      location.hash = '#/'; await wait(800);
+      out.homeFits = fits(); out.phoneCard = text('[data-phone-card]');
+      var pc = q('[data-phone-card]').getBoundingClientRect(); out.cardInside = pc.left >= 0 && pc.right <= window.innerWidth;
+      location.hash = '#/settings'; await wait(800);
+      out.settingsFits = fits();
+      location.hash = '#/settings/phone'; await wait(500);
+      out.phoneFits = fits();
+      var rows = Array.prototype.slice.call(document.querySelectorAll('#s-phone .srow'));
+      out.rowsInside = rows.every(function (r) { var x = r.getBoundingClientRect(); return x.left >= 0 && x.right <= window.innerWidth; });
+    } catch (e) { out.error = String(e && e.stack || e); }
+    var pre = document.createElement('pre'); pre.id = '__result'; pre.textContent = JSON.stringify(out); document.body.appendChild(pre);
+  })();
+});
+</script>
+"""
+
+HOME = r"""
+<script>
+window.addEventListener('load', function () {
+  var out = {}, q = function (s) { return document.querySelector(s); };
+  function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  function text(s) { var n = q(s); return n ? n.textContent.replace(/\s+/g, ' ').trim() : null; }
+  (async function () {
+    try {
+      // (the stub has no real server settings: the server's own part of the page fails after the block is drawn, so look at the block when it appears)
+      new MutationObserver(function () {
+        if (!q('#s-phone') || out.hasBlock) return;
+        out.hasBlock = true;
+        out.groups = Array.prototype.map.call(document.querySelectorAll('#s-phone .sgroup > h3'), function (n) { return n.textContent; });
+        out.mode = text('#s-ph-mode');
+        out.noLanguageInBlock = !q('#s-phone #s-language');
+      }).observe(document.body, { childList: true, subtree: true });
+      await wait(500);
+      location.hash = '#/settings'; await wait(1200);
+    } catch (e) { out.error = String(e && e.stack || e); }
+    var pre = document.createElement('pre'); pre.id = '__result'; pre.textContent = JSON.stringify(out); document.body.appendChild(pre);
+  })();
+});
+</script>
+"""
+
+STATE = {"later": [A1], "favs": [A1], "pending": {}, "bridge": True, "hits": {}, "checks": None, "query": ""}
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -348,8 +487,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 page = f.read()
             stub = (STUB.replace("%PENDING%", json.dumps(STATE["pending"])).replace("%FAVAPI%", FAV_API if STATE["bridge"] else "")
                     .replace("%NEWAPI%", NEW_API if STATE["bridge"] else ""))
-            page = page.replace("<head>", "<head>" + stub, 1).replace("</body>", CHECKS + "</body>", 1)
+            page = page.replace("<head>", "<head>" + stub, 1).replace("</body>", (STATE["checks"] or CHECKS) + "</body>", 1)
             body, ctype = page.encode("utf-8"), "text/html; charset=utf-8"
+        elif re.match(r"^/r/v1/size/[0-9a-f]{12}$", path):
+            body = json.dumps({"album": path.rsplit("/", 1)[1], "level": "cd", "bytes": 52428800, "tracks": []}).encode()
         elif path == "/__reset":
             STATE["hits"] = {}
             body = b"{}"
@@ -361,8 +502,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             body = json.dumps({"playlists": [], "soon": ["listen_later"]}).encode()
         elif path == "/api/favorites":
             body = json.dumps(STATE["favs"]).encode()
+        elif path == "/api/later":
+            body = json.dumps(STATE["later"]).encode()
         elif path == "/api/history":
-            body = b"[]"
+            body = json.dumps(STATE.get("history", [])).encode()
         elif path == "/api/tracks":
             body = json.dumps({"tracks": TRACKS}).encode()
         elif re.match(r"^/api/album/[0-9a-f]{12}$", path):
@@ -393,12 +536,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
-def run_page(httpd, lang):
+def run_page(httpd, lang, width=420, budget=90000):
     STATE["hits"] = {}
     profile = tempfile.mkdtemp(prefix="oum-chrome-")
     r = subprocess.run([CHROME, "--no-sandbox", "--disable-gpu", "--headless", "--user-data-dir=" + profile, "--lang=" + lang, "--accept-lang=" + lang,
-                        "--user-agent=Mozilla/5.0 (Linux; Android 14) OppoMusicAndroid/1.0.9-test", "--window-size=420,900",
-                        "--virtual-time-budget=90000", "--dump-dom", "http://127.0.0.1:%d/" % httpd.server_address[1]],
+                        "--user-agent=Mozilla/5.0 (Linux; Android 14) OppoMusicAndroid/1.0.9-test", "--window-size=%d,900" % width,
+                        "--virtual-time-budget=%d" % budget, "--dump-dom", "http://127.0.0.1:%d/%s" % (httpd.server_address[1], STATE["query"])],
                        capture_output=True, text=True, timeout=120,
                        env=dict(os.environ, **({"LD_LIBRARY_PATH": os.environ["CHROME_LIBS"]} if os.environ.get("CHROME_LIBS") else {})))
     m = re.search(r'<pre id="__result">(.*?)</pre>', r.stdout, re.S)
@@ -439,6 +582,20 @@ class PageTests(unittest.TestCase):
         self.assertEqual(r["toast"], "Add to favourites")
         self.assertEqual(self.fr["toast"], "Ajouter aux favoris")
 
+    def test_listen_later_clock_row_and_pending(self):
+        r = self.en
+        self.assertTrue(r["laterBtn"])
+        self.assertEqual(r["laterBefore"], "false")
+        self.assertEqual(r["laterAfter"], "true")
+        self.assertEqual(r["laterSent"], [[A2, True]])
+        self.assertEqual(r["laterToast"], "Added to Listen later")
+        self.assertEqual(self.fr["laterToast"], "Ajouté à « À écouter plus tard »")
+        self.assertEqual(r["laterShelf"], ["Listen later:Sketches|Kind of Blue"])         # the album just added (still pending in the app) comes first
+        self.assertEqual(self.fr["laterShelf"], ["À écouter plus tard:Sketches|Kind of Blue"])
+        self.assertEqual(r["laterMark"], 2)
+        self.assertEqual(r["laterShelfOff"], 0)                      # the phone's switch hides the row
+        self.assertFalse(self.old_app["laterBtn"])                   # an older app has no clock away from home
+
     def test_pending_choices_win_over_the_server_list(self):
         # A2 is a favourite on the server, but the app holds an undelivered "off" for it
         self.assertEqual(self.en["favBefore"], "false")
@@ -470,8 +627,8 @@ class PageTests(unittest.TestCase):
 
     def test_album_menu_has_what_works_away_from_home(self):
         r = self.en
-        self.assertEqual(r["albumActions"], ["play-btn", "Favourite", "Download", "More actions", "dl-cap"])
-        self.assertEqual(r["albumMenu"], ["play", "next", "end", "fav", "artist", "dl"])          # no "view the album" on its own page
+        self.assertEqual(r["albumActions"], ["play-btn", "Favourite", "Remove from Listen later", "Download", "More actions", "dl-cap"])
+        self.assertEqual(r["albumMenu"], ["play", "next", "end", "fav", "later", "artist", "dl"])          # no "view the album" on its own page
         self.assertEqual(r["albumMenuLabels"][1:3], ["Play next", "Add to the queue"])
         for bad in ("radio", "aradio", "edit", "oppo", "pi", "tidal"):
             self.assertNotIn(bad, r["albumMenu"] + r["trackMenu"] + r["nowMenu"])                # nothing that needs home
@@ -494,7 +651,7 @@ class PageTests(unittest.TestCase):
     def test_album_download_button_toggles_and_shows_badges(self):
         r = self.en
         self.assertEqual(r["dlBtnBefore"], "true")
-        self.assertIn("Downloaded (1)", r["dlCaptionBefore"])
+        self.assertEqual(r["dlCaptionBefore"], "Downloaded · available offline · 1 KB")
         self.assertEqual(r["dlRemoved"], [["downloadRemove", A1, ""]])
         self.assertEqual(r["dlBtnAfter"], "false")
         self.assertEqual(r["dlBadgesAfter"], [None, None])
@@ -563,10 +720,38 @@ class PageTests(unittest.TestCase):
         r = self.en
         self.assertEqual(r["langButtons"], ["Automatic", "Français", "English"])
         self.assertEqual(self.fr["langButtons"][0], "Automatique")
-        self.assertEqual(r["appVersion"], "1.0.7-beta")
+        self.assertEqual(r["appVersion"], "1.0.9-beta")
         self.assertEqual(r["serverVersion"], "1.0.28-test")
         self.assertIn("used of", r["dlSummary"])
-        self.assertEqual(r["openDl"], 1)
+        self.assertEqual(r["openDl"], 2)                                                # (the smart downloads row, then the storage row)
+        self.assertEqual(r["openSmart"], 1)
+
+    def test_settings_this_phone_cards(self):
+        r = self.en
+        self.assertEqual(r["setGroups"], ["Playback", "Downloads", "Home", "Remote access"])
+        self.assertEqual(self.fr["setGroups"], ["Lecture", "Téléchargements", "Accueil", "Accès à distance"])
+        self.assertEqual((r["homeRowBefore"], r["homeRowAfter"], r["homeStored"]), ("true", "false", False))
+        self.assertEqual(r["homeRowText"], "Show “Listen later” on the home page")
+        self.assertEqual(self.fr["homeRowText"], "Afficher « À écouter plus tard » sur l’accueil")
+        self.assertEqual([x[:2] for x in r["setRows"]], [["s-ph-dl-wifi", "Download on Wi-Fi only"], ["s-ph-dl-q", "Download quality"], ["s-ph-dl-smart", "Smart downloads"], ["s-ph-dl-open", "Storage"]])
+        self.assertEqual(r["setRows"][0][3], "true")                                    # Wi-Fi only is on by default
+        self.assertEqual(r["setRows"][1][2], "CD quality")
+        self.assertEqual(r["smartRow"], "Configure | Off · Keep a selection of albums up to date")
+        self.assertEqual(r["pairedRow"], "Paired with Test server")                     # the name the server gave in its hello
+        self.assertIn("Encrypted connection OK", r["pairedHello"])
+        self.assertEqual(r["addr"], "test:8099")                                        # the address is under Advanced
+        self.assertEqual(r["mode"], "Away from home (encrypted connection)")
+        self.assertTrue(r["advClosed"])
+        self.assertEqual(r["copied"], 1)
+
+    def test_download_settings_are_saved_through_the_bridge(self):
+        r = self.en
+        self.assertEqual(r["wifiOnlyAfter"], "false")
+        self.assertEqual(r["dlSheet"], [["orig", "false"], ["cd", "true"], ["balanced", "false"], ["bandwidth", "false"], ["hires96", "false"]])
+        self.assertEqual(r["dlSheetTitle"], "Download quality")
+        self.assertEqual(r["dlQuality"], "Balanced (Opus 320)")
+        self.assertEqual(r["setCalls"], [["setDownloadSettings", {"wifiOnly": False}], ["setDownloadSettings", {"quality": "balanced"}]])
+        self.assertEqual(self.fr["dlSheetTitle"], "Qualité des téléchargements")
 
     def test_offline_dims_albums_that_are_not_downloaded(self):
         r = self.en
@@ -594,6 +779,14 @@ class PageTests(unittest.TestCase):
         self.assertNotEqual(self.en["liveNetErr"], self.en["liveErr"])                          # a network failure is worded apart
         visible = [lab for lab, hidden in self.en["liveTools"] if not hidden]
         self.assertEqual(visible, [])                                                           # no heart, shuffle, repeat, lyrics, queue, menu
+
+    def test_a_station_shows_the_title_on_air_when_it_sends_one(self):
+        for r in (self.en, self.fr):
+            self.assertEqual(r["noTitle"][:2], ["Gold FLAC", "FLAC 16/48 · France"])               # no ICY title: exactly as before
+            self.assertEqual(r["onAir"][:2], ["Bill Evans - Waltz for Debby", "Gold FLAC"])        # the title first, the station under it
+            self.assertEqual(r["onAirGone"], ["Gold FLAC", "FLAC 16/48 · France"])
+            if r["onAir"][2] is not None:                                                         # the mini player says the same
+                self.assertEqual(r["onAir"][2:], ["Bill Evans - Waltz for Debby", "Gold FLAC"])
 
     def test_a_station_item_carries_its_codec_for_the_phones_choice(self):
         with open(INDEX, encoding="utf-8") as f:
@@ -626,7 +819,7 @@ class PageTests(unittest.TestCase):
         r = self.en
         self.assertEqual(r["dlPage"], ["#/album/" + A1, "#/album/" + A2])
         self.assertEqual(r["dlPageCurrent"], ["downloaded"])
-        self.assertEqual(r["dlManage"], 2)                                           # (one call earlier, from the settings button)
+        self.assertEqual(r["dlManage"], 3)                                           # (two calls earlier, from the settings rows)
 
     def test_full_and_partial_badges_on_album_tiles(self):
         r = self.en
@@ -662,6 +855,74 @@ class PageTests(unittest.TestCase):
             page = f.read()
         self.assertIn("var REMOTE_MENU_EXTRA = [];", page)
         self.assertIn("REMOTE_MENU_EXTRA.forEach", page)
+
+
+@unittest.skipUnless(CHROME and os.path.exists(CHROME), "no headless Chromium")
+class NarrowPhoneTests(unittest.TestCase):
+    """A 400 px wide phone: the Downloaded tab, the home card, Settings and the album's download line."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=cls.httpd.serve_forever, daemon=True).start()
+        STATE.update(favs=[A1, A2], pending={}, bridge=True, checks=NARROW)
+        try:
+            cls.en = run_page(cls.httpd, "en", width=400, budget=40000)
+            cls.fr = run_page(cls.httpd, "fr", width=400, budget=40000)
+            STATE.update(checks=HOME, query="?home")
+            cls.home = run_page(cls.httpd, "en", width=400, budget=20000)
+        finally:
+            STATE.update(checks=None, query="")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+
+    def test_no_script_error(self):
+        for r in (self.en, self.fr, self.home):
+            self.assertNotIn("error", r)
+
+    def test_this_phone_block_is_on_top_of_the_server_settings_at_home(self):
+        r = self.home
+        self.assertTrue(r["hasBlock"], r)
+        self.assertEqual(r["groups"], ["Playback", "Downloads", "Home", "Remote access"])
+        self.assertEqual(r["mode"], "At home (local network)")
+        self.assertTrue(r["noLanguageInBlock"])                  # at home the language stays with the server's settings
+
+    def test_downloaded_title_and_button_do_not_overlap(self):
+        for r in (self.en, self.fr):
+            self.assertLessEqual(r["width"], 400)
+            self.assertTrue(r["noOverlap"])
+            self.assertTrue(r["titleFits"])
+            self.assertTrue(r["headFits"])
+
+    def test_downloaded_list_follows_the_downloads(self):
+        r = self.en
+        self.assertEqual(r["first"], ["#/album/" + A2])
+        self.assertEqual(r["afterDownload"], ["#/album/" + A1, "#/album/" + A2])                 # a single downloaded track is enough
+        self.assertIn("Only here", r["withInfo"])                                                 # an album the server's library does not list
+        self.assertEqual(len(r["withInfo"]), 3)
+
+    def test_something_held_is_never_called_nothing(self):
+        self.assertEqual(self.en["unlisted"], "1 on this phone, but the library does not list them (yet).")
+        self.assertEqual(self.fr["unlisted"], "1 sur ce téléphone, mais la bibliothèque ne les liste pas (encore).")
+        self.assertEqual(self.en["none"], "Nothing downloaded yet.")
+
+    def test_album_download_line_has_size_and_progress(self):
+        self.assertEqual(self.en["sizeLine"], "CD quality · about 50 MB")
+        self.assertEqual(self.fr["sizeLine"], "Qualité CD · environ 50 Mo")
+        self.assertEqual(self.en["progress"], "Downloading… 40 % · 20 MB of 50 MB")
+        self.assertEqual(self.fr["progress"], "Téléchargement… 40 % · 20 Mo sur 50 Mo")
+        self.assertEqual(self.en["bar"], "40%")
+
+    def test_home_card_and_settings_fit(self):
+        for r in (self.en, self.fr):
+            self.assertTrue(r["homeFits"])
+            self.assertTrue(r["cardInside"])
+            self.assertTrue(r["settingsFits"])
+            self.assertTrue(r["phoneFits"])
+            self.assertTrue(r["rowsInside"])
+        self.assertEqual(self.en["phoneCard"], "Listening on this phoneConnected · OriginalQuality")
 
 
 if __name__ == "__main__":

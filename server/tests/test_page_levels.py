@@ -37,29 +37,50 @@ STUB = r"""
 CHECKS = r"""
 <script>
 window.addEventListener('load', function () {
-  var out = { settings: {}, paths: [] }, q = function (s) { return document.querySelector(s); };
+  var out = { settings: {}, paths: [], sheets: [] }, q = function (s) { return document.querySelector(s); };
   function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
   function text(s) { var n = q(s); return n ? n.textContent.replace(/\s+/g, ' ').trim() : null; }
   (async function () {
     try {
-      location.hash = '#/settings';
+      location.hash = '#/settings/phone';
       await wait(500);
       var S = out.settings;
-      S.title = text('#s-phone h2');
-      S.autoChecked = !!(q('#s-ph-auto') && q('#s-ph-auto').checked);
-      S.wifiOptions = Array.prototype.map.call(document.querySelectorAll('#s-ph-wifi option'), function (o) { return o.value; });
-      S.wifiSelected = q('#s-ph-wifi') && q('#s-ph-wifi').value;
-      S.mobileSelected = q('#s-ph-mobile') && q('#s-ph-mobile').value;
-      S.wifiLabels = Array.prototype.map.call(document.querySelectorAll('#s-ph-wifi option'), function (o) { return o.textContent; });
-      S.moreGroup = !!q('#s-ph-wifi optgroup');
+      S.title = text('.set-sub-h');
+      S.groups = Array.prototype.map.call(document.querySelectorAll('#s-phone .sgroup > h3'), function (n) { return n.textContent; });
+      S.autoOn = q('#s-ph-auto').getAttribute('aria-checked');
+      S.autoRole = q('#s-ph-auto').getAttribute('role');
+      S.wifiValue = text('#s-ph-wifi .val'); S.mobileValue = text('#s-ph-mobile .val');
+      S.dimmed = [q('#s-ph-wifi').classList.contains('dim'), q('#s-ph-mobile').classList.contains('dim')];
+      S.noSelect = !q('#s-phone select');
       S.now = text('#s-ph-now');
-      S.soon = text('#s-phone .field');
-      var sel = q('#s-ph-mobile'); sel.value = 'bandwidth'; sel.dispatchEvent(new Event('change'));
-      var cb = q('#s-ph-auto'); cb.checked = false; cb.dispatchEvent(new Event('change'));
+      S.advancedClosed = !q('#s-ph-adv').open;
+      S.advanced = text('#s-ph-adv');
+      S.noDownloads = !q('#s-ph-downloads');
+      S.unpair = !!q('#s-ph-unpair');
+      S.paired = text('#s-ph-state .t1');
+      // the level sheet: radio rows, the current level checked, a pick saves and closes
+      q('#s-ph-mobile').click(); await wait(150);
+      S.sheet = !!q('.pick-sheet');
+      S.options = Array.prototype.map.call(document.querySelectorAll('.pick-sheet .pick-it'), function (b) { return b.getAttribute('data-pick'); });
+      S.optionLabels = Array.prototype.map.call(document.querySelectorAll('.pick-sheet .pick-it'), function (b) { return b.querySelector('.n').textContent + ' — ' + b.querySelector('.d').textContent; });
+      S.checked = Array.prototype.filter.call(document.querySelectorAll('.pick-sheet .pick-it'), function (b) { return b.getAttribute('aria-checked') === 'true'; }).map(function (b) { return b.getAttribute('data-pick'); });
+      S.sheetTitle = text('.pick-sheet h3');
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); await wait(100);
+      S.escapeCloses = !q('.pick-sheet');
+      q('#s-ph-mobile').click(); await wait(150);
+      q('.pick-sheet .pick-it[data-pick="bandwidth"]').click(); await wait(150);
+      S.closedAfterPick = !q('.pick-sheet');
+      S.mobileAfter = text('#s-ph-mobile .val');
+      q('#s-ph-auto').click(); await wait(150);
+      S.autoAfter = q('#s-ph-auto').getAttribute('aria-checked');
+      S.dimmedAfter = [q('#s-ph-wifi').classList.contains('dim'), q('#s-ph-mobile').classList.contains('dim')];
       S.saved = window.__saved.slice();
       S.nowAfter = text('#s-ph-now');
       OppoMusic.__set({ auto: true, steps: 1, using: 'cd', reason: 'bps:900000' });
-      location.hash = '#/home'; await wait(100); location.hash = '#/settings'; await wait(400);
+      location.hash = '#/home'; await wait(100);
+      out.homeCard = text('[data-phone-card]');
+      out.homeLink = !!q('[data-phone-card] [data-phone-quality]');
+      q('[data-phone-quality]').click(); await wait(400);
       S.stepped = text('#s-ph-now');
       // signal path
       var cases = %CASES%;
@@ -68,6 +89,10 @@ window.addEventListener('load', function () {
         window.onLocalState(window.__ls);
         location.hash = '#/now'; await wait(250);
         out.paths.push(text('#rp-path'));
+        q('#rp-path').click(); await wait(100);
+        out.sheets.push({ title: text('.chain-sheet h2'), badge: text('.chain-sheet .chain-badge'), badgeClass: q('.chain-sheet .chain-badge') && q('.chain-sheet .chain-badge').className,
+          rows: Array.prototype.map.call(document.querySelectorAll('.chain-sheet dt'), function (n) { return [n.textContent, n.nextSibling.textContent.replace(/\s+/g, ' ').trim(), n.nextSibling.firstChild.className]; }) });
+        q('.scrim').click(); await wait(50);
         location.hash = '#/home'; await wait(50);
       }
     } catch (e) { out.error = String(e && e.stack || e); }
@@ -151,23 +176,69 @@ class PageTests(unittest.TestCase):
     def test_playback_settings_english(self):
         s = self.results["en"]["settings"]
         self.assertEqual(s["title"], "This phone")
-        self.assertTrue(s["autoChecked"])
-        self.assertEqual(s["wifiOptions"], ["orig", "cd", "balanced", "bandwidth", "hires96"])        # the "more levels" group comes last
-        self.assertTrue(s["moreGroup"])
-        self.assertEqual((s["wifiSelected"], s["mobileSelected"]), ("orig", "balanced"))
-        self.assertTrue(s["wifiLabels"][0].startswith("Original"))
-        self.assertTrue(any(x.startswith("Bandwidth saver — Opus 96 kbit/s") for x in s["wifiLabels"]))
+        self.assertEqual(s["groups"], ["Playback", "Remote access"])          # no download methods in this app: no Downloads card
+        self.assertTrue(s["noDownloads"])
+        self.assertEqual((s["autoOn"], s["autoRole"]), ("true", "switch"))
+        self.assertEqual((s["wifiValue"], s["mobileValue"]), ("Original", "Balanced (Opus 320)"))
+        self.assertEqual(s["dimmed"], [True, True])                           # dimmed while Automatic
+        self.assertTrue(s["noSelect"])                                        # a bottom sheet, not a native select
         self.assertEqual(s["now"], "Now: Original on Wi-Fi")
+        self.assertTrue(s["advancedClosed"])
+        self.assertNotIn("Language", s["advanced"])             # the language lives in General now
+        self.assertIn("Diagnostic", s["advanced"])
+        self.assertTrue(s["unpair"])
+        self.assertTrue(s["paired"].startswith("Paired with"))
+        self.assertTrue(s["sheet"])
+        self.assertEqual(s["options"], ["orig", "cd", "balanced", "bandwidth", "hires96"])        # the 96 kHz level comes last
+        self.assertTrue(s["optionLabels"][0].startswith("Original — as stored"))
+        self.assertTrue(any(x.startswith("Bandwidth saver — Opus 96 kbit/s") for x in s["optionLabels"]))
+        self.assertEqual(s["checked"], ["balanced"])
+        self.assertEqual(s["sheetTitle"], "On mobile data")
+        self.assertTrue(s["escapeCloses"])
+        self.assertTrue(s["closedAfterPick"])
+        self.assertEqual(s["mobileAfter"], "Bandwidth saver")
+        self.assertEqual(s["autoAfter"], "false")
+        self.assertEqual(s["dimmedAfter"], [False, False])
         self.assertEqual(s["saved"], [{"mobile": "bandwidth"}, {"auto": False}])
         self.assertIn("Automatic lowered it to CD quality (connection at 0.9 Mbit/s)", s["stepped"])
-        self.assertTrue(s["soon"] and "Downloads" in s["soon"] or True)
+        self.assertEqual(self.results["en"]["homeCard"], "Listening on this phoneConnected · CD qualityQuality")
+        self.assertTrue(self.results["en"]["homeLink"])
 
     def test_playback_settings_french(self):
         s = self.results["fr"]["settings"]
         self.assertEqual(s["title"], "Ce téléphone")
+        self.assertEqual(s["groups"], ["Lecture", "Accès à distance"])
         self.assertEqual(s["now"], "Maintenant : Original en Wi-Fi")
-        self.assertTrue(any(x.startswith("Économie de débit — Opus 96 kbit/s") for x in s["wifiLabels"]))
+        self.assertTrue(any(x.startswith("Économie de débit — Opus 96 kbit/s") for x in s["optionLabels"]))
+        self.assertEqual(s["sheetTitle"], "En données mobiles")
         self.assertIn("Abaissée par Automatique à Qualité CD (connexion à 0,9 Mbit/s)", s["stepped"])
+        self.assertEqual(self.results["fr"]["homeCard"], "Écoute sur ce téléphoneConnecté · Qualité CDQualité")
+
+    def test_signal_path_sheet(self):
+        for lang in ("en", "fr"):
+            sh = self.results[lang]["sheets"]
+            self.assertEqual(len(sh), 4, lang)
+            for x in sh:
+                self.assertEqual([r[0] for r in x["rows"]], (["Source", "Server", "Network", "Phone"] if lang == "en" else ["Source", "Serveur", "Réseau", "Téléphone"]))
+        en = self.results["en"]["sheets"]
+        self.assertEqual(en[0]["title"], "Signal path")
+        self.assertEqual(en[0]["badge"], "Converted")
+        self.assertIn("warn", en[0]["badgeClass"])
+        self.assertEqual(en[0]["rows"][0][1:], ["SACD stereo DSD64", "ok"])
+        self.assertTrue(en[0]["rows"][1][1].startswith("Converted: PCM"))
+        self.assertIn("converted as it plays", en[0]["rows"][1][1])
+        self.assertIn("stereo downmix", en[1]["rows"][1][1])
+        self.assertIn("Opus 320 kbit/s", en[1]["rows"][2][1])
+        self.assertIn("Balanced (Opus 320)", en[1]["rows"][2][1])
+        self.assertEqual(en[2]["badge"], "Native")
+        self.assertEqual(en[2]["rows"][1][1:], ["File sent as it is (no conversion)", "ok"])
+        self.assertIn("Original format", en[2]["rows"][2][1])
+        self.assertIn("Wi-Fi", en[2]["rows"][2][1])
+        self.assertIn("about 8.2 Mbit/s", en[2]["rows"][2][1])
+        self.assertIn("USB", en[2]["rows"][3][1])
+        self.assertIn("from the server’s cache", en[3]["rows"][1][1])
+        self.assertEqual(self.results["fr"]["sheets"][0]["title"], "Chaîne du signal")
+        self.assertEqual(self.results["fr"]["sheets"][2]["badge"], "Natif")
 
     def test_signal_path_english(self):
         p = self.results["en"]["paths"]

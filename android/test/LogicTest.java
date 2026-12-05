@@ -28,6 +28,7 @@ public class LogicTest {
 
     public static void main(String[] a) throws Exception {
         paths();
+        icy();
         seek();
         seq();
         blocks();
@@ -217,9 +218,9 @@ public class LogicTest {
         try { RemotePaths.stream("0123456789AB", "f:1", 0); check(false, "id refused"); } catch (IllegalArgumentException e) { check(true, ""); }
         check(RemotePaths.startParam(12500).matches("^\\d{1,6}(\\.\\d{1,3})?$"), "t matches the server's regex");
         String[] yes = { "/", "/index.html", "/api/library", "/api/album/0123456789ab", "/api/album/0123456789ab/info", "/api/artist/0123456789ab/image",
-            "/api/cover/0123456789ab", "/fonts/inter.woff2", "/api/lyrics", "/manifest.webmanifest", "/api/folders", "/api/playlists" };
+            "/api/cover/0123456789ab", "/fonts/inter.woff2", "/api/lyrics", "/manifest.webmanifest", "/api/folders", "/api/playlists", "/api/later", "/r/v1/size/0123456789ab" };
         String[] no = { "/api/status", "/api/settings", "/api/jobs", "/api/key", "/r/v1/hello", "/api/album/xyz", "/api/album/0123456789ab/cover", "/fonts/../x.woff2", "/api/remote",
-            "/api/updates", "/api/events", "/api/folders/x", "/api/playlists/1" };
+            "/api/updates", "/api/events", "/api/folders/x", "/api/playlists/1", "/api/later/x", "/r/v1/later", "/r/v1/size/xyz", "/r/v1/size/0123456789ab/x", "/r/v1/size" };
         for (String p : yes) check(RemotePaths.allowedGet(p), "allowed " + p);
         for (String p : no) check(!RemotePaths.allowedGet(p), "refused " + p);
         check(RemotePaths.artPath("/api/cover/0123456789ab?s=600") && !RemotePaths.artPath("/api/cover/0123456789ab?s=6&x=1"), "art path");
@@ -1036,6 +1037,71 @@ public class LogicTest {
     }
 
     // ---- the page's calls against the app's bridge: every OppoMusic.<name> the page uses is a @JavascriptInterface of MainActivity
+
+    // ---- the on-air title of a station the phone plays itself (ICY metadata)
+    static byte[] icyBlock(String text) {
+        byte[] raw = text.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        byte[] out = new byte[1 + (raw.length + 15) / 16 * 16];
+        out[0] = (byte) ((raw.length + 15) / 16);
+        System.arraycopy(raw, 0, out, 1, raw.length);
+        return out;
+    }
+
+    static void icy() throws Exception {
+        check(IcyTitle.parse("StreamTitle='Miles Davis - So What';StreamUrl='';\0\0".getBytes("UTF-8")).equals("Miles Davis - So What"), "icy title");
+        check(IcyTitle.parse("StreamTitle='Don't Stop - Queen';StreamUrl='x';".getBytes("UTF-8")).equals("Don't Stop - Queen"), "icy title with an apostrophe");
+        check(IcyTitle.parse("StreamTitle='';".getBytes("UTF-8")).isEmpty() && IcyTitle.parse("StreamUrl='x';".getBytes("UTF-8")).isEmpty() && IcyTitle.parse(null).isEmpty(), "no title");
+        check(IcyTitle.parse("StreamTitle='Caf\u00e9';".getBytes("ISO-8859-1")).equals("Caf\u00e9"), "icy title in Latin-1");
+        check(IcyTitle.parse("StreamTitle='Caf\u00e9 \u00e0 Paris';".getBytes("UTF-8")).equals("Caf\u00e9 \u00e0 Paris"), "icy title in UTF-8");
+        check(IcyTitle.parse(("StreamTitle='" + "x".repeat(500) + "';").getBytes("UTF-8")).length() == 200, "title capped");
+        check(IcyTitle.parse("StreamTitle='cut".getBytes("UTF-8")).equals("cut"), "a cut block");
+        java.io.ByteArrayOutputStream body = new java.io.ByteArrayOutputStream();
+        body.write(new byte[512]); body.write(0);                                  // an empty block first: the next one is looked at
+        body.write(new byte[512]); body.write(icyBlock("StreamTitle='Bill Evans - Waltz for Debby';"));
+        check(IcyTitle.fromBody(new ByteArrayInputStream(body.toByteArray()), 512).equals("Bill Evans - Waltz for Debby"), "title from the body");
+        check(IcyTitle.fromBody(new ByteArrayInputStream(new byte[300]), 512).isEmpty(), "a short body");
+        check(IcyTitle.fromBody(new ByteArrayInputStream(new byte[10]), 0).isEmpty() && IcyTitle.fromBody(new ByteArrayInputStream(new byte[10]), 1 << 20).isEmpty(), "no interval, or too long");
+        // by hand over a socket: an old SHOUTcast "ICY 200 OK" answer, a redirect, a station with no metadata, an error
+        final java.net.ServerSocket srv = new java.net.ServerSocket(0, 5, java.net.InetAddress.getLoopbackAddress());
+        final int port = srv.getLocalPort();
+        final AtomicInteger asked = new AtomicInteger();
+        final java.util.List<String> heard = new java.util.concurrent.CopyOnWriteArrayList<>();
+        Thread t = new Thread(() -> {
+            try {
+                while (true) {
+                    java.net.Socket c = srv.accept();
+                    java.io.BufferedReader in = new java.io.BufferedReader(new java.io.InputStreamReader(c.getInputStream(), "ISO-8859-1"));
+                    String req = in.readLine(), h;
+                    StringBuilder all = new StringBuilder();
+                    while ((h = in.readLine()) != null && !h.isEmpty()) all.append(h).append('\n');
+                    asked.incrementAndGet();
+                    heard.add(all.toString());
+                    java.io.OutputStream out = c.getOutputStream();
+                    String path = req.split(" ")[1];
+                    if (path.equals("/icy")) {
+                        out.write("ICY 200 OK\r\nicy-name: X\r\nicy-metaint: 256\r\n\r\n".getBytes("ISO-8859-1"));
+                        out.write(new byte[256]); out.write(icyBlock("StreamTitle='On Air';"));
+                        out.write(new byte[256]);
+                    } else if (path.equals("/moved")) out.write(("HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:" + port + "/icy\r\n\r\n").getBytes("ISO-8859-1"));
+                    else if (path.equals("/plain")) { out.write("HTTP/1.0 200 OK\r\nContent-Type: audio/mpeg\r\n\r\n".getBytes("ISO-8859-1")); out.write(new byte[2000]); }
+                    else out.write("HTTP/1.0 403 Forbidden\r\n\r\n".getBytes("ISO-8859-1"));
+                    out.flush();
+                    c.close();
+                }
+            } catch (IOException e) { /* closed */ }
+        });
+        t.setDaemon(true);
+        t.start();
+        String base = "http://127.0.0.1:" + port;
+        check(IcyTitle.fetch(base + "/icy", 3000).equals("On Air"), "title fetched from an ICY 200 answer");
+        check(heard.get(0).toLowerCase().contains("icy-metadata: 1"), "the request asks for metadata");
+        check(IcyTitle.fetch(base + "/moved", 3000).equals("On Air"), "a redirect is followed");
+        check(IcyTitle.fetch(base + "/plain", 3000).isEmpty(), "a station with no metadata has no title");
+        check(IcyTitle.fetch(base + "/nope", 3000).isEmpty(), "an error answer has no title");
+        check(IcyTitle.fetch("file:///etc/passwd", 1000).isEmpty() && IcyTitle.fetch("http://", 1000).isEmpty() && IcyTitle.fetch("ftp://x/y", 1000).isEmpty(), "only http(s)");
+        srv.close();
+        check(IcyTitle.fetch(base + "/icy", 1000).isEmpty(), "a station that does not answer has no title");
+    }
 
     static void bridge() throws Exception {
         String page = new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get("../../server/index.html")), java.nio.charset.StandardCharsets.UTF_8);

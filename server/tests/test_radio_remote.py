@@ -244,7 +244,7 @@ class ControlUnreachableTests(RadioBase):
     def test_route_table_has_only_the_read_only_radio_paths(self):
         h = S.RemoteHandler
         names = {n for (m, p), n in h.ROUTES.items() if "radio" in p} | {n for m, rx, n in h.PATTERNS if "radio" in rx.pattern}
-        self.assertEqual(names, {"radio_next", "radio_stations", "radio_logo", "radio_stream"})
+        self.assertEqual(names, {"radio_next", "radio_stations", "radio_logo", "radio_stream", "radio_title"})
         self.assertTrue(all(m == "GET" for (m, p) in h.ROUTES if "radio" in p))
 
 
@@ -537,6 +537,78 @@ class RadioRelayTests(RadioBase):
             c.close()
         self.assertEqual(self.opened, ["https://stream.example/gold"] * len(cases))
 
+    @staticmethod
+    def icy_stream(audio, metaint, titles):
+        """`audio` with an ICY block after every `metaint` bytes: the titles in turn (one per block), then empty blocks."""
+        out, k = b"", 0
+        for i in range(0, len(audio), metaint):
+            chunk = audio[i:i + metaint]
+            out += chunk
+            if len(chunk) < metaint:
+                break
+            if k < len(titles):
+                raw = ("StreamTitle='%s';StreamUrl='';" % titles[k]).encode()
+                out += bytes([(len(raw) + 15) // 16]) + raw + b"\0" * (-len(raw) % 16)
+            else:
+                out += b"\x00"
+            k += 1
+        return out
+
+    def test_icy_reader_gives_audio_only_and_reports_titles(self):
+        audio = bytes(range(256)) * 40
+        seen = []
+        for chunk in (1, 7, 300, 8192):
+            seen.clear()
+            r = S.IcyReader(FakeUpstream(self.icy_stream(audio, 512, ["Miles Davis - So What", "Don't Stop - Queen", "Don't Stop - Queen"]), live=False), 512, seen.append)
+            got = b""
+            while True:
+                d = r.read(chunk)
+                if not d:
+                    break
+                got += d
+            self.assertEqual(got, audio[:len(got)], chunk)
+            self.assertGreaterEqual(len(got), len(audio) - 512)
+            self.assertEqual(seen, ["Miles Davis - So What", "Don't Stop - Queen"], chunk)          # a repeated title is said once
+        self.assertEqual(S.icy_title(b"StreamTitle='Caf\xe9';\0\0"), "Caf\u00e9")                        # Latin-1 when it is not UTF-8
+        self.assertEqual(S.icy_title(b"StreamUrl='x';\0"), "")
+        self.assertEqual(S.icy_title(("StreamTitle='%s';" % ("x" * 500)).encode()), "x" * 200)
+        r = S.IcyReader(FakeUpstream(b"abcd\x01StreamTitle='cut", live=False), 4, None)          # cut in the middle of a block: the stream ends, no error
+        self.assertEqual((r.read(10), r.read(10)), (b"abcd", b""))
+        self.assertEqual(S.icy_metaint(FakeUpstream(b"")), 0)
+        for v, want in (("16000", 16000), ("0", 0), ("x", 0), ("-5", 0), ("99999999", 0), ("", 0)):
+            up = FakeUpstream(b"")
+            up.headers = {"icy-metaint": v}
+            self.assertEqual(S.icy_metaint(up), want, v)
+
+    def test_the_relay_takes_icy_titles_out_of_the_audio_and_serves_them(self):
+        self.assertEqual(self.jget("/r/v1/radio/title"), {"station": None, "title": ""})
+        raw = self.icy_stream(self.audio, 1024, ["Bill Evans - Waltz for Debby"])
+
+        def icy_open(url, headers=None, timeout=6):
+            self.assertEqual((headers or {}).get("Icy-MetaData"), "1")
+            up = FakeUpstream(raw)
+            up.headers["icy-metaint"] = "1024"
+            self.ups.append(up)
+            return up
+        S.open_public = icy_open
+        c, r, data = self.first_chunk("/r/v1/radio/stream/flacstation?q=cd")
+        self.assertEqual((r.status, data[:4]), (200, b"fLaC"))                          # the metadata did not reach the decoder
+        deadline = time.time() + 5
+        while time.time() < deadline and not self.jget("/r/v1/radio/title")["title"]:
+            time.sleep(0.05)
+        self.assertEqual(self.jget("/r/v1/radio/title"), {"station": "flacstation", "title": "Bill Evans - Waltz for Debby"})
+        c.close()
+        deadline = time.time() + 5
+        while time.time() < deadline and self.jget("/r/v1/radio/title")["station"]:
+            time.sleep(0.05)
+        self.assertEqual(self.jget("/r/v1/radio/title"), {"station": None, "title": ""})      # the phone left: no relay, no title
+
+    def test_a_station_without_icy_plays_as_before_and_has_no_title(self):
+        c, r, data = self.first_chunk("/r/v1/radio/stream/flacstation?q=cd")
+        self.assertEqual((r.status, data[:4]), (200, b"fLaC"))
+        self.assertEqual(self.jget("/r/v1/radio/title"), {"station": None, "title": ""})
+        c.close()
+
     def test_only_listed_stations_unknown_id_and_bad_level(self):
         self.assertEqual(self.get("/r/v1/radio/stream/nothere?q=cd")[0].status, 404)
         self.assertEqual(self.get("/r/v1/radio/stream/flacstation?q=nope")[0].status, 400)
@@ -572,7 +644,7 @@ class RadioRelayTests(RadioBase):
         self.assertEqual(r.getheader("Retry-After"), "10")
         self.assertEqual(len(calls), 1)
         self.assertEqual(closed, [1])                                                       # the error's own connection let go
-        self.assertEqual(calls[0][1].get("Icy-MetaData"), "0")
+        self.assertEqual(calls[0][1].get("Icy-MetaData"), "1")
         self.assertTrue(calls[0][1]["User-Agent"].startswith("VLC/"))
         for _ in range(3):                                                                  # a phone retrying: the same answer, no upstream attempt
             r, body = self.get("/r/v1/radio/stream/flacstation?q=cd")

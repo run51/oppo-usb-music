@@ -1457,6 +1457,42 @@ class NativeEndpointTests(ApiBase):
         self.assertEqual(S.FAVORITES.get(), [i for i in before if i != plain])
         self.assertTrue(self.jget("/r/v1/hello")["features"]["favorite"])
 
+    def test_later_toggles_idempotently_and_is_listed_newest_first(self):
+        S.LATER.items = []
+        plain, one = self.ids["Plain"], self.one
+        self.assertEqual(self.post("/r/v1/later", {"album": plain, "on": True}), (200, {"ok": True, "later": True, "changed": True}))
+        self.assertEqual(self.post("/r/v1/later", {"album": one, "on": True}), (200, {"ok": True, "later": True, "changed": True}))
+        self.assertEqual(self.jget("/api/later"), [one, plain])                                            # newest first
+        self.assertEqual(self.post("/r/v1/later", {"album": plain, "on": True})[1]["changed"], False)
+        self.assertEqual(self.jget("/api/later"), [one, plain])
+        self.assertEqual(self.post("/r/v1/later", {"album": plain, "on": False})[1]["changed"], True)
+        self.assertEqual(self.post("/r/v1/later", {"album": plain, "on": False})[1]["changed"], False)
+        self.assertEqual(self.jget("/api/later"), [one])
+        self.assertTrue(self.jget("/r/v1/hello")["features"]["later"])
+        S.LATER.items = []
+
+    def test_later_is_schema_checked(self):
+        S.LATER.items = []
+        good = {"album": self.one, "on": True}
+        for bad in ({**good, "extra": 1}, {"album": self.one}, {**good, "album": "nope"}, {**good, "on": 1}, [1], None):
+            self.assertEqual(self.post("/r/v1/later", bad)[0], 400, bad)
+        self.assertEqual(self.post("/r/v1/later", {"album": "0" * 12, "on": True})[0], 404)
+        self.assertEqual(self.post("/r/v1/later", good, headers={"Content-Type": "text/plain"})[0], 400)
+        self.assertEqual(S.LATER.get(), [])
+
+    def test_a_played_album_leaves_listen_later(self):
+        S.LATER.items = []
+        a, b = self.ids["Plain"], self.one
+        S.later_set(a, True)
+        S.later_set(b, True)
+        added = {x["album"]: x["at"] for x in S.LATER.get()}
+        self.assertEqual(self.post("/r/v1/played", {"album": a, "key": "f:1", "at": added[a] - 100, "seconds": 5})[0], 200)   # from before it was added: stays
+        self.assertEqual(S.later_ids().count(a), 1)
+        S.remember_played(a)                                # playback started now: leaves
+        self.assertEqual(S.later_ids(), [b])
+        self.assertEqual(self.post("/r/v1/played", {"album": b, "key": "f:1", "at": int(time.time()) + 5, "seconds": 5})[0], 200)   # a phone's report after it was added: leaves
+        self.assertEqual(S.later_ids(), [])
+
     def test_favorite_is_schema_checked_and_rate_limited(self):
         good = {"album": self.one, "on": True}
         before = list(S.FAVORITES.get())

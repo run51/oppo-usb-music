@@ -13,9 +13,9 @@ final class RemotePaths {
     static final Pattern ID = Pattern.compile("^[0-9a-f]{12}$");
     static final Pattern KEY = Pattern.compile("^(?:f|d\\d{1,2}):\\d{1,3}$");
     private static final Pattern PAGE_GET = Pattern.compile("^(?:/|/index\\.html|/manifest\\.webmanifest|/icon\\.png|/fonts/[A-Za-z0-9_.-]+\\.woff2"
-            + "|/api/(?:library|tracks|favorites|history|folders|playlists|lyrics)|/api/album/[0-9a-f]{12}(?:/info)?"
+            + "|/api/(?:library|tracks|favorites|later|history|folders|playlists|lyrics)|/api/album/[0-9a-f]{12}(?:/info)?"
             + "|/api/artist/[0-9a-f]{12}(?:/image|/appears-on)?|/api/cover/[0-9a-f]{12}"
-            + "|/r/v1/radio/stations|/r/v1/radio/logo/[A-Za-z0-9_-]{1,64})$");
+            + "|/r/v1/size/[0-9a-f]{12}|/r/v1/radio/stations|/r/v1/radio/logo/[A-Za-z0-9_-]{1,64})$");
     private static final Pattern LONG_LIVED = Pattern.compile("^(?:/icon\\.png|/fonts/.+|/api/cover/[0-9a-f]{12}|/api/artist/[0-9a-f]{12}/image|/r/v1/radio/logo/.+)$");
     private static final Pattern ART = Pattern.compile("^/api/cover/[0-9a-f]{12}\\?s=\\d{3,4}$");
 

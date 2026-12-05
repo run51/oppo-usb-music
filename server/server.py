@@ -81,7 +81,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.0.28-beta"
+VERSION = "1.0.29-beta"
 ENV = os.environ.get
 MUSIC_ROOT = os.path.abspath(ENV("MUSIC_ROOT", "/music"))
 PORT = int(ENV("PORT", "8098"))
@@ -1956,15 +1956,44 @@ class Store:
 
 FAVORITES = Store("favorites.json")          # album ids
 HISTORY = Store("history.json", limit=60)    # [{"album": id, "at": time}], most recent first
+LATER = Store("later.json", limit=500)       # "Listen later": [{"album": id, "at": time}], newest first (one list for the household)
 
 
 HISTORY_LOCK = threading.Lock()
+
+
+def later_ids():
+    """The albums in the Listen later list, newest first (only ids; the time each was added stays on the server)."""
+    return [x["album"] for x in LATER.get() if isinstance(x, dict) and isinstance(x.get("album"), str)]
+
+
+def later_set(album_id, on):
+    """Adds the album to Listen later (first) or takes it off. Idempotent; returns whether the list changed."""
+    with HISTORY_LOCK:
+        items = [x for x in LATER.get() if isinstance(x, dict)]
+        present = any(x.get("album") == album_id for x in items)
+        if bool(on) == present:
+            return False
+        rest = [x for x in items if x.get("album") != album_id]
+        LATER.put(([{"album": album_id, "at": int(time.time())}] + rest) if on else rest)
+        return True
+
+
+def later_played(album_id, at=None):
+    """An album that has been played leaves Listen later: playback started (at home), or a track finished (a phone's report).
+    A report of a play from before the album was added (a phone catching up offline) leaves it in."""
+    with HISTORY_LOCK:
+        items = [x for x in LATER.get() if isinstance(x, dict)]
+        keep = [x for x in items if x.get("album") != album_id or (at is not None and at < x.get("at", 0))]
+        if len(keep) != len(items):
+            LATER.put(keep)
 
 
 def remember_played(album_id, at=None):
     """The album goes first in the listening history. `at` (a phone telling later what it played): put at its time, and
     an album already there at that time or later is left alone (the same report twice changes nothing); returns
     whether the history changed."""
+    later_played(album_id, at)
     with HISTORY_LOCK:
         if at is None:
             HISTORY.put([{"album": album_id, "at": int(time.time())}] + [h for h in HISTORY.get() if h.get("album") != album_id])
@@ -13827,7 +13856,7 @@ REMOTE_SIZE_MEMO_TTL = 600
 
 def remote_smart(budget, level, sources=None, skip=(), now=None, cache=None, ffmpeg=None, seconds=None):
     """The albums a phone should keep, in order, that fit in `budget` bytes at `level`:
-    1. favourites (most recent first), 2. played in the last 30 days (most recent first), 3. listen later (not built yet),
+    1. favourites (most recent first), 2. played in the last 30 days (most recent first), 3. listen later (newest first),
     4. discoveries, at most 20 % of the budget: albums added in the last 60 days and never played, then library albums of
     artists like the favourites' and the recent plays' (SimGraph, library only), never played.
     Each: {"album", "title", "artist", "reason", "bytes", "tracks": [{"key", "bytes"}]}. An album that does not fit is
@@ -13886,6 +13915,9 @@ def remote_smart(budget, level, sources=None, skip=(), now=None, cache=None, ffm
     if "recent" in sources:
         for a in recent:
             add(a, "recent", budget)
+    if "later" in sources:
+        for a in later_ids():
+            add(a, "later", budget)
     if "discovery" in sources:
         room = min(budget, used + int(budget * REMOTE_SMART_DISCOVERY))
         fresh = sorted((a for a in albums.values() if a.get("added", 0) >= now - REMOTE_SMART_NEW and a["id"] not in played),
@@ -15569,6 +15601,73 @@ def remote_refused_answer(status, reason, alt=""):
     return (503 if status else 502), body
 
 
+def icy_title(block):
+    """The StreamTitle of an ICY metadata block (bytes, padding included), "" when it has none. UTF-8, else Latin-1."""
+    try:
+        text = bytes(block).rstrip(b"\0").decode("utf-8")
+    except UnicodeDecodeError:
+        text = bytes(block).rstrip(b"\0").decode("latin-1", "replace")
+    m = re.search(r"StreamTitle='(.*?)';(?:\s*\w+=|\s*$)", text, re.S)
+    if m:
+        title = m.group(1)
+    else:                                                   # no closing quote and semicolon: what follows the opening quote
+        m = re.search(r"StreamTitle='(.*)", text, re.S)
+        title = m.group(1).rstrip("';") if m else ""
+    title = re.sub(r"\s+", " ", title).strip()
+    return title[:200]
+
+
+class IcyReader:
+    """A station's stream with ICY metadata taken out: read() gives audio bytes only (what the station sends every `metaint`
+    bytes - a length byte and 16 bytes per unit - is read and dropped), and `on_title(title)` is called when the on-air title changes.
+    A title that cannot be read never reaches the audio. Reads it from `up`, which stays the caller's to close."""
+    MAX_BLOCK = 255 * 16
+
+    def __init__(self, up, metaint, on_title=None):
+        self.up, self.metaint, self.on_title = up, int(metaint), on_title
+        self.left = self.metaint
+        self.title = None
+        self.headers = getattr(up, "headers", None)
+
+    def read(self, n=8192):
+        if self.left <= 0:
+            size = self.up.read(1)
+            if not size:
+                return b""
+            self.left = self.metaint
+            want = size[0] * 16
+            block = b""
+            while len(block) < want:
+                more = self.up.read(want - len(block))
+                if not more:
+                    return b""
+                block += more
+            if block:
+                try:
+                    title = icy_title(block)
+                    if title and title != self.title:
+                        self.title = title
+                        if self.on_title:
+                            self.on_title(title)
+                except Exception:
+                    pass
+        data = self.up.read(min(n, self.left))
+        self.left -= len(data or b"")
+        return data
+
+    def close(self):
+        self.up.close()
+
+
+def icy_metaint(up):
+    """The metadata interval a station announced (bytes), 0 when it sends none or something unlikely."""
+    try:
+        n = int(str(up.headers.get("icy-metaint") or "0").strip())
+    except (AttributeError, ValueError):
+        return 0
+    return n if 256 <= n <= 1 << 20 else 0
+
+
 def remote_relay_feed(up, proc):
     """Copies a station's stream into ffmpeg's standard input until either side ends (the station drops, or ffmpeg is killed)."""
     try:
@@ -15839,8 +15938,9 @@ class RemoteHandler(BaseHTTPRequestHandler):
     # method + exact path -> method of this class; and the paths that carry an id (the id is matched strictly)
     ID = "([0-9a-f]{12})"
     ROUTES = {("GET", "/r/v1/hello"): "hello", ("GET", "/r/v1/now"): "now", ("POST", "/r/v1/played"): "played", ("POST", "/r/v1/favorite"): "favorite",
+              ("POST", "/r/v1/later"): "later", ("GET", "/api/later"): "api_later",
               ("POST", "/r/v1/diag"): "diag", ("POST", "/r/v1/prepare"): "prepare", ("GET", "/r/v1/smart"): "smart",
-              ("GET", "/r/v1/radio/next"): "radio_next", ("GET", "/r/v1/radio/stations"): "radio_stations",
+              ("GET", "/r/v1/radio/next"): "radio_next", ("GET", "/r/v1/radio/stations"): "radio_stations", ("GET", "/r/v1/radio/title"): "radio_title",
               ("GET", "/api/library"): "api_library", ("GET", "/api/tracks"): "api_tracks",
               ("GET", "/api/favorites"): "api_favorites", ("GET", "/api/history"): "api_history",
               ("GET", "/api/folders"): "api_folders", ("GET", "/api/playlists"): "api_playlists",
@@ -15947,7 +16047,7 @@ class RemoteHandler(BaseHTTPRequestHandler):
                                    "prepareItems": 4},
                         "features": {"browse": True, "stream": True, "convert": convert,
                                      "sacd": bool(convert and caps.get("dsd")), "prepare": True, "now": True,
-                                     "played": True, "favorite": True, "download": True, "smart": True, "radio": True, "radioRelay": True,
+                                     "played": True, "favorite": True, "later": True, "download": True, "smart": True, "radio": True, "radioRelay": True,
                                      "radioRelayFormats": remote_relay_formats(caps) if convert else [],
                                      "folders": True, "playlists": True, "diag": True}})
 
@@ -16027,6 +16127,13 @@ class RemoteHandler(BaseHTTPRequestHandler):
             return self.send_json({"error": "not_found"}, 404)
         self.send_path(path, ctype, "private, max-age=604800")
 
+    def radio_title(self):
+        """GET /r/v1/radio/title: {"station": id | null, "title": on-air title | ""} for the station this device is relaying now, read from
+        the station's ICY metadata while the relay runs (nothing is fetched for this call, and nothing runs when no relay does)."""
+        got = self.server.relay_title.get(self.device["id"])
+        live = self.device["id"] in self.server.relays
+        self.send_json({"station": got[0] if got and live else None, "title": got[1] if got and live else ""})
+
     RELAY_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
     def radio_stream(self, ident):
@@ -16075,7 +16182,7 @@ class RemoteHandler(BaseHTTPRequestHandler):
         up = proc = None
         try:
             try:
-                up, used, tried = radio_open_upstream(st, {"Icy-MetaData": "0", "User-Agent": REMOTE_RELAY_AGENT}, timeout=10)
+                up, used, tried = radio_open_upstream(st, {"Icy-MetaData": "1", "User-Agent": REMOTE_RELAY_AGENT}, timeout=10)
             except (OSError, ValueError, urllib.error.URLError, http.client.HTTPException) as ex:
                 tried = getattr(ex, "tried", [url])
                 log("remote radio: %s refused (%s), tried %s" % (ident, repr(ex)[:100], ", ".join(tried)))
@@ -16102,7 +16209,12 @@ class RemoteHandler(BaseHTTPRequestHandler):
             proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
             srv.streams.attach(slot, proc)
             srv.relays[dev] = (slot, proc)
-            threading.Thread(target=remote_relay_feed, args=(up, proc), daemon=True, name="remote-relay-feed").start()
+            source = up
+            metaint = icy_metaint(up)
+            srv.relay_title.pop(dev, None)
+            if metaint:                                             # the station sends the on-air title: taken out of the audio, kept for /r/v1/radio/title
+                source = IcyReader(up, metaint, lambda title, d=dev, i=ident: srv.relay_title.__setitem__(d, (i, title)))
+            threading.Thread(target=remote_relay_feed, args=(source, proc), daemon=True, name="remote-relay-feed").start()
             unlock()                                                # registered: a newer request may now replace this relay
             return self.serve_relay(proc, plan, spec, info)
         except (OSError, subprocess.SubprocessError) as ex:
@@ -16113,6 +16225,7 @@ class RemoteHandler(BaseHTTPRequestHandler):
             unlock()
             if srv.relays.get(dev, (None,))[0] is slot:
                 srv.relays.pop(dev, None)
+                srv.relay_title.pop(dev, None)
             srv.streams.release(slot)
             if up is not None:
                 if srv.relay_up.get(dev) is up:
@@ -16225,6 +16338,31 @@ class RemoteHandler(BaseHTTPRequestHandler):
             FAVORITES.put(([album_id] + rest) if on else rest)
             log("remote: favourite %s by device %s: %s" % ("added" if on else "removed", self.device["id"], album_id))
         self.send_json({"ok": True, "favorite": on, "changed": changed})
+
+    def later(self):
+        """POST /r/v1/later {album, on}: Listen later, from the phone (same body, checks and rate limit as /r/v1/favorite).
+        An added album goes first; idempotent ({"changed": false} when it was already so)."""
+        if not str(self.headers.get("Content-Type") or "").lower().startswith("application/json"):
+            return self.send_json({"error": "bad_content_type"}, 400)
+        try:
+            body = json.loads(self.body)
+        except ValueError:
+            body = None
+        if (not isinstance(body, dict) or set(body) != self.FAVORITE_KEYS or not isinstance(body["album"], str)
+                or not re.match(r"^[0-9a-f]{12}$", body["album"]) or not isinstance(body["on"], bool)):
+            return self.send_json({"error": "bad_request"}, 400)
+        if not self.server.write_limiter.take(self.device["id"]):
+            return self.send_json({"error": "rate_limited"}, 429, extra=[("Retry-After", "10")])
+        album_id, on = body["album"], body["on"]
+        if not LIB.album(album_id):
+            return self.send_json({"error": "not_found"}, 404)
+        changed = later_set(album_id, on)
+        if changed:
+            log("remote: listen later %s by device %s: %s" % ("added" if on else "removed", self.device["id"], album_id))
+        self.send_json({"ok": True, "later": on, "changed": changed})
+
+    def api_later(self):
+        self.send_json(later_ids(), etag=True)
 
     DIAG_KEYS = {"kind", "text"}
     DIAG_MAX = 16 * 1024
@@ -16900,6 +17038,7 @@ class RemoteServer(RemoteTlsServer):
         self.radio_limiter = RemoteLimiter(now, 0.5, 10.0)           # radio lists that may reach Radio Browser: the same
         self.relays = {}                                        # device id -> (slot, ffmpeg process): one live station relay per device
         self.relay_up = {}                                      # device id -> the station connection of its relay (at most one)
+        self.relay_title = {}                                   # device id -> (station id, on-air title) read from the ICY metadata of its relay
         self.relay_locks, self.relay_locks_lock = {}, threading.Lock()
         self.relay_refused = RelayRefusals()                    # stations that refused us lately
         self.gzip_memo = {}
@@ -16923,6 +17062,7 @@ class RemoteServer(RemoteTlsServer):
         got = self.relays.pop(device_id, None)
         if got and got[1].poll() is None:
             got[1].kill()
+        self.relay_title.pop(device_id, None)
         up = self.relay_up.pop(device_id, None)
         if up is not None:                                          # the station's connection goes at once, not when the old handler wakes
             try:
@@ -18978,6 +19118,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(Updates.view())
         if url.path == "/api/favorites":
             return self.send_json(FAVORITES.get())
+        if url.path == "/api/later":
+            return self.send_json(later_ids())
         if url.path == "/api/folders":
             return self.send_json(library_folders())
         if url.path == "/api/playlists":
@@ -19290,6 +19432,12 @@ class Handler(BaseHTTPRequestHandler):
                 ids = [i for i in FAVORITES.get() if i != album_id]
                 FAVORITES.put(([album_id] + ids) if on else ids)
                 return self.send_json({"ok": True, "favorites": FAVORITES.get()})
+            if url.path == "/api/later":
+                album_id, on = str(body.get("album", "")), bool(body.get("on"))
+                if not LIB.album(album_id):
+                    return self.send_json({"error": "not_found"}, 404)
+                later_set(album_id, on)
+                return self.send_json({"ok": True, "later": later_ids()})
             if url.path == "/api/dr":
                 return self.send_json({"ok": True, "started": DR.start(), "dr": DR.state()})
             if url.path == "/api/covers":

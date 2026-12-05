@@ -211,7 +211,8 @@ final class Downloads {
         try {
             JSONObject o = new JSONObject();
             o.put("quality", quality(c)).put("limit", limit(c)).put("used", OfflineStore.used(c)).put("smartUsed", OfflineStore.usedBy(c, true))
-                    .put("free", freeBytes(c)).put("wifiOnly", wifiOnly(c)).put("running", running.get()).put("error", error).put("errorAlbum", errorAlbum);
+                    .put("free", freeBytes(c)).put("wifiOnly", wifiOnly(c)).put("smart", smartOn(c)).put("levels", new JSONArray(java.util.Arrays.asList(LEVELS)))
+                    .put("running", running.get()).put("error", error).put("errorAlbum", errorAlbum);
             if (running.get()) o.put("active", new JSONObject().put("album", curAlbum).put("key", curKey).put("title", curTitle).put("done", curDone).put("total", curTotal)
                     .put("albumDone", albumDone).put("albumTotal", albumTotal));
             JSONArray q = new JSONArray();
@@ -228,6 +229,17 @@ final class Downloads {
         } catch (Exception e) {
             return "{}";
         }
+    }
+
+    /** Saves {quality?, wifiOnly?, smart?} (the page's Settings > This phone > Downloads); returns the state like stateJson. */
+    static String saveSettings(Context c, String json, String album) {
+        try {
+            JSONObject o = new JSONObject(json == null ? "{}" : json);
+            if (o.has("quality")) setQuality(c, o.optString("quality"));
+            if (o.has("wifiOnly")) { setWifiOnly(c, o.optBoolean("wifiOnly", true)); if (smartOn(c)) SmartDownloadJob.schedule(c); }
+            if (o.has("smart")) setSmart(c, o.optBoolean("smart"), smartLimit(c), smartCharging(c), smartIdle(c), smartSources(c));
+        } catch (Exception e) { Diag.error("saveSettings", e); }
+        return stateJson(c, album);
     }
 
     static boolean active() { return running.get(); }
