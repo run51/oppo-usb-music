@@ -2685,6 +2685,23 @@ class TvImages:
         cls._prune()
         return out
 
+    @classmethod
+    def background_crop(cls, key, layout, box):
+        """A rectangle (x, y, w, h) of that background, as its own JPEG (cached next to it)."""
+        path = cls.background(key, layout)
+        if not path:
+            return None
+        x, y, w, h = box
+        if not (0 <= x and 0 <= y and 0 < w <= cls.W and 0 < h <= cls.H and x + w <= cls.W and y + h <= cls.H):
+            return None
+        out = path[:-4] + "-c%d-%d-%d-%d.jpg" % box
+        if not os.path.exists(out):
+            with Thumbs.PIL.open(path) as im:
+                tmp = out + ".tmp"
+                im.crop((x, y, x + w, y + h)).save(tmp, "JPEG", quality=90)
+                os.replace(tmp, out)
+        return out
+
 
 class TvCanvas:
     """One scene being laid out: the renderer's slots (24 images, 16 boxes and bars, 64 texts, 64 items) and the
@@ -2785,9 +2802,21 @@ class TvCanvas:
             x += w + 12
         return x
 
+    def layout_id(self):
+        return hashlib.md5(json.dumps(self.shapes, ensure_ascii=False).encode()).hexdigest()[:12]
+
+    def crop_img(self, key, x, y, w, h):
+        """An image slot showing a rectangle of this canvas's background (same place): drawn over the spectrum, which
+        lies over the background. Needs the layout registered (background() does it): call after the shapes are final."""
+        layout = self.layout_id()
+        TvImages.layouts[layout] = self.shapes
+        name = "bgc-%s.jpg" % hashlib.md5(("%s|%s|%d,%d,%d,%d" % (key, layout, x, y, w, h)).encode()).hexdigest()[:12]
+        self.gets[name] = "/api/tv/img/bg/%s.jpg?l=%s&c=%d,%d,%d,%d" % (key or "none", layout, x, y, w, h)
+        return self.img(x, y, w, h, name)
+
     def background(self, key):
         """The background's image slot (slot 0): this cover and the shapes laid out so far."""
-        layout = hashlib.md5(json.dumps(self.shapes, ensure_ascii=False).encode()).hexdigest()[:12]
+        layout = self.layout_id()
         TvImages.layouts[layout] = self.shapes
         if len(TvImages.layouts) > 300:
             for k in list(TvImages.layouts)[:100]:
@@ -2826,7 +2855,7 @@ class TvScene:
                 "albums_t": "Albums sur Tidal", "keys": "Lecture/pause, morceau suivant/précédent : partout",
                 "quit_playing": "Accueil : quitter (arrête la musique)", "oppo_setup": "Réglages de l'OPPO",
                 "h_rows": "OK : ouvrir", "h_library": "OK : ouvrir · en fin de rangée, flèche droite : lettres A–Z",
-                "h_album": "OK : lire · Retour : revenir", "player": "Lecture", "h_player": "Gauche/droite : piste précédente/suivante · Retour : revenir", "h_artist": "OK : lire, ouvrir · Retour : revenir",
+                "h_album": "OK : lire · Retour : revenir", "player": "Lecture", "spectrum": "Spectre", "h_player": "Gauche/droite : piste précédente/suivante · Jaune : style du spectre · Retour : revenir", "h_artist": "OK : lire, ouvrir · Retour : revenir",
                 "h_radios": "OK : écouter", "h_search": "OK : taper · flèche droite : résultats"},
          "en": {"home": "Home", "library": "Library", "tidal": "Tidal", "radios": "Radios", "search": "Search",
                 "recent": "Recently played", "added": "Recently added", "mch": "Multichannel 5.1 / 7.1", "sacd": "SACD",
@@ -2849,7 +2878,7 @@ class TvScene:
                 "albums_t": "Albums on Tidal", "keys": "Play/pause, next/previous track: anywhere",
                 "quit_playing": "Home: leave (stops the music)", "oppo_setup": "OPPO settings",
                 "h_rows": "OK: open", "h_library": "OK: open · at the end of a row, right: letters A–Z",
-                "h_album": "OK: play · Return: back", "player": "Player", "h_player": "Left/right: previous/next track · Return: back", "h_artist": "OK: play, open · Return: back",
+                "h_album": "OK: play · Return: back", "player": "Player", "spectrum": "Spectrum", "h_player": "Left/right: previous/next track · Yellow: spectrum style · Return: back", "h_artist": "OK: play, open · Return: back",
                 "h_radios": "OK: listen", "h_search": "OK: type · right: results"}}
     KEYS = list("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") + ["␣", "⌫"]
     AZ = list("#ABCDEFGHIJKLMNOPQRSTUVWXYZ")
@@ -3170,8 +3199,15 @@ class TvScene:
             log("tv: auto full screen after %d s without a key" % quiet)
         sec = s["section"]
         if page and page["t"] == "player":
+            if cls.spectrum_style is None:
+                cls.load_style()
             bg = cls.player_page(cv, st, now_album, t)
-            cls.shift(cv, *cls.pixel_shift(now))
+            dx, dy = cls.pixel_shift(now)
+            cls.shift(cv, dx, dy)
+            if cls.spectrum_style == 1 and bg:
+                # the cover must lie over the bars: it is also sent as its own image (the background's crop, with the
+                # rounded corners and the shadow's edge), above the spectrum in the z-order
+                cv.crop_img(bg, 80 + dx, 190 + dy, 560, 560)
             return cls.assemble(bg, sec, page, st, playing, cv)
 
         # glass panels and the top bar
@@ -3688,7 +3724,10 @@ class TvScene:
             cv.text(x + w // 2, 548, label, 28, cls.WHITE if on else (255, 255, 255, 150), 600, anchor="mm")
             x += w + 12
         # the spectrum's box (test: a patched player with its flag file draws fake level bars; others ignore the line)
-        cv.lines.append("spectrum 720 600 1120 216 40 9ccaff")
+        if cls.spectrum_style == 1:     # Zidoo look: 16 wide translucent segmented bars over the page, behind the cover and texts
+            cv.lines.append("spectrum %d %d %d %d 16 %s 1" % (cls.SPECTRUM_BOX1 + (cls.SPECTRUM_COLOUR1,)))
+        else:
+            cv.lines.append("spectrum 720 600 1120 216 40 9ccaff")
         # the progress (the player moves the bar and the two times itself: scene line "time")
         if st.get("duration"):
             cv.rr(80, 836, 1760, 10, 5, (255, 255, 255, 56))
@@ -3715,20 +3754,55 @@ class TvScene:
             cv.shapes.append(("dot", x + 28, 962, 6, line + (255,)))
             cv.text(x + 46, 963, label, 20, colour + (255,), mono=True)
         cv.item(80, 190, 560, 560, "fs", "n")                   # the page's only item: it takes the focus, shows nothing
-        cls.hints(cv, t, t["h_player"])
+        cls.hints(cv, t, t["h_player"], "spectrum")
         return key or ""
 
     @classmethod
-    def hints(cls, cv, t, hint):
-        """The key hints line, drawn in: the colour keys' dots and sections, then the page's own hint."""
+    def hints(cls, cv, t, hint, yellow="tidal"):
+        """The key hints line, drawn in: the colour keys' dots and sections, then the page's own hint. yellow: the label
+        of the yellow key (the full-screen player uses it for the spectrum's style)."""
         x = 80
-        for colour, k in (((229, 72, 77, 255), "home"), ((48, 164, 108, 255), "library"), ((245, 217, 10, 255), "tidal"), ((62, 99, 221, 255), "radios")):
+        for colour, k in (((229, 72, 77, 255), "home"), ((48, 164, 108, 255), "library"), ((245, 217, 10, 255), yellow), ((62, 99, 221, 255), "radios")):
             cv.shapes.append(("dot", x + 6, 1058, 6, colour))
             cv.text(x + 18, 1058, t[k], 18, cls.GREY, 600)
             x += 18 + TvImages.measure(t[k], 18, 600) + 22
         cv.text(x + 12, 1058, t["keys"] + "   ·   " + hint, 18, cls.GREY, 600)
 
     # ---- keys -------------------------------------------------------------------------------------------------
+    # The spectrum's look on the full-screen page: 0 thin bars right of the cover (the first version), 1 the Zidoo look.
+    SPECTRUM_STYLES = 2
+    SPECTRUM_BOX1 = (80, 340, 1760, 490)      # x, y, w, h of style 1: full width, behind the cover and the texts
+    SPECTRUM_COLOUR1 = "50ffffff"             # aarrggbb: translucent white
+    spectrum_style = None                     # loaded from DATA_DIR/tv-spectrum-style on first use
+
+    @classmethod
+    def _style_file(cls):
+        return os.path.join(DATA_DIR, "tv-spectrum-style")
+
+    @classmethod
+    def load_style(cls):
+        try:
+            with open(cls._style_file(), encoding="utf-8") as f:
+                n = int(f.read().strip())
+            cls.spectrum_style = n if 0 <= n < cls.SPECTRUM_STYLES else 1
+        except (OSError, ValueError):
+            cls.spectrum_style = 1                # the owner's choice: the Zidoo look is the default
+        return cls.spectrum_style
+
+    @classmethod
+    def cycle_style(cls):
+        n = ((cls.spectrum_style if cls.spectrum_style is not None else cls.load_style()) + 1) % cls.SPECTRUM_STYLES
+        cls.spectrum_style = n
+        try:
+            os.makedirs(DATA_DIR, exist_ok=True)
+            tmp = cls._style_file() + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write(str(n))
+            os.replace(tmp, cls._style_file())
+        except OSError as ex:                     # kept in memory only
+            log("tv: cannot save the spectrum style:", repr(ex))
+        return n
+
     SHIFT = ((0, 0), (4, 0), (4, 4), (0, 4), (-4, 4), (-4, 0), (-4, -4), (0, -4), (4, -4))
 
     @classmethod
@@ -3924,6 +3998,9 @@ class TvScene:
         if key in ("toggle", "next", "prev", "stop"):
             if PI:
                 cls.act("key", PI.key, key)
+            return
+        if key == "yellow" and s["stack"] and s["stack"][-1]["t"] == "player":
+            cls.cycle_style()                        # on the full-screen player, yellow changes the spectrum's look
             return
         colours = {"red": "home", "green": "library", "yellow": "tidal", "blue": "radios"}
         if key in colours:
@@ -19923,7 +20000,10 @@ class Handler(BaseHTTPRequestHandler):
                 if m.group(1) == "cover":
                     path = TvImages.cover(m.group(2), int(arg("s", "172")), arg("f") if arg("f") in ("round", "logo") else "", arg("b")[:16])
                 else:
-                    path = TvImages.background("" if m.group(2) == "none" else m.group(2), arg("l"))
+                    key = "" if m.group(2) == "none" else m.group(2)
+                    crop = re.fullmatch(r"(\d{1,4}),(\d{1,4}),(\d{1,4}),(\d{1,4})", arg("c")) if arg("c") else None
+                    path = (TvImages.background_crop(key, arg("l"), tuple(int(v) for v in crop.groups())) if crop
+                            else TvImages.background(key, arg("l")))
             except (OSError, ValueError) as ex:
                 log("tv image failed:", url.path, repr(ex))
                 path = None
