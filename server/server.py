@@ -3784,7 +3784,10 @@ class TvScene:
         # the spectrum's box: bars of the cover's accent colour (the default until it is known)
         n, sty = lk["bars"], lk["spec_style"]
         bx, by, bw, bh = lk["spec"]
-        cv.lines.append("spectrum %d %d %d %d %d %s %d" % (bx, by, bw, bh, n, TvImages.accent(key) or cls.ACCENT, sty))
+        colour = TvImages.accent(key) or cls.ACCENT
+        cv.lines.append("spectrum %d %d %d %d %d %s %d" % (bx, by, bw, bh, n, colour, sty))
+        if sty == 3:        # mirrored bars: the patch leaves the axis' gap but draws no line; 3 px, translucent, the bars' colour
+            cv.box(bx, by + bh // 2 - 1, bw, 3, "4d" + colour)
         # the progress (the player moves the bar and the two times itself: scene line "time")
         if st.get("duration"):
             cv.rr(80, 836, 1760, 10, 5, (255, 255, 255, 56))
