@@ -33,8 +33,11 @@ class AutoFull(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
         os.environ.pop("TV_AUTOFULL_S", None)
-        self.addCleanup(setattr, S.TvScene, "spectrum_style", S.TvScene.spectrum_style)
-        S.TvScene.spectrum_style = 0                  # the first look (the style tests are in test_tv_spectrum_style)
+        self.addCleanup(setattr, S.TvScene, "look", S.TvScene.look)
+        S.TvScene.look = "D"                          # the default look (the look tests are in test_tv_spectrum_style)
+        pa = mock.patch.object(S.TvImages, "accent", staticmethod(lambda key: None))
+        pa.start()
+        self.addCleanup(pa.stop)
         self.saved = copy.deepcopy(S.TvScene.state)
         S.TvScene.state.update(section="home", focus="now-card", stack=[], rows={}, q="")
         self.addCleanup(S.TvScene.state.update, self.saved)
@@ -164,9 +167,9 @@ class AutoFull(unittest.TestCase):
                 self.assertEqual((b[1] - a[1], b[2] - a[2], b[3] - a[3], b[4] - a[4]), (4, -4, 4, -4))
             else:
                 self.assertEqual((b[1] - a[1], b[2] - a[2]), (4, -4))
-        self.assertIn("spectrum 724 596 1120 216 40 9ccaff", moved.lines)
-        self.assertIn("item 84 186 560 560 fs n", moved.items)
-        self.assertTrue(any(l.startswith("txt 0 724 172 ") for l in moved.lines))
+        self.assertIn("spectrum 84 556 1760 260 22 9ccaff 2", moved.lines)
+        self.assertIn("item 84 146 400 400 fs n", moved.items)
+        self.assertTrue(any(l.startswith("txt 0 524 152 ") for l in moved.lines))
         self.assertEqual(len(base.lines), len(moved.lines))
         self.assertEqual(S.TvScene.pixel_shift(0), (0, 0))
         steps = {S.TvScene.pixel_shift(60 * i) for i in range(9)}
@@ -178,7 +181,7 @@ class AutoFull(unittest.TestCase):
         self.clock.t = 60 * 9 * 1000 + 60                 # step 1 of the cycle: (4, 0)
         text = S.TvScene.build("en")[0]
         self.assertIn("img 0 0 0 1920 1080 ", text)
-        self.assertIn("item 84 190 560 560 fs n", text)
+        self.assertIn("item 84 150 400 400 fs n", text)
 
 
 class SelfOpeningPatch(unittest.TestCase):
