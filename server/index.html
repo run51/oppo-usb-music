@@ -10548,15 +10548,11 @@ html.remote body.np-mode .r-badge { display: none; }
     var badge = signalRows(sg).badge;
     var sentence = direct ? t('sp_s_direct') : orig ? t('sp_s_orig') : lossy ? t('sp_s_lossy', net || t('rp_net_any')) : t('sp_s_lossless');
     kids.push(el('div', { 'class': 'sp-head' }, [el('span', { 'class': 'sp-title', text: t('sp_title') }), el('span', { 'class': 'chain-badge ' + badge[0], text: badge[1] })]),
-      el('div', { 'class': 'sp-row' }, row), el('div', { 'class': 'sp-sent', text: sentence }));
+      el('div', { 'class': 'sp-row' }, row));      // the sentence and the cache / mix / rate notes live in the Details sheet
     var notes = [];
-    if (sg && sg.cache === 'hit') notes.push(t('rp_cached'));
-    else if (sg && sg.cache === 'live' && sg.delivered !== 'orig') notes.push(t('rp_live'));
     if (sg && sg.liveFailed && sg.liveFailed.length) notes.push(t('rp_live_fb', sg.liveFailed.map(function (x) { return x.toUpperCase(); }).join(', '), String(sg.delivered || '').toUpperCase()));
     if (sg && sg.realtime && sg.realtime < 1.3) notes.push(t('rp_slow', (+sg.realtime).toFixed(1)));
     if (sg && sg.auto && sg.autoSteps > 0) notes.push(t('ph_stepped', levelName(sg.level), autoReason(sg.autoReason)));
-    if (sg && sg.mixRate) notes.push(t('rp_mix', tkHz(sg.mixRate)));
-    if (sg && sg.bps) notes.push(t('rp_got', (sg.bps / 1e6).toLocaleString(LANG === 'fr' ? 'fr-FR' : 'en-GB', { maximumFractionDigits: 1 })));
     var use = live ? radioDataUse(sg) : '';
     if (use) kids.push(el('div', { 'class': 'sp-use', text: use }));
     if (notes.length) kids.push(el('div', { 'class': 'rp-notes', text: notes.join(' · ') }));

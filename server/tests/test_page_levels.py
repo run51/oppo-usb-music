@@ -251,10 +251,11 @@ class PageTests(unittest.TestCase):
         self.assertIn("decodes at 0.7× real time", p[1])
         self.assertRegex(p[2], r"FLAC 24/96 2\.0.*→.*Server.*Original.*→.*Network.*Original format.*→.*Phone")
         self.assertIn("USB", p[2])
-        self.assertIn("Android mixes at 48 kHz", p[2])
-        self.assertIn("8.2 Mbit/s received", p[2])
+        self.assertNotIn("Android mixes at", p[2])                  # the inline path is the four boxes only: the notes are in the Details sheet
+        self.assertNotIn("Mbit/s received", p[2])
         self.assertRegex(p[3], r"FLAC 24/96.*→.*Server.*48 kHz · dither.*→.*Network.*CD quality.*FLAC 16/48.*→.*Phone")
-        self.assertIn("from the server’s cache", p[3])
+        self.assertNotIn("from the server’s cache", p[3])
+        self.assertNotIn("Converted by the server", p[3])
         self.assertIn("Automatic lowered it to CD quality (the player ran dry)", p[3])
 
     def test_signal_path_french(self):
