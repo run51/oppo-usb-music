@@ -81,7 +81,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.0.30-beta"
+VERSION = "1.0.31-beta"
 ENV = os.environ.get
 
 try:                                     # live spectrum building blocks, next to server.py (an incomplete copy only loses it)
@@ -17931,7 +17931,7 @@ class RemoteHandler(BaseHTTPRequestHandler):
         self.send_json(later_ids(), etag=True)
 
     def api_smart(self):
-        """GET /api/smart: the smart lists with their members (the page's and Android Auto's one view, evaluated here)."""
+        """GET /api/smart: the smart lists with their members (the page's view, evaluated here)."""
         self.send_json(smart_view(), etag=True)
 
     LISTS_KEYS = {"list", "on"}

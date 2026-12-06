@@ -162,6 +162,10 @@ scenes the player draws):
 | ![TV page: home and now playing](docs/screenshots/tv-home.jpg) | ![TV page: hybrid SACD, multichannel or stereo](docs/screenshots/tv-album-sacd.jpg) |
 | ![TV page: library](docs/screenshots/tv-library.jpg) | ![TV page: Tidal](docs/screenshots/tv-tidal.jpg) |
 
+While music plays, OK on the *Now playing* card opens a full-screen player (it also opens by itself after two minutes
+without a key), in three looks on the yellow key. With player patch 1.5.22, a Raspberry Pi playing through MPD and the
+[spectrum install](docs/spectrum-install.md), live level bars follow the music (off by default).
+
 The first setup: the assistant, the OPPO's player patch installed from the app, its USB DAC firmware written through
 the Pi, the test of the 8 channels:
 
