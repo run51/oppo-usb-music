@@ -98,7 +98,7 @@ class FullScreen(unittest.TestCase):
         self.open()
         self.assertEqual(S.TvScene.state["stack"][-1]["t"], "player")
         text = self.scene()
-        self.assertIn("item 80 150 400 400 fs n", text)
+        self.assertIn("item 80 60 460 460 fs n", text)
         self.assertNotIn("now-card", text)
         self.assertIn("focus fs", text)
 
@@ -182,8 +182,42 @@ class FullScreen(unittest.TestCase):
         cv = S.TvCanvas()
         S.TvScene.player_page(cv, self.pi.status(), Lib.albums["a1"], S.TvScene.T["fr"])
         shown = [sh[3] for sh in cv.shapes if sh[0] == "txt"]
-        for want in ("44,1 KHZ", "Stéréo 2.0", "LECTEUR USB", "AMPLI", "NATIF", "Lecture"):
+        for want in ("44,1 KHZ", "Stéréo 2.0", "LECTEUR USB", "AMPLI", "NATIF"):
             self.assertIn(want, shown)
+
+    def test_no_top_banner_on_the_player_page_but_elsewhere(self):
+        banner = ("OPPO Music", "Home", "Library", "Tidal", "Radios", "Search", "Player")
+        self.open()
+        cv = S.TvCanvas()
+        S.TvScene.lang = "en"
+        S.TvScene.player_page(cv, self.pi.status(), Lib.albums["a1"], S.TvScene.T["en"])
+        shown = [sh[3] for sh in cv.shapes if sh[0] == "txt"]
+        self.assertNotIn("OPPO Music", shown)
+        self.assertNotIn("Player", shown)
+        self.assertFalse([sh for sh in cv.shapes if sh[0] == "rr" and sh[1:5] == (40, 30, 1840, 100)])    # the pill
+        self.assertTrue(all(sh[2] >= 60 - 30 for sh in cv.shapes if sh[0] in ("rr", "txt", "pic")))           # nothing up in the old band
+        self.assertIn("Home", shown)                                 # the bottom hint line keeps the colour keys
+        self.assertIn("Look", shown)
+        S.TvScene.state["stack"] = []                                # the other pages keep the banner
+        S.TvScene.state["focus"] = "now-card"
+        seen = []
+        real = S.TvCanvas.background
+        with mock.patch.object(S.TvCanvas, "background", lambda cv, key: seen.append(list(cv.shapes)) or real(cv, key)):
+            S.TvScene.build("en")
+        self.assertIn("OPPO Music", [sh[3] for sh in seen[-1] if sh[0] == "txt"])
+
+    def test_colour_keys_still_work_without_the_banner(self):
+        for key, section in (("red", "home"), ("green", "library"), ("blue", "radios")):
+            self.open()
+            S.TvScene.key(key, "fs")
+            self.assertEqual(S.TvScene.state["section"], section)
+            self.assertEqual(S.TvScene.state["stack"], [])
+            S.TvScene.state.update(section="home", focus="now-card", stack=[])
+        self.open()
+        S.TvScene.key("yellow", "fs")                                # the look, not Tidal
+        self.assertEqual(S.TvScene.state["stack"][-1]["t"], "player")
+        S.TvScene.key("back", "fs")
+        self.assertEqual(S.TvScene.state["stack"], [])
 
     def test_keys(self):
         self.open()

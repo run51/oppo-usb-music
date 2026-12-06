@@ -167,9 +167,9 @@ class AutoFull(unittest.TestCase):
                 self.assertEqual((b[1] - a[1], b[2] - a[2], b[3] - a[3], b[4] - a[4]), (4, -4, 4, -4))
             else:
                 self.assertEqual((b[1] - a[1], b[2] - a[2]), (4, -4))
-        self.assertIn("spectrum 84 556 1760 260 22 9ccaff 2", moved.lines)
-        self.assertIn("item 84 146 400 400 fs n", moved.items)
-        self.assertTrue(any(l.startswith("txt 0 524 152 ") for l in moved.lines))
+        self.assertIn("spectrum 84 536 1760 280 22 9ccaff 2", moved.lines)
+        self.assertIn("item 84 56 460 460 fs n", moved.items)
+        self.assertTrue(any(l.startswith("txt 0 584 62 ") for l in moved.lines))
         self.assertEqual(len(base.lines), len(moved.lines))
         self.assertEqual(S.TvScene.pixel_shift(0), (0, 0))
         steps = {S.TvScene.pixel_shift(60 * i) for i in range(9)}
@@ -181,7 +181,7 @@ class AutoFull(unittest.TestCase):
         self.clock.t = 60 * 9 * 1000 + 60                 # step 1 of the cycle: (4, 0)
         text = S.TvScene.build("en")[0]
         self.assertIn("img 0 0 0 1920 1080 ", text)
-        self.assertIn("item 84 150 400 400 fs n", text)
+        self.assertIn("item 84 60 460 460 fs n", text)
 
 
 class SelfOpeningPatch(unittest.TestCase):
