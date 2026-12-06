@@ -134,7 +134,7 @@ class Feed(unittest.TestCase):
         f = self.make(enabled=False)
         f.step(self.at(0.1))
         self.assertEqual(f.pump(self.t), 0)
-        self.assertEqual(self.mpd.log, [])
+        self.assertEqual(self.mpd.log, [("outputs",)])   # only the one-shot look for an output left enabled
 
     def test_no_destination(self):
         f = self.make(dest=lambda: "")
@@ -417,6 +417,69 @@ class Feed(unittest.TestCase):
         f.pump(self.t)
         audio = [x for x in (spectrum.decode_udp(d) for d, _ in self.sent) if x[1]]
         self.assertEqual(len(audio), 2)
+
+    def test_the_file_turns_it_on_and_off_without_a_restart(self):
+        import tempfile
+        d = tempfile.mkdtemp()
+        f = self.make(enabled=False, data_dir=d)
+        f.step(self.at(0.1))
+        self.assertFalse(f.on)
+        open(os.path.join(d, "spectrum.on"), "w").close()
+        f.step(self.at(10))                              # within 30 s: not looked at yet
+        self.assertFalse(f.enabled)
+        self.scene = self.at(25)
+        f.step(self.t)                                   # 35 s since the first check
+        self.assertTrue(f.enabled and f.on and self.mpd.spectrum_on())
+        os.remove(os.path.join(d, "spectrum.on"))
+        self.scene = self.at(31)
+        f.step(self.t)
+        self.assertFalse(f.enabled or f.on or self.mpd.spectrum_on())
+        self.assertTrue(self.conns[0].closed)
+        self.assertEqual(f.pump(self.t), 0)
+
+    def test_env_on_wins_over_a_missing_file(self):
+        import tempfile
+        f = self.make(enabled=True, data_dir=tempfile.mkdtemp())
+        f.step(self.at(0.1))
+        self.assertTrue(f.on)
+
+    def test_conf_file_overrides_delay_and_idle_per_run(self):
+        import tempfile
+        d = tempfile.mkdtemp()
+        f = self.make(data_dir=d)
+        with open(os.path.join(d, "spectrum.conf"), "w") as fh:
+            fh.write("# comment\ndelay=0,55\nIDLE = 8\nbogus=1\ndelay_x\n")
+        logs = []
+        old, S.log = S.log, lambda *a: logs.append(a)
+        try:
+            f.step(self.at(0.1))
+        finally:
+            S.log = old
+        self.assertEqual((f.delay, f.idle), (0.55, 8.0))
+        self.assertEqual(sum(1 for a in logs if any("ignored line" in str(x) for x in a)), 2)
+        os.remove(os.path.join(d, "spectrum.conf"))      # the next run: back to the environment's values
+        f._stop(self.t, "test")
+        f.retry_at = 0
+        self.scene = self.at(1)
+        f.step(self.t)
+        self.assertEqual((f.delay, f.idle), (0.4, 5.0))
+
+    def test_conf_values_are_clamped(self):
+        import tempfile
+        d = tempfile.mkdtemp()
+        f = self.make(data_dir=d)
+        with open(os.path.join(d, "spectrum.conf"), "w") as fh:
+            fh.write("delay=99\nidle=0\n")
+        f.step(self.at(0.1))
+        self.assertEqual((f.delay, f.idle), (5.0, 1.0))
+
+    def test_disabled_feature_cleans_a_left_output_once(self):
+        f = self.make(enabled=False)
+        self.mpd.outs["spectrum"]["outputenabled"] = "1"
+        for _ in range(3):
+            f.step(self.at(0.5))
+        self.assertFalse(self.mpd.spectrum_on())
+        self.assertEqual([c for c in self.mpd.log if c[0] == "disableoutput"], [("disableoutput", "1")])
 
     def test_scene_stamps_when_player_page_is_built(self):
         S.TvScene.player_page_at = 0

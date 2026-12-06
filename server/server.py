@@ -9018,10 +9018,14 @@ class SpectrumFeed:
     HEARTBEAT = 0.2                  # s between "no audio" datagrams while nothing is analysed
 
     def __init__(self, status, mpd, scene_at, dest, connect, udp, clock=time.time, delay=0.4, idle=5.0,
-                 enabled=True, threaded=True):
+                 enabled=True, threaded=True, data_dir=None):
         self.status, self.mpd, self.scene_at, self.dest = status, mpd, scene_at, dest
         self.connect, self.udp, self.clock = connect, udp, clock
         self.delay, self.idle, self.enabled, self.threaded = float(delay), float(idle), enabled, threaded
+        self.env_on, self.data_dir = enabled, data_dir       # SPECTRUM=1, or the file spectrum.on in data_dir (checked every 30 s)
+        self.base_delay, self.base_idle = self.delay, self.idle   # the environment's values; spectrum.conf overrides them per run
+        self.config_at = 0.0
+        self.cleanup_tries = 0
         self.lock = threading.RLock()
         self.on = False                  # the output is enabled and the forwarder connected
         self.dirty = False               # the output may be enabled (a disable is owed)
@@ -9090,11 +9094,58 @@ class SpectrumFeed:
             return None
 
     # -------------------------------------------------------------------------- the state machine
+    def _file_on(self):
+        return bool(self.data_dir) and os.path.exists(os.path.join(self.data_dir, "spectrum.on"))
+
+    def refresh_enabled(self, now, force=False):
+        """SPECTRUM=1 or the file spectrum.on in the data folder: re-checked every 30 s, no restart needed."""
+        if not force and now - self.config_at < 30:
+            return
+        self.config_at = now
+        on = bool(self.env_on) or self._file_on()
+        if on != self.enabled:
+            log("spectrum: %s (%s)" % ("enabled" if on else "disabled", "SPECTRUM=1" if self.env_on else "spectrum.on in the data folder"))
+            self.enabled = on
+
+    def read_conf(self):
+        """DATA_DIR/spectrum.conf, lines KEY=VALUE (delay, idle; a decimal comma is fine), read when a run starts. A bad
+        line is logged once and ignored; a missing file means the environment's values."""
+        self.delay, self.idle = self.base_delay, self.base_idle
+        if not self.data_dir:
+            return
+        try:
+            with open(os.path.join(self.data_dir, "spectrum.conf"), encoding="utf-8") as f:
+                lines = f.read().splitlines()
+        except OSError:
+            return
+        for ln in lines:
+            ln = ln.split("#", 1)[0].strip()
+            if not ln:
+                continue
+            k, _, v = ln.partition("=")
+            k = k.strip().lower()
+            try:
+                if k == "delay":
+                    self.delay = max(0.0, min(5.0, float(v.strip().replace(",", "."))))
+                elif k == "idle":
+                    self.idle = max(1.0, min(600.0, float(v.strip().replace(",", "."))))
+                else:
+                    raise ValueError(k)
+            except ValueError:
+                self.warn("conf:" + ln, "spectrum.conf: ignored line %r" % ln)
+
     def step(self, now=None):
         now = self.clock() if now is None else now
         with self.lock:
+            self.refresh_enabled(now)
             if not self.enabled:
                 self.consumer = False
+                if self.on:
+                    self._stop(now, "disabled")
+                elif self.dirty and now >= self.retry_at:
+                    self._disable(now)
+                if not self.on and not self.dirty and not self.cleaned and now >= self.cleanup_at:
+                    self._cleanup(now)          # an output left enabled by an earlier run is switched off, once
                 return False, False
             consumer, analyse = self.gate(now)
             self.consumer = consumer
@@ -9123,6 +9174,7 @@ class SpectrumFeed:
             return consumer, analyse
 
     def _start(self, now):
+        self.read_conf()
         try:
             conn = self.connect()
         except Exception as ex:          # noqa: BLE001
@@ -9165,7 +9217,8 @@ class SpectrumFeed:
     def _cleanup(self, now):
         """Once per process: an output left enabled by a crashed run is switched off (it would cost MPD CPU for nothing)."""
         done = self._set_output(False, quiet=True)
-        if done is None:
+        self.cleanup_tries += 1
+        if done is None and self.cleanup_tries < 20:
             self.cleanup_at = now + 30
         else:
             self.cleaned = True
@@ -9354,7 +9407,7 @@ SPECTRUM = SpectrumFeed(
     dest=lambda: OPPO_HOST if (PI and CONFIGURED) else "",
     connect=_spectrum_connect, udp=lambda sock, data, addr: sock.sendto(data, addr),
     delay=_env_float("SPECTRUM_DELAY", 0.4), idle=_env_float("SPECTRUM_IDLE", 5.0),
-    enabled=ENV("SPECTRUM", "0") == "1" and PI is not None) if spectrum else None
+    enabled=ENV("SPECTRUM", "0") == "1" and PI is not None, data_dir=DATA_DIR) if spectrum else None
 
 
 # ------------------------------------------------------------------------------------ Roon (extension of the Core)
@@ -21042,11 +21095,11 @@ def main():
     if PI:
         log("Pi: MPD at %s:%d plays everything (the OPPO is its DAC)" % (PI.host, PI.port))
         PI.start()
-        if SPECTRUM and SPECTRUM.enabled:
-            log("spectrum: on for the TV full-screen player (UDP %s:%d, delay %.2f s)" % (OPPO_HOST, SPECTRUM_UDP_PORT, SPECTRUM.delay))
+        if SPECTRUM and spectrum:             # the thread idles while the feature is off (SPECTRUM=1 or DATA_DIR/spectrum.on turn it on)
+            SPECTRUM.refresh_enabled(time.time(), force=True)
+            log("spectrum: %s (UDP %s:%d, delay %.2f s)" % ("on for the TV full-screen player" if SPECTRUM.enabled else "off (create spectrum.on in the data folder to turn it on)",
+                                                              OPPO_HOST, SPECTRUM_UDP_PORT, SPECTRUM.delay))
             SPECTRUM.start()
-        elif SPECTRUM and spectrum and PI:        # off: an output left enabled by an earlier run is switched off once
-            threading.Thread(target=SPECTRUM.cleanup_loop, daemon=True).start()
         threading.Thread(target=RADIO.warm, daemon=True).start()
     if ROON.cfg["enabled"]:
         ROON.start()

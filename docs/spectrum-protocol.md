@@ -63,13 +63,17 @@ header, then raw PCM until either side closes:
 The forwarder drains MPD's fifo at all times (data is thrown away without a client). Who may connect is the install's
 `--allow` list (`--server-ip`); without a list, any client on the network can read it (`--any`).
 
-## 3. Server settings (environment variables of the container; nothing is saved from the page)
+## 3. Server settings
 
-| variable | default | meaning |
+Turned on by `SPECTRUM=1` in the environment **or** the empty file `spectrum.on` in the data folder (checked every 30 s). Values:
+the environment variables below, overridden by the lines `delay=` / `idle=` of `spectrum.conf` in the data folder (read at the
+start of each run).
+
+| variable / conf key | default | meaning |
 |---|---|---|
-| `SPECTRUM` | `0` | `1` turns the feature on |
-| `SPECTRUM_DELAY` | `0.4` | seconds the frames are held back to match the sound (calibrate with a click track) |
-| `SPECTRUM_IDLE` | `5` | seconds without a scene poll on the full-screen page before it stops |
+| `SPECTRUM` | `0` | `1` turns the feature on (as does the file `spectrum.on`) |
+| `SPECTRUM_DELAY` / `delay` | `0.4` | seconds the frames are held back to match the sound (0..5; calibrate with a click track) |
+| `SPECTRUM_IDLE` / `idle` | `5` | seconds without a scene poll on the full-screen page before it stops (1..600) |
 
 ## 4. What plays what
 

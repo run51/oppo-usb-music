@@ -16,14 +16,20 @@ On the Pi (as root, repository checked out or copied there):
    playing; `--no-restart` skips it). If MPD does not come back, the original `mpd.conf` is restored and MPD restarted again. It prints the output's state at the end (`outputenabled: 0`).
 3. Check: `systemctl status oppo-spectrum-forward` is active, `journalctl -u oppo-spectrum-forward -n 5` shows the fifo open.
 
-On the server: set `SPECTRUM=1` (and optionally `SPECTRUM_DELAY`) in the container's environment and restart the container
-(when nothing plays). The log says `spectrum: on for the TV full-screen player`. Without the player patch that receives
-UDP port 47281, nothing visible happens; the datagrams are dropped by the player.
+On the server (no container change, no restart): create the empty file `spectrum.on` in the server's data folder (`DATA_DIR`,
+`/data` in the container, e.g. `touch <appdata>/oppo-usb-music/data/spectrum.on`). The feed thread runs from boot whenever the
+USB player is configured and idles while the feature is off; it looks for the file every 30 s, so within half a minute the log
+says `spectrum: enabled`. `SPECTRUM=1` in the environment does the same (and the file is then not needed). Optional
+`spectrum.conf` in the data folder, lines `KEY=VALUE` (`delay=0.4` seconds the frames are held back, `idle=5` seconds without
+a scene poll before it stops; decimal comma accepted, `#` comments), read each time a run starts: edit it between songs
+while calibrating the delay, no restart. Without the player patch that receives UDP port 47281, nothing visible happens;
+the datagrams are dropped by the player.
 
 ## Rollback
 
-* Server: unset `SPECTRUM` (or `0`), restart the container. The feed is not started. At each start (even with `SPECTRUM=0`),
-  and at a clean exit, the server switches MPD's `spectrum` output off if it finds it enabled (nothing is sent when the
+* Server: remove `spectrum.on` (and `spectrum.conf`; unset `SPECTRUM` if it was used). Within 30 s the feed stops, closes the
+  forwarder connection and switches the output off. While the feature is off, the server still switches MPD's `spectrum`
+  output off once at each start and at a clean exit, the server switches MPD's `spectrum` output off if it finds it enabled (nothing is sent when the
   output does not exist), so a leftover enabled output cannot outlive a run.
 * Pi: `sudo player/spectrum/rollback.sh` (nothing playing): removes the output block (both markers must be present, else it
   refuses) from `mpd.conf`, stops and removes the unit and forwarder, restarts MPD. The copy of the conf before the
@@ -45,7 +51,7 @@ UDP port 47281, nothing visible happens; the datagrams are dropped by the player
    module on the Pi.
 5. Delay: play a click track (one click per second); with the TV recording the screen next to the speakers (a phone
    filming both), compare the bar jump with the sound; adjust `SPECTRUM_DELAY` by the difference (bars early: increase),
-   restart the container each time, or do it once on the patch side.
+   edit `delay=` in `spectrum.conf` (read at the next run: leave the page or pause for a few seconds and come back), or do it once on the patch side.
 6. Killing the forwarder (`systemctl stop oppo-spectrum-forward`) while the page is on: playback must continue untouched,
    the log says the connection was lost once and the output is disabled within seconds.
 7. Page closed, nothing sent: `tcpdump -n udp port 47281` on the server shows nothing while the page is not on the
