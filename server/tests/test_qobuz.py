@@ -1,0 +1,267 @@
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+import urllib.error
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+import qobuz  # noqa: E402
+
+COVER = "https://static.qobuz.com/images/covers/ab/cd/abcdef1234567_600.jpg"
+ALBUM = {"id": "abc123", "title": "Harbour Lights", "version": "Deluxe", "artist": {"id": 42, "name": "The Quiet Meridian"},
+         "image": {"large": COVER, "small": COVER.replace("_600", "_230")}, "maximum_bit_depth": 24,
+         "maximum_sampling_rate": 96.0, "hires": True, "hires_streamable": True, "streamable": True, "tracks_count": 2,
+         "duration": 400, "release_date_original": "2019-05-03", "label": {"name": "Blue Door"}, "genre": {"name": "Jazz"},
+         "upc": "0123456789012", "parental_warning": False, "product_type": "album", "media_count": 1,
+         "description": "<p>A <b>quiet</b> record.</p>", "awards": [{"name": "Diapason d'or"}],
+         "goodies": [{"name": "Livret numérique", "file_format_id": 21, "url": "https://x/y.pdf"}],
+         "tracks": {"items": [
+             {"id": 1001, "title": "Opening", "duration": 200, "track_number": 1, "media_number": 1, "streamable": True,
+              "hires_streamable": True, "maximum_bit_depth": 24, "performers": "Ann Lee, Piano - Bo Ray, Bass, Producer",
+              "composer": {"name": "C. Auteur"}, "performer": {"id": 42, "name": "The Quiet Meridian"}},
+             {"id": 1002, "title": "Preview only", "duration": 200, "track_number": 2, "streamable": False, "previewable": True,
+              "performer": {"id": 42, "name": "The Quiet Meridian"}}]}}
+
+
+class FakeResp:
+    def __init__(self, data):
+        self.data = data
+
+    def read(self):
+        return json.dumps(self.data).encode()
+
+
+class Fake:
+    """An opener: answers by method name, records the requests (url, headers)."""
+    def __init__(self, answers):
+        self.answers, self.calls = answers, []
+
+    def __call__(self, req, timeout):
+        self.calls.append((req.full_url, dict(req.header_items())))
+        method = req.full_url.split("/0.2/")[1].split("?")[0]
+        a = self.answers[method]
+        if isinstance(a, int):
+            raise urllib.error.HTTPError(req.full_url, a, "x", {}, io.BytesIO(b""))
+        return FakeResp(a)
+
+
+class Clock:
+    def __init__(self):
+        self.t = 1000.0
+
+    def __call__(self):
+        return self.t
+
+    def sleep(self, s):
+        self.t += s
+
+
+def make(answers, connected=True, secret="0" * 32):
+    d = tempfile.mkdtemp()
+    path = os.path.join(d, "session.json")
+
+    def write_private(p, data):
+        with open(p, "w") as f:
+            json.dump(data, f)
+        os.chmod(p, 0o600)
+
+    def read_json(p):
+        try:
+            with open(p) as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return None
+
+    s = qobuz.QobuzSession(path, write_private, read_json)
+    if connected:
+        s.save("tok-1234567890", "123456789", secret)
+    clk, fake = Clock(), Fake(answers)
+    client = qobuz.QobuzClient(s, opener=fake, clock=clk, sleep=clk.sleep)
+    return s, client, fake, clk, path
+
+
+class ShapeTests(unittest.TestCase):
+    def test_album_json_like_tidal(self):
+        a = qobuz.album_json(ALBUM)
+        self.assertEqual(a["id"], "abc123")
+        self.assertEqual(a["title"], "Harbour Lights (Deluxe)")
+        self.assertEqual((a["artist"], a["artistId"], a["year"], a["tracks"], a["quality"]), ("The Quiet Meridian", 42, 2019, 2, "hires"))
+        self.assertEqual(a["format"], {"bits": 24, "rate": 96000})
+        self.assertEqual(a["cover"], "/api/qobuz/cover/abcdef1234567?s=320")
+        self.assertFalse(a["atmos"])
+
+    def test_quality(self):
+        self.assertEqual(qobuz.quality_of({"maximum_bit_depth": 16, "streamable": True}), "lossless")
+        self.assertEqual(qobuz.quality_of({"hires_streamable": True}), "hires")
+        self.assertEqual(qobuz.quality_of({"streamable": False}), "high")
+        self.assertEqual(qobuz.quality_of({"streamable": False, "previewable": True}), "lossless")
+
+    def test_a_foreign_image_is_never_used(self):
+        self.assertIsNone(qobuz.image_of({"image": {"large": "https://evil.example/x.jpg"}}))
+        self.assertIsNone(qobuz.cover_path("https://evil.example/images/covers/ab/cd/x_1.jpg", 320))
+
+    def test_album_detail(self):
+        d = qobuz.album_detail(ALBUM)
+        self.assertEqual((d["label"], d["genre"], d["upc"], d["awards"], d["booklet"]), ("Blue Door", "Jazz", "0123456789012", ["Diapason d'or"], True))
+        self.assertEqual(d["description"], "A quiet record.")
+        self.assertEqual([t["n"] for t in d["items"]], [1, 2])
+        self.assertTrue(d["items"][0]["available"] and not d["items"][0]["preview"])
+        self.assertTrue(d["items"][1]["available"] and d["items"][1]["preview"])      # a 30 s extract is flagged, not hidden
+        self.assertEqual(d["items"][0]["credits"][0], {"name": "Ann Lee", "roles": ["Piano"]})
+        self.assertEqual(d["items"][0]["credits"][1], {"name": "Bo Ray", "roles": ["Bass", "Producer"]})
+        self.assertEqual(d["items"][0]["credits"][2]["roles"], ["Composer"])
+
+    def test_track_and_playlist_and_artist(self):
+        t = qobuz.track_json(dict(ALBUM["tracks"]["items"][0], album={"id": "abc123", "title": "Harbour Lights", "image": ALBUM["image"]}))
+        self.assertEqual((t["albumId"], t["quality"], t["cover"]), ("abc123", "hires", "/api/qobuz/cover/abcdef1234567?s=160"))
+        p = qobuz.playlist_json({"id": 7, "name": "Calm", "tracks_count": 3, "duration": 600, "owner": {"name": "Qobuz"}, "images300": [COVER]})
+        self.assertEqual((p["id"], p["title"], p["creator"]), ("7", "Calm", "Qobuz"))
+        self.assertEqual(qobuz.artist_json({"id": 42, "name": "A", "image": {"large": COVER}})["picture"], "/api/qobuz/cover/abcdef1234567?s=320")
+
+
+class SessionTests(unittest.TestCase):
+    def test_token_file_is_private_and_validated(self):
+        s, _, _, _, path = make({}, connected=False)
+        self.assertFalse(s.connected)
+        with self.assertRaises(qobuz.QobuzError):
+            s.save("short", "123456789")
+        with self.assertRaises(qobuz.QobuzError):
+            s.save("tok-1234567890", "not-a-number")
+        with self.assertRaises(qobuz.QobuzError):
+            s.save("tok-1234567890", "123456789", "nothex")
+        s.save("tok-1234567890", "123456789")
+        self.assertTrue(s.connected)
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+        s.clear()
+        self.assertFalse(s.connected)
+        self.assertFalse(os.path.exists(path))
+
+
+class ClientTests(unittest.TestCase):
+    def test_headers_and_not_connected(self):
+        s, c, fake, _, _ = make({"album/get": ALBUM})
+        c.get("album/get", {"album_id": "abc123"})
+        url, headers = fake.calls[0]
+        self.assertIn("album_id=abc123", url)
+        self.assertEqual(headers["X-app-id"], "123456789")
+        self.assertEqual(headers["X-user-auth-token"], "tok-1234567890")
+        s.clear()
+        with self.assertRaises(qobuz.QobuzError) as cm:
+            c.get("album/get", {"album_id": "abc123"})
+        self.assertEqual((cm.exception.code, cm.exception.status), ("qobuz_not_connected", 401))
+        self.assertEqual(len(fake.calls), 1)
+
+    def test_requests_are_spaced_and_signed_ones_need_a_secret(self):
+        s, c, fake, clk, _ = make({"a/b": {}, "favorite/getUserFavorites": {}})
+        c.get("a/b")
+        before = clk.t
+        c.get("a/b")
+        self.assertGreaterEqual(clk.t - before, qobuz.SPACING - 1e-6)
+        c.get("favorite/getUserFavorites", {"type": "albums"}, signed=True)
+        url = fake.calls[-1][0]
+        self.assertIn("request_ts=", url)
+        self.assertIn("request_sig=", url)
+        s.save("tok-1234567890", "123456789", None)
+        with self.assertRaises(qobuz.QobuzError) as cm:
+            c.get("favorite/getUserFavorites", {"type": "albums"}, signed=True)
+        self.assertEqual(cm.exception.code, "qobuz_no_secret")
+
+    def test_signature_scheme(self):
+        import hashlib
+        sig = qobuz.request_sig("track/getFileUrl", {"format_id": 6, "track_id": 5, "app_id": "x"}, 111, "s" * 32)
+        self.assertEqual(sig, hashlib.md5(("trackgetFileUrl" + "format_id6track_id5" + "111" + "s" * 32).encode()).hexdigest())
+
+    def test_429_and_403_pause_everything_401_asks_for_a_login(self):
+        _, c, fake, clk, _ = make({"a/b": 429})
+        with self.assertRaises(qobuz.QobuzError) as cm:
+            c.get("a/b")
+        self.assertEqual(cm.exception.code, "qobuz_paused")
+        self.assertGreater(c.paused_for(), 50)
+        n = len(fake.calls)
+        with self.assertRaises(qobuz.QobuzError):
+            c.get("a/b")
+        self.assertEqual(len(fake.calls), n)                         # nothing sent while paused
+        clk.t += 61
+        self.assertEqual(c.paused_for(), 0)
+        _, c2, _, clk2, _ = make({"a/b": 403})
+        with self.assertRaises(qobuz.QobuzError):
+            c2.get("a/b")
+        self.assertGreater(c2.paused_for(), 1500)
+        _, c3, _, _, _ = make({"a/b": 401})
+        with self.assertRaises(qobuz.QobuzError) as cm:
+            c3.get("a/b")
+        self.assertEqual((cm.exception.code, cm.exception.status), ("qobuz_login_required", 401))
+
+    def test_the_token_never_reaches_the_log(self):
+        s, _, _, clk, _ = make({"a/b": 500})
+        logged = []
+        c = qobuz.QobuzClient(s, opener=Fake({"a/b": 500}), log=lambda *a: logged.append(" ".join(map(str, a))), clock=clk, sleep=clk.sleep)
+        with self.assertRaises(qobuz.QobuzError):
+            c.get("a/b")
+        self.assertTrue(logged)
+        self.assertFalse(any("tok-1234567890" in x or "123456789" in x for x in logged))
+
+
+class CatalogTests(unittest.TestCase):
+    def catalog(self, answers):
+        s, c, fake, clk, _ = make(answers)
+        return qobuz.QobuzCatalog(c, clock=clk), fake
+
+    def test_home_has_one_row_per_non_empty_shelf_and_survives_a_missing_one(self):
+        answers = {"album/getFeatured": {"albums": {"items": [ALBUM]}}}
+        cat, fake = self.catalog(answers)
+        rows = cat.home()["rows"]
+        self.assertEqual([r["key"] for r in rows], list(qobuz.FEATURED))
+        self.assertEqual(rows[0]["items"][0]["title"], "Harbour Lights (Deluxe)")
+        n = len(fake.calls)
+        cat.home()
+        self.assertEqual(len(fake.calls), n)                          # cached
+        cat2, _ = self.catalog({"album/getFeatured": 500})
+        self.assertEqual(cat2.home(), {"rows": []})
+
+    def test_search_album_artist_playlist(self):
+        cat, _ = self.catalog({"catalog/search": {"albums": {"items": [ALBUM]}, "tracks": {"items": ALBUM["tracks"]["items"]},
+                                                  "artists": {"items": [{"id": 42, "name": "A"}]}, "playlists": {"items": []}},
+                               "album/get": ALBUM,
+                               "artist/page": {"id": 42, "name": "A", "biography": {"content": "<i>Bio</i>"}, "top_tracks": ALBUM["tracks"]["items"][:1],
+                                               "similar_artists": {"items": [{"id": 43, "name": "B"}]}},
+                               "playlist/get": {"id": 7, "name": "Calm", "tracks": {"items": ALBUM["tracks"]["items"]}}})
+        r = cat.search(" harbour ")
+        self.assertEqual((len(r["albums"]), len(r["tracks"]), len(r["artists"])), (1, 2, 1))
+        self.assertEqual(cat.search("   "), {"albums": [], "tracks": [], "artists": [], "playlists": []})
+        self.assertEqual(cat.album("abc123")["upc"], "0123456789012")
+        a = cat.artist(42)
+        self.assertEqual((a["bio"], len(a["top"]), a["similar"][0]["name"]), ("Bio", 1, "B"))
+        self.assertEqual(len(cat.playlist(7)["items"]), 2)
+        for bad in ("../x", "a b", ""):
+            with self.assertRaises(ValueError):
+                cat.album(bad)
+        with self.assertRaises(ValueError):
+            cat.artist("x")
+
+    def test_favourites_and_purchases_are_signed_and_bounded(self):
+        cat, fake = self.catalog({"favorite/getUserFavorites": {"albums": {"items": [ALBUM], "total": 1}},
+                                  "purchase/getUserPurchases": {"albums": {"items": [ALBUM], "total": 1}}})
+        self.assertEqual(cat.favorites("albums")["total"], 1)
+        self.assertEqual(cat.purchases("albums")["items"][0]["id"], "abc123")
+        self.assertTrue(all("request_sig=" in u for u, _ in fake.calls))
+        self.assertIn("limit=100", fake.calls[0][0])
+        cat.favorites("albums", 0, 100000)
+        self.assertNotIn("limit=100000", fake.calls[-1][0])
+        for bad in ("playlists", "x"):
+            with self.assertRaises(ValueError):
+                cat.favorites(bad)
+        with self.assertRaises(ValueError):
+            cat.purchases("artists")
+
+    def test_errors_of_the_client_reach_the_caller(self):
+        cat, _ = self.catalog({"album/get": 401})
+        with self.assertRaises(qobuz.QobuzError) as cm:
+            cat.album("abc123")
+        self.assertEqual(cm.exception.code, "qobuz_login_required")
+
+
+if __name__ == "__main__":
+    unittest.main()

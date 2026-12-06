@@ -88,6 +88,10 @@ try:                                     # live spectrum building blocks, next t
     import spectrum
 except ImportError:                      # pragma: no cover
     spectrum = None
+try:                                     # Qobuz browsing (foundation, off by default), next to server.py
+    import qobuz
+except ImportError:                      # pragma: no cover
+    qobuz = None
 MUSIC_ROOT = os.path.abspath(ENV("MUSIC_ROOT", "/music"))
 PORT = int(ENV("PORT", "8098"))
 DATA_DIR = ENV("DATA_DIR", "/data")
@@ -133,6 +137,8 @@ DEFAULTS = {
     # (16/44.1). The cache folder where tracks are written for the USB player, as this container sees it (and as a
     # path inside the NFS export, shown by the settings), and its size cap in GB.
     "tidal_enabled": ENV("TIDAL_ENABLED", "0") == "1",
+    # Qobuz (foundation, personal use, off by default): the owner's own token and application id, never embedded
+    "qobuz_enabled": ENV("QOBUZ_ENABLED", "0") == "1",
     "tidal_quality": "lossless" if ENV("TIDAL_QUALITY", "").strip().lower() == "lossless" else "hires",
     "tidal_cache_dir": ENV("TIDAL_CACHE", "").strip() or "/cache",
     "tidal_cache_nfs": ENV("TIDAL_CACHE_NFS", "").strip().strip("/") or "OPPO USB Music cache",
@@ -6699,6 +6705,7 @@ def clean_settings(body):
     # Tidal: a key the page does not send keeps its current value (a page without the Tidal section); a kept value
     # is only checked when Tidal is on
     out["tidal_enabled"] = bool(body.get("tidal_enabled", SETTINGS["tidal_enabled"]))
+    out["qobuz_enabled"] = bool(body.get("qobuz_enabled", SETTINGS["qobuz_enabled"]))
 
     def tidal(key, value):
         if key == "tidal_quality":
@@ -10978,6 +10985,23 @@ def write_json(path, data):
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False)
     os.replace(tmp, path)
+
+
+# ------------------------------------------------------------------------------------------- Qobuz (foundation)
+
+QOBUZ_ENABLED = bool(SETTINGS["qobuz_enabled"]) and qobuz is not None
+QOBUZ_DIR = os.path.join(DATA_DIR, "qobuz")
+QOBUZ_SESSION = QOBUZ_CLIENT = QOBUZ_CATALOG = None
+if qobuz is not None:
+    QOBUZ_SESSION = qobuz.QobuzSession(os.path.join(QOBUZ_DIR, "session.json"), write_private, read_json)
+    QOBUZ_CLIENT = qobuz.QobuzClient(QOBUZ_SESSION, log=log)
+    QOBUZ_CATALOG = qobuz.QobuzCatalog(QOBUZ_CLIENT)
+
+
+def qobuz_status():
+    s = QOBUZ_SESSION.load() if QOBUZ_SESSION else {}
+    return {"enabled": QOBUZ_ENABLED, "connected": bool(s.get("token")), "signed": bool(s.get("secret")),
+            "pausedFor": QOBUZ_CLIENT.paused_for() if QOBUZ_CLIENT else 0}
 
 
 def tidal_cache_path(path, libraries=()):
@@ -20199,6 +20223,60 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
+    def qobuz_get(self, url, q):
+        """GET /api/qobuz/status, home, search?q, album|artist|playlist/<id>, favorites|purchases?kind (read only; nothing
+        of Qobuz runs when it is off; never served on the remote listener)."""
+        if not QOBUZ_ENABLED:
+            if url.path == "/api/qobuz/status":
+                return self.send_json({"enabled": False, "connected": False, "error": "qobuz_disabled"})
+            return self.send_json({"error": "qobuz_disabled"}, 403)
+        parts = url.path.split("/")             # "", "api", "qobuz", what, id
+
+        def arg(name, default=""):
+            return (q.get(name) or [default])[0]
+
+        def number(name, default):
+            value = arg(name, str(default))
+            if not value.isdigit():
+                raise ValueError("bad_request")
+            return int(value)
+        try:
+            what, ident = (parts[3] if len(parts) > 3 else ""), (parts[4] if len(parts) > 4 else "")
+            if what == "status":
+                return self.send_json(qobuz_status())
+            if what == "home":
+                return self.send_json(QOBUZ_CATALOG.home())
+            if what == "search":
+                return self.send_json(QOBUZ_CATALOG.search(arg("q")))
+            if what in ("album", "artist", "playlist") and ident:
+                return self.send_json(getattr(QOBUZ_CATALOG, what)(ident))
+            if what in ("favorites", "purchases"):
+                return self.send_json(getattr(QOBUZ_CATALOG, what)(arg("kind", "albums"), number("offset", 0), number("limit", 100)))
+        except qobuz.QobuzError as ex:
+            return self.send_json({"error": ex.code}, ex.status)
+        except ValueError as ex:
+            return self.send_json({"error": str(ex) if str(ex) in ("bad_id", "bad_kind", "bad_request") else "bad_request"}, 400)
+        return self.send_json({"error": "not_found"}, 404)
+
+    def qobuz_post(self, url, body):
+        """POST /api/qobuz/login {token, app_id, secret?} (the owner's own, pasted: kept in a private file, never logged)
+        and /api/qobuz/logout."""
+        if not QOBUZ_ENABLED:
+            return self.send_json({"error": "qobuz_disabled"}, 403)
+        try:
+            if url.path == "/api/qobuz/login":
+                QOBUZ_SESSION.save(str(body.get("token") or ""), str(body.get("app_id") or ""),
+                                   body.get("secret") or None)
+                QOBUZ_CATALOG.clear()
+                return self.send_json(qobuz_status())
+            if url.path == "/api/qobuz/logout":
+                QOBUZ_SESSION.clear()
+                QOBUZ_CATALOG.clear()
+                return self.send_json(qobuz_status())
+        except qobuz.QobuzError as ex:
+            return self.send_json({"error": ex.code}, ex.status)
+        return self.send_json({"error": "not_found"}, 404)
+
     def tidal_get(self, url, q):
         """GET /api/tidal/… (account status, catalog, image proxy) and /api/cover/t<album id> (a Tidal album's
         cover, for the Android notification and the Remote 3 driver). Nothing of Tidal runs when it is off."""
@@ -20527,6 +20605,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"error": "not_found"}, 404)
             info = album_detail(album)
             return self.send_json(info)
+        if url.path.startswith("/api/qobuz/"):
+            return self.qobuz_get(url, q)
         if url.path.startswith(("/api/tidal/", "/api/cover/t")):
             return self.tidal_get(url, q)
         if url.path == "/api/tv/reopen":                   # polled every second by the player while the page is closed
@@ -20890,6 +20970,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"error": "bad_request"}, 400)
         if url.path == "/api/remote" or url.path.startswith("/api/remote/"):
             return self.remote_api("POST", url, body if isinstance(body, dict) else {})
+        if url.path.startswith("/api/qobuz/"):
+            return self.qobuz_post(url, body)
         if url.path.startswith("/api/tidal/"):
             return self.tidal_post(url, body)
         if url.path.startswith("/api/queue/"):
