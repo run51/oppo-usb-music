@@ -67,6 +67,8 @@ class FullScreen(unittest.TestCase):
                   mock.patch.object(S.TvScene, "sacd_areas", staticmethod(lambda page: {"mch": "5.1", "now": "mch"} if page["id"] == "a2" else None))):
             p.start()
             self.addCleanup(p.stop)
+        self.addCleanup(setattr, S.TvScene, "spectrum_style", S.TvScene.spectrum_style)
+        S.TvScene.spectrum_style = 0                  # the first look (the style tests are in test_tv_spectrum_style)
         self.saved = copy.deepcopy(S.TvScene.state)
         S.TvScene.state.update(section="home", focus="now-card", stack=[], rows={}, q="")
         self.addCleanup(S.TvScene.state.update, self.saved)
