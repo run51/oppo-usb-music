@@ -167,7 +167,7 @@ class AutoFull(unittest.TestCase):
                 self.assertEqual((b[1] - a[1], b[2] - a[2], b[3] - a[3], b[4] - a[4]), (4, -4, 4, -4))
             else:
                 self.assertEqual((b[1] - a[1], b[2] - a[2]), (4, -4))
-        self.assertIn("spectrum 84 536 1760 280 22 9ccaff 2", moved.lines)
+        self.assertIn("spectrum 84 536 1760 280 40 9ccaff 2", moved.lines)
         self.assertIn("item 84 56 460 460 fs n", moved.items)
         self.assertTrue(any(l.startswith("txt 0 584 62 ") for l in moved.lines))
         self.assertEqual(len(base.lines), len(moved.lines))
