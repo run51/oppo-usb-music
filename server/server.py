@@ -3700,17 +3700,7 @@ class TvScene:
         pi = ch.get("pi") or {}
         album = album or {}
         key, shape = cls.now_key(st, album)
-        # the top bar: the tabs are not here (nothing to focus), the current one is "Player"
-        cv.rr(40, 30, 1840, 100, 50, (255, 255, 255, 20), (255, 255, 255, 34))
-        cv.text(80, 80, "OPPO Music", 40, cls.WHITE, 800)
-        x = 360
-        for k in ("home", "library", "tidal", "radios", "search"):
-            w = 48 + TvImages.measure(t[k], 32)
-            cv.text(x + w // 2, 80, t[k], 32, (255, 255, 255, 150), 700, anchor="mm")
-            x += w + 20
-        w = 48 + TvImages.measure(t["player"], 32)
-        cv.rr(x, 52, w, 56, 28, (255, 255, 255, 40))
-        cv.text(x + w // 2, 80, t["player"], 32, cls.WHITE, 700, anchor="mm")
+        # no top banner here: the page keeps its height for the cover and the spectrum (the colour keys still work)
         # the look: where the cover, the texts and the spectrum go (the mock-up's layouts D, C and G)
         lk = cls.LAYOUTS.get(cls.look) or cls.LAYOUTS["D"]
         cx, cy, csize, cr = lk["cover"]
@@ -3828,11 +3818,14 @@ class TvScene:
     # centre; spectrum box and bars; the patch's style (2 segmented, 3 mirrored segmented).
     ACCENT = "9ccaff"
     LOOKS = ("D", "C", "G")
+    # No banner on the page: content starts at y 60 (the shift of up to 4 px stays inside). The patch draws rows of
+    # pitch = h / 14 clamped to 8..20 px: D and G 280 px = 14 rows of 20, C 540 px = 27 rows of 20 with 20 bars (540 cells,
+    # fewer than the 24 bars x 23 rows it had).
     LAYOUTS = {
-        "D": {"cover": (80, 150, 400, 22), "x": 520, "w": 1300, "kicker": 156, "title": 200, "title_h": 76, "aa": 286, "row": 374,
-              "spec": (80, 560, 1760, 260), "bars": 22, "spec_style": 2},
-        "C": {"cover": (60, 170, 640, 26), "x": 760, "w": 1080, "kicker": 0, "title": 148, "title_h": 70, "aa": 224, "row": 296,
-              "spec": (760, 340, 1080, 460), "bars": 24, "spec_style": 2},
+        "D": {"cover": (80, 60, 460, 24), "x": 580, "w": 1240, "kicker": 66, "title": 108, "title_h": 76, "aa": 194, "row": 282,
+              "spec": (80, 540, 1760, 280), "bars": 22, "spec_style": 2},
+        "C": {"cover": (60, 60, 720, 28), "x": 820, "w": 1020, "kicker": 0, "title": 60, "title_h": 70, "aa": 140, "row": 232,
+              "spec": (820, 280, 1020, 540), "bars": 20, "spec_style": 2},
     }
     LAYOUTS["G"] = dict(LAYOUTS["D"], spec_style=3)          # D with the bars mirrored around a centre line
     look = None                               # loaded from DATA_DIR/tv-spectrum-style on first use
