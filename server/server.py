@@ -3766,7 +3766,7 @@ class TvScene:
             cv.text(x + w // 2, row, label, 26, cls.WHITE if on else (255, 255, 255, 150), 600, anchor="mm")
             x += w + 12
         # the spectrum's box: bars of the cover's accent colour (the default until it is known)
-        n, sty = lk["bars"], lk["spec_style"]
+        n, sty = cls.LOOK_BARS[cls.look if cls.look in cls.LAYOUTS else "D"], lk["spec_style"]
         bx, by, bw, bh = lk["spec"]
         colour = TvImages.accent(key) or cls.ACCENT
         cv.lines.append("spectrum %d %d %d %d %d %s %d" % (bx, by, bw, bh, n, colour, sty))
@@ -3819,13 +3819,15 @@ class TvScene:
     ACCENT = "9ccaff"
     LOOKS = ("D", "C", "G")
     # No banner on the page: content starts at y 60 (the shift of up to 4 px stays inside). The patch draws rows of
-    # pitch = h / 14 clamped to 8..20 px: D and G 280 px = 14 rows of 20, C 540 px = 27 rows of 20 with 20 bars (540 cells,
-    # fewer than the 24 bars x 23 rows it had).
+    # pitch = h / 14 clamped to 8..20 px, bars in slots of w / bars less a gap of 3/20 of the slot, and accepts 4..24 bars
+    # for its segmented styles (2, 3): the bar count of each look is this one constant, to tune after a try on the TV.
+    # The cost follows bars x rows: D and G 24 x 14 rows of 20 px, C 24 x 23 rows (box 460 px high, the former budget).
+    LOOK_BARS = {"D": 24, "C": 24, "G": 24}
     LAYOUTS = {
         "D": {"cover": (80, 60, 460, 24), "x": 580, "w": 1240, "kicker": 66, "title": 108, "title_h": 76, "aa": 194, "row": 282,
-              "spec": (80, 540, 1760, 280), "bars": 22, "spec_style": 2},
+              "spec": (80, 540, 1760, 280), "spec_style": 2},
         "C": {"cover": (60, 60, 720, 28), "x": 820, "w": 1020, "kicker": 0, "title": 60, "title_h": 70, "aa": 140, "row": 232,
-              "spec": (820, 280, 1020, 540), "bars": 20, "spec_style": 2},
+              "spec": (820, 360, 1020, 460), "spec_style": 2},
     }
     LAYOUTS["G"] = dict(LAYOUTS["D"], spec_style=3)          # D with the bars mirrored around a centre line
     look = None                               # loaded from DATA_DIR/tv-spectrum-style on first use
