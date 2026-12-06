@@ -3834,9 +3834,10 @@ class TvScene:
     # pitch = h / 14 clamped to 8..20 px, bars in slots of w / bars less a gap of 3/20 of the slot (2..12 px), and accepts
     # 4..48 bars for its segmented styles (2, 3) from patch 1.5.21 (an older patch caps them at 24 and then draws NO spectrum
     # for a larger count): the bar count of each look is this one constant, to tune after a try on the TV. The feed sends
-    # 40 bands, the patch spreads them over the bars (D and G 1:1, C the loudest of one or two bands per bar).
-    # The cost follows bars x rows: D and G 40 x 14 rows of 20 px, C 30 x 27 rows of 20 px.
-    LOOK_BARS = {"D": 40, "C": 30, "G": 40}
+    # 48 bands, the patch spreads them over the bars (D and G 1:1, C the loudest of one or two bands per bar).
+    # The cost follows bars x rows: D and G 48 x 14 rows of 20 px, C 40 x 27 rows of 20 px (measured on the player: the
+    # 40-bar D / G took 10 ms a frame on average).
+    LOOK_BARS = {"D": 48, "C": 40, "G": 48}
     LAYOUTS = {
         "D": {"cover": (80, 60, 460, 24), "x": 580, "w": 1240, "kicker": 66, "title": 108, "title_h": 76, "aa": 194, "row": 282,
               "spec": (80, 540, 1760, 280), "spec_style": 2},
