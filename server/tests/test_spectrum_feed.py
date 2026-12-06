@@ -15,6 +15,16 @@ S = T.S
 spectrum = S.spectrum
 
 
+def tone(freq, seconds=1.0, rate=44100, channels=2, amp=0.9):
+    import array as _a
+    import math as _m
+    out = _a.array("h")
+    for i in range(int(rate * seconds)):
+        v = int(32767 * amp * _m.sin(2 * _m.pi * freq * i / rate))
+        out.extend([v] * channels)
+    return out.tobytes()
+
+
 class FakeMpd:
     def __init__(self, outputs=("OPPO UDP-205 USB DAC 7.1", "spectrum")):
         self.outs = {n: {"outputid": str(i), "outputname": n, "outputenabled": "1" if i == 0 else "0"} for i, n in enumerate(outputs)}
@@ -581,6 +591,71 @@ class Feed(unittest.TestCase):
         self.assertTrue(callable(S.TvScene.spectrum_state))
         if S.SPECTRUM:
             self.assertEqual(S.TvScene.spectrum_state(False), S.SPECTRUM.scene_state(False))
+
+    def test_dsd_gain_parsing_clamp_and_default(self):
+        for text, want in (("", 6.0), ("dsd_gain=3", 3.0), ("dsd_gain = 7,5", 7.5), ("dsd_gain=-3.25", -3.25), ("dsd_gain=99", 24.0),
+                           ("dsd_gain=-50", -12.0), ("dsd_gain=abc", 6.0), ("dsd_gain=nan", 6.0), ("dsd_gain=inf", 6.0), ("dsd_gain=", 6.0)):
+            f = self.make(data_dir=self.conf(text))
+            logs = []
+            old, S.log = S.log, lambda *a: logs.append(a)
+            try:
+                f.read_conf(timing=False)
+            finally:
+                S.log = old
+            self.assertEqual(f.dsd_gain, want, text)
+            bad = text.split("=")[-1].strip() in ("abc", "nan", "inf", "")  and "=" in text
+            self.assertEqual(any("ignored line" in " ".join(map(str, a)) for a in logs), bad, text)
+            self.assertEqual(any("DSD gain" in " ".join(map(str, a)) for a in logs), want != 6.0, text)
+
+    def test_dsd_gain_reaches_the_analyzer_for_dsd_only(self):
+        f = self.make(data_dir=self.conf("dsd=64\ndsd_gain=9"))
+        self.st = {"state": "play", "audio": "dsd64:2", "file": "a/x.dsf"}
+        f.step(self.at(0.1))
+        f.feed_bytes(HEAD, self.t)
+        self.assertEqual(f.analyzer.gain_db, 9.0)
+        self.st = {"state": "play", "audio": "44100:16:2", "file": "a/x.flac"}      # the next track is PCM: no gain
+        self.scene = self.at(0.25)
+        f.step(self.t)
+        self.assertEqual(f.analyzer.gain_db, 0.0)
+        self.st = {"state": "play", "audio": "dsd64:2", "file": "a/y.dsf"}
+        self.scene = self.at(0.25)
+        f.step(self.t)
+        self.assertEqual(f.analyzer.gain_db, 9.0)
+
+    def test_pcm_never_gets_the_gain(self):
+        f = self.make(data_dir=self.conf("dsd_gain=12"))
+        f.step(self.at(0.1))
+        f.feed_bytes(HEAD, self.t)
+        self.assertEqual(f.analyzer.gain_db, 0.0)
+
+    def test_dsd_gain_is_read_live(self):
+        d = self.conf("dsd=64\ndsd_gain=6")
+        f = self.make(data_dir=d)
+        self.st = {"state": "play", "audio": "dsd64:2", "file": "a/x.dsf"}
+        f.step(self.at(0.1))
+        f.feed_bytes(HEAD, self.t)
+        self.assertEqual(f.analyzer.gain_db, 6.0)
+        with open(os.path.join(d, "spectrum.conf"), "w") as fh:
+            fh.write("dsd=64\ndsd_gain=3,5\n")
+        self.scene = self.at(31)
+        f.step(self.t)                                       # the 30 s look reads it; the same step applies it
+        self.assertEqual(f.dsd_gain, 3.5)
+        self.assertEqual(f.analyzer.gain_db, 3.5)
+        self.assertEqual(f.delay, 0.4)
+
+    def test_gain_raises_the_levels_and_the_clamp_holds(self):
+        a = spectrum.SpectrumAnalyzer(channels=2)
+        quiet = tone(1000, 0.6, amp=0.05)
+        base = a.feed(quiet)[-1]
+        b = spectrum.SpectrumAnalyzer(channels=2)
+        b.gain_db = 12.0
+        boosted = b.feed(quiet)[-1]
+        self.assertGreater(max(boosted), max(base))
+        loud = spectrum.SpectrumAnalyzer(channels=2)
+        loud.gain_db = 24.0
+        out = loud.feed(tone(1000, 0.6, amp=0.9))[-1]
+        self.assertLessEqual(max(out), 255)
+        self.assertEqual(max(out), 255)
 
     def test_scene_stamps_when_player_page_is_built(self):
         S.TvScene.player_page_at = 0

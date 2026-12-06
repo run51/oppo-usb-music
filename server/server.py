@@ -9126,6 +9126,7 @@ class SpectrumFeed:
         self.warned = set()
         self.audio_s = self.cpu_s = 0.0  # seconds of audio analysed / CPU spent (logged at each stop)
         self.sock = None
+        self.dsd_gain = self.DSD_GAIN_DEFAULT                   # dB added to the levels of DSD streams (spectrum.conf dsd_gain=)
         self.dsd, self.dsd_ok, self.down = 0, False, False      # spectrum.conf dsd=; the DSD stream is analysed; a failure to start
         self.consumer = False            # the last gate() result (step() asks MPD, pump() must not)
         self.exit_hooked = False
@@ -9138,6 +9139,15 @@ class SpectrumFeed:
 
     # -------------------------------------------------------------------------- what is wanted
     DSD64_HZ = 64 * 44100
+    DSD_GAIN_DEFAULT, DSD_GAIN_MIN, DSD_GAIN_MAX = 6.0, -12.0, 24.0     # MPD's DSD-to-PCM level is about 6 dB under a PCM file's
+
+    def apply_gain(self):
+        """The analyzer's gain: dsd_gain dB for a DSD stream, nothing for PCM. Called at each step and when the analyzer starts."""
+        if not self.analyzer:
+            return
+        st, ok = self.status()
+        fmt = PiPlayer.audio_format(st) if ok else None
+        self.analyzer.gain_db = self.dsd_gain if fmt and fmt[0] else 0.0
 
     def classify(self, st):
         """(analyse, is_dsd) of an MPD status. PCM of 1..8 channels is analysed. DSD only when the setting dsd=64 is on, for
@@ -9221,7 +9231,7 @@ class SpectrumFeed:
     def read_conf(self, timing=True):
         """DATA_DIR/spectrum.conf, lines KEY=VALUE (delay, idle; a decimal comma is fine), read when a run starts. A bad
         line is logged once and ignored; a missing file means the environment's values."""
-        delay, idle, dsd = self.base_delay, self.base_idle, 0
+        delay, idle, dsd, gain = self.base_delay, self.base_idle, 0, self.DSD_GAIN_DEFAULT
         try:
             with open(os.path.join(self.data_dir, "spectrum.conf"), encoding="utf-8") as f:
                 lines = f.read().splitlines()
@@ -9238,6 +9248,11 @@ class SpectrumFeed:
                     delay = max(0.0, min(5.0, float(v.strip().replace(",", "."))))
                 elif k == "idle":
                     idle = max(1.0, min(600.0, float(v.strip().replace(",", "."))))
+                elif k == "dsd_gain":
+                    g = float(v.strip().replace(",", "."))
+                    if g != g or g in (float("inf"), float("-inf")):
+                        raise ValueError(k)
+                    gain = max(self.DSD_GAIN_MIN, min(self.DSD_GAIN_MAX, g))
                 elif k == "dsd":
                     dsd = int(v.strip())
                     if dsd not in (0, 64):
@@ -9249,6 +9264,9 @@ class SpectrumFeed:
                 self.warn("conf:" + ln, "spectrum.conf: ignored line %r" % ln)
         if timing:
             self.delay, self.idle = delay, idle
+        if gain != self.dsd_gain:
+            self.dsd_gain = gain
+            log("spectrum: DSD gain %+.1f dB" % gain)
         if dsd != self.dsd:
             self.dsd = dsd
             log("spectrum: DSD64 analysis %s (MPD converts plain DSD64 files for the fifo output: some CPU on the Pi; dsd=0 in spectrum.conf switches it off)"
@@ -9288,6 +9306,7 @@ class SpectrumFeed:
                 ch = self.channels_of()
                 if self.analyzer and ch:
                     self.analyzer.mix = min(ch, self.analyzer.channels)
+                self.apply_gain()
             if not self.on and self.dirty and now >= self.retry_at:
                 self._disable(now)
             if not self.on and not self.dirty and not self.cleaned and now >= self.cleanup_at:
@@ -9430,6 +9449,7 @@ class SpectrumFeed:
                 ch = self.channels_of()
                 if ch:
                     self.analyzer.mix = min(ch, channels)
+                self.apply_gain()
                 self.warned.discard("header")
             t0 = time.process_time()
             frames = self.analyzer.feed(data)

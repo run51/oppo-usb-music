@@ -90,6 +90,7 @@ class SpectrumAnalyzer:
         if nfft & (nfft - 1):
             raise ValueError("nfft must be a power of two")
         self.rate, self.channels, self.bands, self.fps, self.nfft = rate, channels, bands, fps, nfft
+        self.gain_db = 0.0                      # added to every band's level before the mapping (DSD streams: MPD converts them lower)
         self.mix = channels                     # leading channels averaged (a 2-channel source in an 8-channel stream: 2)
         self.floor_db, self.attack, self.decay = floor_db, attack, decay
         high = min(high, rate / 2.0 * 0.95)
@@ -153,7 +154,7 @@ class SpectrumAnalyzer:
                 mag = mags[k] * (1 - frac) + mags[k + 1] * frac
             else:
                 mag = max(mags[lo:hi])
-            peak = mag * self.scale
+            peak = mag * self.scale * (10.0 ** (self.gain_db / 20.0) if self.gain_db else 1.0)
             db = 20.0 * math.log10(peak) if peak > 1e-9 else floor
             target = min(1.0, max(0.0, (db - floor) / -floor))
             cur = self.level[b]

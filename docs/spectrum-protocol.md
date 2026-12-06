@@ -75,6 +75,7 @@ start of each run).
 | `SPECTRUM_DELAY` / `delay` | `0.4` | seconds the frames are held back to match the sound (0..5; calibrate with a click track) |
 | `SPECTRUM_IDLE` / `idle` | `5` | seconds without a scene poll on the full-screen page before it stops (1..600) |
 | `dsd` (conf only) | `0` | `64`: also analyse plain DSD64 files; `0`: never (DSD128+, SACD images and every other DSD are never analysed). Looked at every 30 s and at each run start, so `dsd=0` is an easy off switch |
+| `dsd_gain` (conf only) | `6.0` | dB added to the levels of DSD streams only (MPD's DSD-to-PCM conversion comes out about 6 dB under a PCM file's); -12..+24, decimal comma accepted, a bad value is ignored with a log line (the default stays). Looked at every 30 s and at each run start, applied at once: tune it while a DSD file plays. PCM is never touched, the level mapping's clamp (0..255) is unchanged |
 
 ## 4. What plays what
 

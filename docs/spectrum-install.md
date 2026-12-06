@@ -25,7 +25,9 @@ a scene poll before it stops; decimal comma accepted, `#` comments), read each t
 while calibrating the delay, no restart. `dsd=64` (default `0`) also analyses plain DSD64 files (`.dsf` / `.dff`): MPD converts them to PCM for the fifo output, so
 the Pi spends some CPU (measure it during the bench test: `top` on mpd while a DSD64 file plays); SACD images, DSD128 and
 more stay un-analysed (the page then says "DSD : pas d'analyse du spectre"). The log says `spectrum: DSD64 analysis on`;
-set `dsd=0` to switch it off (looked at every 30 s, the analysis of a DSD stream stops at once). Without the player patch that receives UDP port 47281, nothing visible happens;
+set `dsd=0` to switch it off (looked at every 30 s, the analysis of a DSD stream stops at once). `dsd_gain=6` (dB, default 6, -12..+24, decimal comma accepted) raises the levels of DSD streams only,
+because MPD's DSD-to-PCM conversion comes out about 6 dB lower than a PCM file; edit it while a DSD file plays (looked at every
+30 s, applied at once, a log line `spectrum: DSD gain ...` confirms it). Without the player patch that receives UDP port 47281, nothing visible happens;
 the datagrams are dropped by the player.
 
 ## Rollback
