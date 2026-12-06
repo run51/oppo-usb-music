@@ -20,6 +20,34 @@ HEADER = struct.Struct(">BBBBI")                # bands, count, fps, flags (bit0
 VERSION = 1
 FLAG_ACTIVE, FLAG_RESYNC = 1, 2                # audio is flowing / frames before `since` were lost
 
+# UDP datagram to the player (docs/spectrum-protocol.md): magic, sequence u32 BE, bands u8, flags u8, then the levels
+UDP_MAGIC = b"OMSP"
+UDP_HEAD = struct.Struct(">4sIBB")
+UDP_FLAG_AUDIO = 1
+UDP_MAX = 56                                    # whole datagram, bytes: at most 56 - 10 = 46 bands
+
+# Pi forwarder stream header (docs/spectrum-protocol.md): magic, rate u32 BE, channels u8, bits u8, 2 zero bytes
+FWD_MAGIC = b"SPF1"
+FWD_HEAD = struct.Struct(">4sIBBxx")
+
+
+def encode_udp(seq, levels, audio=True):
+    """One datagram: 'OMSP', seq (u32, wraps), n (u8), flags (bit0 audio flowing), n level bytes."""
+    levels = bytes(levels)
+    if UDP_HEAD.size + len(levels) > UDP_MAX:
+        raise ValueError("too many bands for one datagram")
+    return UDP_HEAD.pack(UDP_MAGIC, seq & 0xFFFFFFFF, len(levels), UDP_FLAG_AUDIO if audio else 0) + levels
+
+
+def decode_udp(blob):
+    """Inverse of encode_udp: (seq, audio, levels bytes). ValueError when it is not a valid datagram."""
+    if len(blob) < UDP_HEAD.size or len(blob) > UDP_MAX:
+        raise ValueError("bad spectrum datagram size")
+    magic, seq, n, flags = UDP_HEAD.unpack_from(blob)
+    if magic != UDP_MAGIC or len(blob) != UDP_HEAD.size + n:
+        raise ValueError("bad spectrum datagram")
+    return seq, bool(flags & UDP_FLAG_AUDIO), blob[UDP_HEAD.size:]
+
 
 def band_edges(bands=40, low=40.0, high=16000.0):
     """bands+1 log-spaced edges in Hz."""
@@ -62,6 +90,7 @@ class SpectrumAnalyzer:
         if nfft & (nfft - 1):
             raise ValueError("nfft must be a power of two")
         self.rate, self.channels, self.bands, self.fps, self.nfft = rate, channels, bands, fps, nfft
+        self.mix = channels                     # leading channels averaged (a 2-channel source in an 8-channel stream: 2)
         self.floor_db, self.attack, self.decay = floor_db, attack, decay
         high = min(high, rate / 2.0 * 0.95)
         self.edges = band_edges(bands, low, high)
@@ -98,10 +127,12 @@ class SpectrumAnalyzer:
         if struct.pack("=h", 1) != struct.pack("<h", 1):    # big-endian host
             pcm.byteswap()
         c = self.channels
+        m = max(1, min(c, int(self.mix)))
         if c == 1:
             return array.array("f", pcm)
-        out = array.array("f", (sum(pcm[i:i + c]) / c for i in range(0, len(pcm), c)))
-        return out
+        if m == 1:
+            return array.array("f", pcm[::c])
+        return array.array("f", (sum(pcm[i:i + m]) / m for i in range(0, len(pcm), c)))
 
     def _frame(self):
         win = list(self._tail[-self.nfft:])

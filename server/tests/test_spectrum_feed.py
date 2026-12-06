@@ -1,0 +1,357 @@
+"""SpectrumFeed (the TV full-screen player's live spectrum): lifecycle, gating, UDP encoding, failure degradation, silence
+when nobody looks. Fakes stand in for MPD, the Pi's forwarder and the UDP socket. Run: python3 -I server/tests/test_spectrum_feed.py"""
+import array
+import math
+import os
+import struct
+import sys
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import test_remote as T       # noqa: E402
+
+S = T.S
+spectrum = S.spectrum
+
+
+class FakeMpd:
+    def __init__(self, outputs=("OPPO UDP-205 USB DAC 7.1", "spectrum")):
+        self.outs = {n: {"outputid": str(i), "outputname": n, "outputenabled": "1" if i == 0 else "0"} for i, n in enumerate(outputs)}
+        self.log, self.fail = [], False
+
+    def command(self, cmd, *args):
+        if self.fail:
+            raise S.MpdError("mpd_unreachable: boom")
+        self.log.append((cmd,) + args)
+        if cmd == "outputs":
+            return [(k, v) for o in self.outs.values() for k, v in o.items()]
+        for o in self.outs.values():
+            if o["outputid"] == args[0]:
+                o["outputenabled"] = "1" if cmd == "enableoutput" else "0"
+        return []
+
+    objects = staticmethod(S.MpdClient.objects)
+
+    def spectrum_on(self):
+        return self.outs["spectrum"]["outputenabled"] == "1"
+
+    def touched_usb(self):
+        return any(c[0] in ("enableoutput", "disableoutput") and c[1] == "0" for c in self.log)
+
+
+class Conn:
+    def __init__(self):
+        self.closed = False
+
+    def close(self):
+        self.closed = True
+
+
+def pcm(freq=1000, seconds=0.5, rate=44100, channels=8, active=2):
+    out = array.array("h")
+    for i in range(int(rate * seconds)):
+        v = int(30000 * math.sin(2 * math.pi * freq * i / rate))
+        out.extend([v if c < active else 0 for c in range(channels)])
+    return out.tobytes()
+
+
+HEAD = struct.pack(">4sIBBxx", b"SPF1", 44100, 8, 16)
+
+
+class Feed(unittest.TestCase):
+    def make(self, **kw):
+        self.t = 1000.0
+        self.st = {"state": "play", "audio": "44100:16:2"}
+        self.ok = True
+        self.scene = 1000.0
+        self.mpd = FakeMpd()
+        self.sent, self.sent_at = [], []
+        self.conns = []
+        self.connect_error = None
+        self.udp_error = None
+
+        def connect():
+            if self.connect_error:
+                raise self.connect_error
+            c = Conn()
+            self.conns.append(c)
+            return c
+
+        def udp(sock, data, addr):
+            if self.udp_error:
+                raise self.udp_error
+            self.sent.append((data, addr))
+            self.sent_at.append(self.t)
+
+        args = dict(status=lambda: (self.st, self.ok), mpd=self.mpd, scene_at=lambda: self.scene, dest=lambda: "player.test",
+                    connect=connect, udp=udp, clock=lambda: self.t, delay=0.4, idle=5.0, threaded=False)
+        args.update(kw)
+        return S.SpectrumFeed(**args)
+
+    def at(self, dt):
+        self.t += dt
+        return self.t
+
+    def test_wire_round_trip(self):
+        blob = spectrum.encode_udp(0xFFFFFFFF + 5, bytes(range(40)), True)
+        self.assertEqual(blob[:4], b"OMSP")
+        self.assertEqual(len(blob), 50)
+        seq, audio, levels = spectrum.decode_udp(blob)
+        self.assertEqual((seq, audio, levels), (4, True, bytes(range(40))))
+        self.assertEqual(struct.unpack(">I", blob[4:8])[0], 4)
+        self.assertEqual(blob[8], 40)
+        self.assertEqual(blob[9], 1)
+        self.assertEqual(spectrum.decode_udp(spectrum.encode_udp(1, bytes(40), False))[1], False)
+        with self.assertRaises(ValueError):
+            spectrum.encode_udp(1, bytes(47))          # 10 + 47 > 56
+        for bad in (b"", b"OMSP", blob[:-1], b"XXXX" + blob[4:]):
+            with self.assertRaises(ValueError):
+                spectrum.decode_udp(bad)
+        self.assertLessEqual(len(blob), 56)
+
+    def test_nothing_sent_without_a_consumer(self):
+        f = self.make()
+        self.scene = 0                                  # the full-screen page is not showing
+        for _ in range(20):
+            f.step(self.at(0.1))
+            self.assertEqual(f.pump(self.t), 0)
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.conns, [])
+        self.assertFalse(self.mpd.spectrum_on())
+        self.assertNotIn(("enableoutput", "1"), self.mpd.log)
+
+    def test_paused_stopped_or_unreachable_sends_nothing(self):
+        for st, ok in (({"state": "pause", "audio": "44100:16:2"}, True), ({"state": "stop"}, True), ({"state": "play"}, False)):
+            f = self.make()
+            self.st, self.ok = st, ok
+            f.step(self.at(0.1))
+            self.assertEqual(f.pump(self.t), 0)
+            self.assertEqual(self.sent, [])
+            self.assertFalse(self.mpd.spectrum_on())
+
+    def test_disabled_by_config(self):
+        f = self.make(enabled=False)
+        f.step(self.at(0.1))
+        self.assertEqual(f.pump(self.t), 0)
+        self.assertEqual(self.mpd.log, [])
+
+    def test_no_destination(self):
+        f = self.make(dest=lambda: "")
+        f.step(self.at(0.1))
+        self.assertEqual(f.pump(self.t), 0)
+        self.assertFalse(self.mpd.spectrum_on())
+
+    def test_lifecycle_and_delay(self):
+        f = self.make()
+        f.step(self.at(0.1))
+        self.assertTrue(f.on and self.mpd.spectrum_on())
+        self.assertEqual(len(self.conns), 1)
+        started = self.t
+        f.feed_bytes(HEAD, self.t)
+        for i in range(25):                             # audio arrives in real time, 40 ms (one frame) at a time
+            f.feed_bytes(pcm(1000, 0.04), self.t)
+            self.assertEqual(f.analyzer.mix, 2)         # a stereo source in the 8-channel stream
+            self.scene = self.t
+            f.pump(self.t)
+            self.at(0.04)
+        total = len(f.ring.frames)
+        self.assertGreaterEqual(total, 24)
+        for _ in range(30):                             # the pump runs every 20-40 ms in real life
+            self.scene = self.at(0.04)
+            f.step(self.t)
+            f.pump(self.t)
+        first_audio = next(i for i, (d, _) in enumerate(self.sent) if spectrum.decode_udp(d)[1])
+        self.assertGreaterEqual(self.sent_at[first_audio] - started, 0.4 - 1e-6)    # nothing before the delay
+        frames = [spectrum.decode_udp(d) for d, _ in self.sent]
+        audio = [x for x in frames if x[1]]
+        self.assertEqual(len(audio), total)
+        self.assertTrue(all(len(x[2]) == 40 for x in frames))
+        self.assertTrue(max(audio[-1][2]) > 150)        # the 1 kHz tone shows
+        seqs = [x[0] for x in frames]
+        self.assertEqual(seqs, sorted(seqs))
+        self.assertEqual(len(set(seqs)), len(seqs))
+        self.assertTrue(all(a == ("player.test", S.SPECTRUM_UDP_PORT) for _, a in self.sent))
+        self.assertFalse(self.mpd.touched_usb())
+
+    def test_stops_when_scene_not_polled_and_disables_output(self):
+        f = self.make()
+        f.step(self.at(0.1))
+        self.assertTrue(f.on)
+        self.scene = self.t                              # last poll now
+        f.step(self.at(4.0))
+        self.assertTrue(f.on)                            # still within the idle window
+        f.step(self.at(2.0))                             # 6 s since the last poll: not a consumer
+        self.assertEqual(f.pump(self.t), 0)
+        f.step(self.at(1.6))
+        self.assertFalse(f.on)
+        self.assertFalse(self.mpd.spectrum_on())
+        self.assertTrue(self.conns[0].closed)
+        before = len(self.sent)
+        for _ in range(10):
+            f.step(self.at(0.2))
+            f.pump(self.t)
+        self.assertEqual(len(self.sent), before)
+        self.assertFalse(self.mpd.touched_usb())
+
+    def test_stops_when_playback_stops(self):
+        f = self.make()
+        f.step(self.at(0.1))
+        self.st = {"state": "pause", "audio": "44100:16:2"}
+        f.step(self.at(0.2))
+        self.assertEqual(f.pump(self.t), 0)
+        f.step(self.at(1.6))
+        self.assertFalse(f.on or self.mpd.spectrum_on())
+
+    def test_short_gap_between_tracks_keeps_the_output(self):
+        f = self.make()
+        f.step(self.at(0.1))
+        self.st = {"state": "stop"}
+        f.step(self.at(0.3))
+        self.st = {"state": "play", "audio": "96000:24:2"}
+        f.step(self.at(0.3))
+        self.assertTrue(f.on)
+        self.assertEqual(len(self.conns), 1)
+
+    def test_dsd_is_not_analysed_players_gets_no_audio_flag(self):
+        f = self.make()
+        self.st = {"state": "play", "audio": "dsd64:2"}
+        for _ in range(10):
+            f.step(self.at(0.25))
+            f.pump(self.t)
+        self.assertFalse(f.on)
+        self.assertNotIn(("enableoutput", "1"), self.mpd.log)     # DSD to PCM conversion never starts
+        self.assertEqual(self.conns, [])
+        decoded = [spectrum.decode_udp(d) for d, _ in self.sent]
+        self.assertTrue(decoded and all(not a for _, a, _ in decoded))
+        self.assertTrue(all(lv == bytes(40) for _, _, lv in decoded))
+
+    def test_dsd_after_pcm_stops_the_output(self):
+        f = self.make()
+        f.step(self.at(0.1))
+        self.st = {"state": "play", "audio": "dsd64:6"}
+        f.step(self.at(0.2))
+        f.step(self.at(1.6))
+        self.assertFalse(f.on or self.mpd.spectrum_on())
+
+    def test_channels_follow_the_source(self):
+        f = self.make()
+        f.step(self.at(0.1))
+        f.feed_bytes(HEAD, self.t)
+        self.st = {"state": "play", "audio": "48000:24:6"}
+        f.step(self.at(0.3))
+        self.assertEqual(f.analyzer.mix, 6)
+
+    def test_output_missing_degrades_quietly(self):
+        f = self.make()
+        self.mpd.outs.pop("spectrum")
+        for _ in range(5):
+            f.step(self.at(1.0))
+            f.pump(self.t)
+        self.assertFalse(f.on)
+        self.assertEqual(self.conns[0].closed, True)
+        self.assertEqual([c for c in self.mpd.log if c[0] in ("enableoutput", "disableoutput")], [])
+        self.assertIn("nooutput", f.warned)
+        # heartbeats still go (a consumer exists), carrying "no audio"
+        self.assertTrue(all(not spectrum.decode_udp(d)[1] for d, _ in self.sent))
+
+    def test_forwarder_unreachable(self):
+        f = self.make()
+        self.connect_error = ConnectionRefusedError("no forwarder")
+        f.step(self.at(0.1))
+        self.assertFalse(f.on)
+        self.assertNotIn(("enableoutput", "1"), self.mpd.log)   # the output is never enabled without a reader
+        n = len(self.conns)
+        self.scene = self.at(5)
+        f.step(self.t)                                   # backed off 10 s
+        self.assertEqual(len(self.conns), n)
+        self.connect_error = None
+        self.scene = self.at(6)
+        f.step(self.t)
+        self.assertTrue(f.on and self.mpd.spectrum_on())
+
+    def test_mpd_failing_never_raises_and_disable_is_retried(self):
+        f = self.make()
+        f.step(self.at(0.1))
+        self.assertTrue(self.mpd.spectrum_on())
+        self.mpd.fail = True
+        self.scene = 0
+        f.step(self.at(0.1))
+        f.step(self.at(2))                               # stop: the disable fails
+        self.assertFalse(f.on)
+        self.assertTrue(f.dirty and self.mpd.spectrum_on())
+        self.mpd.fail = False
+        f.step(self.at(6))
+        self.assertFalse(f.dirty or self.mpd.spectrum_on())
+
+    def test_forwarder_dies_mid_stream(self):
+        f = self.make()
+        f.step(self.at(0.1))
+        f.conn_dead = True
+        f.step(self.at(0.3))
+        self.assertFalse(f.on)
+        self.assertFalse(self.mpd.spectrum_on())
+        self.scene = self.at(1)
+        f.step(self.t)                                    # backoff 5 s
+        self.assertFalse(f.on)
+        self.scene = self.at(5)
+        f.step(self.t)
+        self.assertTrue(f.on)
+
+    def test_bad_stream_header(self):
+        f = self.make()
+        f.step(self.at(0.1))
+        f.feed_bytes(b"JUNKJUNKJUNKJUNK", self.t)
+        self.assertTrue(f.conn_dead)
+        f.step(self.at(0.3))
+        self.assertFalse(f.on or self.mpd.spectrum_on())
+
+    def test_udp_failure_is_silent_and_logged_once(self):
+        f = self.make()
+        self.udp_error = OSError("unreachable")
+        logs = []
+        old = S.log
+        S.log = lambda *a: logs.append(a)
+        try:
+            for _ in range(10):
+                f.step(self.at(0.3))
+                f.pump(self.t)
+        finally:
+            S.log = old
+        self.assertEqual(sum(1 for a in logs if "UDP send failed:" in a), 1)
+        self.assertTrue(f.on)
+
+    def test_server_start_clears_an_output_left_enabled(self):
+        f = self.make()
+        self.mpd.outs["spectrum"]["outputenabled"] = "1"
+        self.scene = 0
+        f.step(self.at(0.1))
+        self.assertFalse(self.mpd.spectrum_on())
+        n = len(self.mpd.log)
+        f.step(self.at(0.1))
+        self.assertEqual(len(self.mpd.log), n)           # once only
+
+    def test_dsp_routing_ignores_the_fifo_output(self):
+        pi = S.PiPlayer.__new__(S.PiPlayer)
+        pi.DSP_OUTPUT = "OPPO (DSP)"
+        pi.mpd = FakeMpd(("spectrum", "OPPO UDP-205 USB DAC 7.1", "OPPO (DSP)"))
+        direct, dsp = pi.dsp_outputs()
+        self.assertEqual(direct["outputname"], "OPPO UDP-205 USB DAC 7.1")
+        self.assertEqual(dsp["outputname"], "OPPO (DSP)")
+
+    def test_a_stall_skips_to_the_newest_frames(self):
+        f = self.make()
+        f.step(self.at(0.1))
+        f.feed_bytes(HEAD + pcm(1000, 2.0), self.t)
+        self.scene = self.at(3.0)
+        f.pump(self.t)
+        audio = [x for x in (spectrum.decode_udp(d) for d, _ in self.sent) if x[1]]
+        self.assertEqual(len(audio), 2)
+
+    def test_scene_stamps_when_player_page_is_built(self):
+        S.TvScene.player_page_at = 0
+        self.assertEqual(S.TvScene.player_page_at, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -83,6 +83,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 VERSION = "1.0.30-beta"
 ENV = os.environ.get
+
+try:                                     # live spectrum building blocks, next to server.py (an incomplete copy only loses it)
+    import spectrum
+except ImportError:                      # pragma: no cover
+    spectrum = None
 MUSIC_ROOT = os.path.abspath(ENV("MUSIC_ROOT", "/music"))
 PORT = int(ENV("PORT", "8098"))
 DATA_DIR = ENV("DATA_DIR", "/data")
@@ -3148,6 +3153,7 @@ class TvScene:
         page = s["stack"][-1] if s["stack"] else None
         sec = s["section"]
         if page and page["t"] == "player":
+            cls.player_page_at = time.time()           # the live spectrum (SpectrumFeed) runs while this is polled
             return cls.assemble(cls.player_page(cv, st, now_album, t), sec, page, st, playing, cv)
 
         # glass panels and the top bar
@@ -3726,6 +3732,7 @@ class TvScene:
 
     reopen_at = exit_at = setup_at = 0
     own = threading.local()          # set in an act_play thread: that one handles the reopening itself
+    player_page_at = 0               # last scene built while the full-screen player page was the one showing
     scene_polled_at = 0              # last GET /api/tv/scene: the page polls it every second while it is open
     reopen_polled_at = 0             # last GET /api/tv/reopen: a player patch 1.5.7+ with OMUSIC on polls it while closed
 
@@ -7655,7 +7662,7 @@ class PiPlayer:
         for o in outs:
             if o.get("outputname") == self.DSP_OUTPUT:
                 dsp = o
-            else:
+            elif o.get("outputname") != SPECTRUM_OUTPUT:      # the spectrum's fifo is neither the direct output nor the DSP
                 direct = direct or o
         return direct, dsp
 
@@ -8817,7 +8824,311 @@ class PiPlayer:
         return out
 
 
+# ------------------------------------------------------------------------------------ live spectrum (full-screen player)
+
+SPECTRUM_OUTPUT = "spectrum"         # the name of MPD's fifo output on the Pi (player/spectrum/mpd-spectrum.conf)
+SPECTRUM_UDP_PORT = 47281            # the player's patch receives the level datagrams here (docs/spectrum-protocol.md)
+SPECTRUM_FWD_PORT = 47282            # the Pi's forwarder serves the fifo's PCM here (player/spectrum/spectrum-forward.py)
+
+
+class SpectrumFeed:
+    """The TV full-screen player's live spectrum, from MPD's playback only. While the TV page shows the full-screen player
+    (TvScene stamps player_page_at at each scene poll) and MPD plays: enable MPD's "spectrum" fifo output on the Pi, read
+    its PCM from the Pi's forwarder (TCP), analyse it (spectrum.SpectrumAnalyzer), hold the frames back by `delay` seconds
+    (the audio is ahead of the sound: MPD's buffer and the DAC's), and send one UDP datagram per frame to the player.
+    Everything else stops it: no scene poll for `idle` s, playback paused or stopped, DSD (not analysed: the output stays
+    off and the player gets "no audio" datagrams), a renderer playing. Every failure is logged once and the feed backs off:
+    playback and the scene never wait for it. Off unless SPECTRUM=1.
+
+    Tests drive step(), pump() and feed_bytes() directly (`threaded` False): the I/O is injected."""
+    FPS, BANDS = 25, 40
+    HEARTBEAT = 0.2                  # s between "no audio" datagrams while nothing is analysed
+
+    def __init__(self, status, mpd, scene_at, dest, connect, udp, clock=time.time, delay=0.4, idle=5.0,
+                 enabled=True, threaded=True):
+        self.status, self.mpd, self.scene_at, self.dest = status, mpd, scene_at, dest
+        self.connect, self.udp, self.clock = connect, udp, clock
+        self.delay, self.idle, self.enabled, self.threaded = float(delay), float(idle), enabled, threaded
+        self.lock = threading.RLock()
+        self.on = False                  # the output is enabled and the forwarder connected
+        self.dirty = False               # the output may be enabled (a disable is owed)
+        self.conn = None
+        self.conn_dead = False
+        self.head = b""                  # the forwarder's header, until complete
+        self.analyzer = None
+        self.ring = spectrum.FrameRing(self.BANDS, self.FPS) if spectrum else None
+        self.last_seq = 0                # last ring frame sent
+        self.tx_seq = 0                  # datagram counter
+        self.last_tx = 0.0
+        self.retry_at = 0.0
+        self.off_at = 0.0                # since when the analysis is no longer wanted (the output is kept 1.5 s: track changes)
+        self.cleaned = False
+        self.cleanup_at = 0.0
+        self.warned = set()
+        self.audio_s = self.cpu_s = 0.0  # seconds of audio analysed / CPU spent (logged at each stop)
+        self.sock = None
+
+    def warn(self, key, *msg):
+        """Logged once per kind until something works again."""
+        if key not in self.warned:
+            self.warned.add(key)
+            log("spectrum:", *msg)
+
+    # -------------------------------------------------------------------------- what is wanted
+    def gate(self, now):
+        """(consumer, analyse): someone looks at the full-screen player and MPD plays / the stream is PCM."""
+        if not (self.enabled and spectrum and self.dest()):
+            return False, False
+        if now - self.scene_at() >= self.idle:
+            return False, False
+        st, ok = self.status()
+        if not ok or st.get("state") != "play":
+            return False, False
+        fmt = PiPlayer.audio_format(st)
+        analyse = bool(fmt) and not fmt[0] and 1 <= fmt[3] <= 8
+        return True, analyse
+
+    def channels_of(self):
+        st, ok = self.status()
+        fmt = PiPlayer.audio_format(st) if ok else None
+        return fmt[3] if fmt and not fmt[0] else None
+
+    # -------------------------------------------------------------------------- MPD's output
+    def _outputs(self):
+        return {o.get("outputname"): o for o in self.mpd.objects(self.mpd.command("outputs"), starts=("outputid",))}
+
+    def _set_output(self, enable):
+        """True when done; False when the output does not exist (None: MPD did not answer)."""
+        try:
+            o = self._outputs().get(SPECTRUM_OUTPUT)
+            if o is None:
+                self.warn("nooutput", "MPD has no output named %r: install player/spectrum on the Pi" % SPECTRUM_OUTPUT)
+                return False
+            if (o.get("outputenabled") == "1") != enable:
+                self.mpd.command("enableoutput" if enable else "disableoutput", o["outputid"])
+            self.warned.discard("mpd")
+            return True
+        except Exception as ex:          # noqa: BLE001 - MpdError, sockets...
+            self.warn("mpd", "MPD output control failed:", repr(ex))
+            return None
+
+    # -------------------------------------------------------------------------- the state machine
+    def step(self, now=None):
+        now = self.clock() if now is None else now
+        with self.lock:
+            if not self.enabled:
+                return False, False
+            consumer, analyse = self.gate(now)
+            if analyse and not self.on:
+                self.off_at = 0.0
+                if now >= self.retry_at:
+                    self._start(now)
+            elif self.on and not analyse:
+                self.off_at = self.off_at or now
+                if now - self.off_at >= 1.5:
+                    self._stop(now, "no longer wanted")
+            elif self.on and self.conn_dead:
+                self._stop(now, "forwarder connection lost")
+                self.retry_at = now + 5
+            elif self.on:
+                self.off_at = 0.0
+                ch = self.channels_of()
+                if self.analyzer and ch:
+                    self.analyzer.mix = min(ch, self.analyzer.channels)
+            if not self.on and self.dirty and now >= self.retry_at:
+                self._disable(now)
+            if not self.on and not self.dirty and not self.cleaned and now >= self.cleanup_at:
+                self._cleanup(now)
+            return consumer, analyse
+
+    def _start(self, now):
+        try:
+            conn = self.connect()
+        except Exception as ex:          # noqa: BLE001
+            self.warn("forwarder", "the Pi's forwarder is not reachable (%r): no spectrum" % (ex,))
+            self.retry_at = now + 10
+            return
+        self.dirty = True                # a disable is owed from here on
+        done = self._set_output(True)
+        if not done:
+            self._close(conn)
+            self.retry_at = now + (60 if done is False else 10)
+            self._disable(now)
+            return
+        self.conn, self.conn_dead, self.head, self.analyzer = conn, False, b"", None
+        self.ring = spectrum.FrameRing(self.BANDS, self.FPS)
+        self.last_seq = 0
+        self.on = True
+        self.warned.discard("forwarder")
+        log("spectrum: on (output %r enabled, forwarder connected)" % SPECTRUM_OUTPUT)
+        if self.threaded:
+            threading.Thread(target=self._reader, args=(conn,), daemon=True).start()
+
+    def _stop(self, now, why):
+        conn, self.conn, self.on, self.analyzer = self.conn, None, False, None
+        self._close(conn)
+        self.off_at = 0.0
+        log("spectrum: off (%s); analysed %.0f s of audio in %.2f s of CPU" % (why, self.audio_s, self.cpu_s))
+        self.audio_s = self.cpu_s = 0.0
+        self.ring = spectrum.FrameRing(self.BANDS, self.FPS)
+        self.last_seq = 0
+        self._disable(now)
+
+    def _disable(self, now):
+        done = self._set_output(False)
+        if done is None:
+            self.retry_at = max(self.retry_at, now + 5)     # still owed: tried again
+        else:
+            self.dirty = False
+
+    def _cleanup(self, now):
+        """Once per process: an output left enabled by a crashed run is switched off (it would cost MPD CPU for nothing)."""
+        done = self._set_output(False)
+        if done is None:
+            self.cleanup_at = now + 30
+        else:
+            self.cleaned = True
+
+    @staticmethod
+    def _close(conn):
+        try:
+            if conn:
+                conn.close()
+        except Exception:                # noqa: BLE001
+            pass
+
+    # -------------------------------------------------------------------------- PCM in, frames out
+    def _reader(self, conn):
+        while True:
+            try:
+                data = conn.recv(65536)
+            except socket.timeout:
+                if self.conn is not conn:
+                    return
+                continue
+            except OSError as ex:
+                if self.conn is conn:
+                    self.warn("read", "forwarder connection failed:", repr(ex))
+                    self.conn_dead = True
+                return
+            if self.conn is not conn:
+                return
+            if not data:
+                self.warn("read", "the Pi's forwarder closed the connection")
+                self.conn_dead = True
+                return
+            try:
+                self.feed_bytes(data)
+            except Exception as ex:      # noqa: BLE001 - never let the analysis kill the reader
+                self.warn("analysis", "analysis failed:", repr(ex))
+                self.conn_dead = True
+                return
+
+    def feed_bytes(self, data, now=None):
+        now = self.clock() if now is None else now
+        with self.lock:
+            if not self.on:
+                return
+            if self.analyzer is None:
+                self.head += data
+                if len(self.head) < spectrum.FWD_HEAD.size:
+                    return
+                magic, rate, channels, bits = spectrum.FWD_HEAD.unpack_from(self.head)
+                data = self.head[spectrum.FWD_HEAD.size:]
+                self.head = b""
+                if magic != spectrum.FWD_MAGIC or bits != 16 or not 1 <= channels <= 8 or not 8000 <= rate <= 192000:
+                    self.warn("header", "unexpected stream header from the forwarder: no spectrum")
+                    self.conn_dead = True
+                    return
+                self.analyzer = spectrum.SpectrumAnalyzer(rate=rate, channels=channels, bands=self.BANDS, fps=self.FPS)
+                ch = self.channels_of()
+                if ch:
+                    self.analyzer.mix = min(ch, channels)
+                self.warned.discard("header")
+            t0 = time.process_time()
+            frames = self.analyzer.feed(data)
+            self.cpu_s += time.process_time() - t0
+            self.audio_s += len(data) / float(self.analyzer.rate * self.analyzer.channels * 2)
+            if frames:
+                self.ring.push(frames, now)
+
+    # -------------------------------------------------------------------------- UDP out
+    def pump(self, now=None):
+        """Send what is due: the frames after the last sent one, or a "no audio" datagram every HEARTBEAT s. Nothing at all
+        without a consumer (page not on the full-screen player, MPD not playing)."""
+        now = self.clock() if now is None else now
+        with self.lock:
+            consumer, analyse = self.gate(now)
+            if not consumer:
+                return 0
+            dest = self.dest()
+            sent = 0
+            resync, due, active = self.ring.batch(self.last_seq, now, self.delay, 50) if self.on else (False, [], False)
+            if len(due) > 8:                 # a stall: skip to the newest instead of racing through old frames
+                due = due[-2:]
+            for seq, _t, levels in due:
+                self._send(dest, levels, True)
+                self.last_seq = seq
+                sent += 1
+            if not sent and now - self.last_tx >= self.HEARTBEAT:
+                self._send(dest, bytes(self.BANDS), False)
+                sent += 1
+            return sent
+
+    def _send(self, dest, levels, audio):
+        self.tx_seq = (self.tx_seq + 1) & 0xFFFFFFFF
+        self.last_tx = self.clock()
+        try:
+            if self.sock is None:
+                self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                self.sock.setblocking(False)
+            self.udp(self.sock, spectrum.encode_udp(self.tx_seq, levels, audio), (dest, SPECTRUM_UDP_PORT))
+            self.warned.discard("udp")
+        except Exception as ex:          # noqa: BLE001 - UDP to a player that is off: nobody cares
+            self.warn("udp", "UDP send failed:", repr(ex))
+
+    # -------------------------------------------------------------------------- the thread
+    def loop(self):
+        last_step = 0.0
+        while True:
+            try:
+                now = self.clock()
+                if now - last_step >= 0.25:
+                    last_step = now
+                    self.step(now)
+                self.pump(now)
+            except Exception as ex:      # noqa: BLE001 - the feed must never matter to anything else
+                self.warn("loop", "internal error:", repr(ex))
+            time.sleep(1.0 / self.FPS / 2 if self.on else 0.25)
+
+    def start(self):
+        threading.Thread(target=self.loop, daemon=True).start()
+
+
+
 PI = PiPlayer(SETTINGS["pi_host"]) if SETTINGS["pi_host"] else None
+
+
+def _spectrum_connect():
+    c = socket.create_connection((PI.host, SPECTRUM_FWD_PORT), timeout=3)
+    c.settimeout(5)
+    return c
+
+
+def _spectrum_status():
+    if not PI:
+        return {}, False
+    st, _song, ok = PI.fresh(1.5)
+    return st, ok
+
+
+SPECTRUM = SpectrumFeed(
+    status=_spectrum_status,
+    mpd=PI.mpd if PI else None, scene_at=lambda: TvScene.player_page_at,
+    dest=lambda: OPPO_HOST if (PI and CONFIGURED) else "",
+    connect=_spectrum_connect, udp=lambda sock, data, addr: sock.sendto(data, addr),
+    delay=float(ENV("SPECTRUM_DELAY", "0.4")), idle=float(ENV("SPECTRUM_IDLE", "5")),
+    enabled=ENV("SPECTRUM", "0") == "1" and PI is not None) if spectrum else None
 
 
 # ------------------------------------------------------------------------------------ Roon (extension of the Core)
@@ -20499,6 +20810,9 @@ def main():
     if PI:
         log("Pi: MPD at %s:%d plays everything (the OPPO is its DAC)" % (PI.host, PI.port))
         PI.start()
+        if SPECTRUM and SPECTRUM.enabled:
+            log("spectrum: on for the TV full-screen player (UDP %s:%d, delay %.2f s)" % (OPPO_HOST, SPECTRUM_UDP_PORT, SPECTRUM.delay))
+            SPECTRUM.start()
         threading.Thread(target=RADIO.warm, daemon=True).start()
     if ROON.cfg["enabled"]:
         ROON.start()
