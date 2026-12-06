@@ -62,7 +62,7 @@ class Looks(unittest.TestCase):
         return text, spec, item, txts
 
     def test_default_is_D_and_the_cycle_is_D_C_G(self):
-        self.assertEqual(self.lines("spectrum "), ["spectrum 80 540 1760 280 48 9ccaff 2 8"])
+        self.assertEqual(self.lines("spectrum "), ["spectrum 80 544 1760 256 48 9ccaff 2 8"])
         self.assertEqual(S.TvScene.look, "D")
         seen = []
         for _ in range(4):
@@ -91,20 +91,20 @@ class Looks(unittest.TestCase):
         self.assertEqual(S.TvScene.load_look(), "D")
 
     def test_spectrum_line_of_each_look(self):
-        self.assertIn("spectrum 80 540 1760 280 48 9ccaff 2 8", self.go("D"))
-        self.assertIn("spectrum 820 280 1020 540 40 9ccaff 2 10", self.go("C"))
-        self.assertIn("spectrum 80 540 1760 280 48 9ccaff 3 8", self.go("G"))     # mirrored segmented
+        self.assertIn("spectrum 80 544 1760 256 48 9ccaff 2 8", self.go("D"))
+        self.assertIn("spectrum 820 280 1020 520 40 9ccaff 2 10", self.go("C"))
+        self.assertIn("spectrum 80 544 1760 256 48 9ccaff 3 8", self.go("G"))     # mirrored segmented
 
     def test_look_G_has_its_centre_line_box(self):
         text = self.go("G")
         boxes = [l for l in text.splitlines() if l.startswith("box ")]
-        self.assertEqual(boxes, ["box 0 80 679 1760 3 4d9ccaff"])       # y = 540 + 280 / 2 - 1, inside the spectrum box
+        self.assertEqual(boxes, ["box 0 80 671 1760 3 4d9ccaff"])       # y = 544 + 256 / 2 - 1, inside the spectrum box
         self.accent = "e8a050"
-        self.assertIn("box 0 80 679 1760 3 4de8a050", self.go("G").splitlines())
+        self.assertIn("box 0 80 671 1760 3 4de8a050", self.go("G").splitlines())
         for look in ("D", "C"):
             self.assertEqual([l for l in self.go(look).splitlines() if l.startswith("box ")], [])
         _, spec, item, _ = self.geometry("G")
-        x, y, w, h = 80, 679, 1760, 3
+        x, y, w, h = 80, 671, 1760, 3
         self.assertTrue(spec[0] <= x and x + w <= spec[0] + spec[2] and spec[1] <= y and y + h <= spec[1] + spec[3])
         gap = max(2, round(2 * S.TvScene.LOOK_PITCH["G"] / 7))
         axis = spec[1] + spec[3] // 2                                    # the patch's centre gap: gap + 2 px each side
@@ -112,11 +112,11 @@ class Looks(unittest.TestCase):
         self.assertFalse(inter(item, (x, y, w, h)))                      # not on the cover
         self.assertIn("bar 1 80 836 1760 10 ffffffff 5", self.go("G"))   # the progress bar takes the next slot
         with mock.patch.object(S.TvScene, "pixel_shift", staticmethod(lambda now: (4, -4))):
-            self.assertIn("box 0 84 675 1760 3 4de8a050", self.go("G").splitlines())
+            self.assertIn("box 0 84 667 1760 3 4de8a050", self.go("G").splitlines())
 
     def test_geometry_table(self):
-        for look, cover, box in (("D", (80, 60, 460, 460), (80, 540, 1760, 280)), ("C", (60, 60, 720, 720), (820, 280, 1020, 540)),
-                                 ("G", (80, 60, 460, 460), (80, 540, 1760, 280))):
+        for look, cover, box in (("D", (80, 60, 460, 460), (80, 544, 1760, 256)), ("C", (60, 60, 720, 720), (820, 280, 1020, 520)),
+                                 ("G", (80, 60, 460, 460), (80, 544, 1760, 256))):
             text, spec, item, txts = self.geometry(look)
             self.assertEqual(tuple(item), cover, look)
             self.assertEqual(tuple(spec), box, look)
@@ -133,6 +133,25 @@ class Looks(unittest.TestCase):
             self.assertLessEqual(spec[1] + spec[3], 836)                  # above the progress bar (y 836)
             self.assertLessEqual(item[1] + item[3], 836)
             self.assertTrue(any(l.startswith("bar ") and " 80 836 1760 10 ffffffff 5" in l for l in text.splitlines()))   # the progress line stays
+
+    def test_clear_space_between_the_bars_and_the_progress_bar_and_times(self):
+        """At least 24 px of free space between the spectrum box and the progress bar, and the time labels never touch the
+        bars, at every pixel-shift position (the progress bar and the labels shift along with the box)."""
+        for look in S.TvScene.LOOKS:
+            text, spec, item, txts = self.geometry(look)
+            lk = S.TvScene.LAYOUTS[look]
+            self.assertEqual(spec[3] % S.TvScene.LOOK_PITCH[look], 0, look)           # whole rows, no partial one
+            if lk["spec_style"] == 3:
+                self.assertEqual(spec[3] % (2 * S.TvScene.LOOK_PITCH[look]), 0, look)  # whole rows in each mirrored half
+            times = [(x, y, w, h) for x, y, w, h, line in txts if "{e}" in line or "{r}" in line]
+            self.assertEqual(len(times), 2)
+            for dx, dy in S.TvScene.SHIFT:
+                box = (spec[0] + dx, spec[1] + dy, spec[2], spec[3])
+                progress = (80 + dx, 836 + dy, 1760, 10)
+                self.assertGreaterEqual(progress[1] - (box[1] + box[3]), 24, (look, dx, dy))
+                for t in times:
+                    self.assertFalse(inter((t[0] + dx, t[1] + dy, t[2], t[3]), box), (look, dx, dy))
+                    self.assertGreaterEqual(t[1] + dy - (box[1] + box[3]), 24, (look, dx, dy))
 
     def test_everything_stays_on_screen_with_the_shift_and_the_margins(self):
         for look in S.TvScene.LOOKS:
@@ -162,9 +181,9 @@ class Looks(unittest.TestCase):
             if lk["spec_style"] == 3:
                 half = (h // 2) // pitch
                 self.assertGreaterEqual(half, 3)                                 # rows per half, mirrored
-        self.assertEqual(cells["D"], (48, 35, 8, 2, 6, 1680))
-        self.assertEqual(cells["G"], (48, 35, 8, 2, 6, 1680))
-        self.assertEqual(cells["C"], (40, 54, 10, 3, 7, 2160))
+        self.assertEqual(cells["D"], (48, 32, 8, 2, 6, 1536))
+        self.assertEqual(cells["G"], (48, 32, 8, 2, 6, 1536))
+        self.assertEqual(cells["C"], (40, 52, 10, 3, 7, 2080))
         for look in S.TvScene.LOOKS:
             self.assertTrue(self.go(look).count(" %d\n" % S.TvScene.LOOK_PITCH[look]) >= 1, look)
 
@@ -180,12 +199,12 @@ class Looks(unittest.TestCase):
             self.assertIn("%d %s %d %d" % (n, "9ccaff", lk["spec_style"], S.TvScene.LOOK_PITCH[look]), self.go(look))
             self.assertGreaterEqual(lk["spec"][3], 64)
         with mock.patch.dict(S.TvScene.LOOK_BARS, {"D": 16}):
-            self.assertIn("spectrum 80 540 1760 280 16 9ccaff 2 8", self.go("D"))      # tuning it is that one number
+            self.assertIn("spectrum 80 544 1760 256 16 9ccaff 2 8", self.go("D"))      # tuning it is that one number
 
     def test_dsd_shows_a_sentence_not_an_empty_box(self):
         """A DSD stream is not analysed: no spectrum line (nor the G centre line), a plain sentence in the bars' area."""
         self.pi.st["chain"]["pi"]["codec"] = "DSD"
-        for look, (bx, by, bw, bh) in (("D", (80, 540, 1760, 280)), ("C", (820, 280, 1020, 540)), ("G", (80, 540, 1760, 280))):
+        for look, (bx, by, bw, bh) in (("D", (80, 544, 1760, 256)), ("C", (820, 280, 1020, 520)), ("G", (80, 544, 1760, 256))):
             S.TvScene.look = look
             text = self.scene()
             self.assertFalse([l for l in text.splitlines() if l.startswith(("spectrum ", "box "))], look)
@@ -203,8 +222,8 @@ class Looks(unittest.TestCase):
         self.pi.st["chain"]["pi"]["codec"] = "PCM"                                     # a PCM track starts: the bars are back
         S.TvScene.look = "G"
         text = self.scene()
-        self.assertIn("spectrum 80 540 1760 280 48 9ccaff 3 8", text)
-        self.assertIn("box 0 80 679 1760 3 4d9ccaff", text)
+        self.assertIn("spectrum 80 544 1760 256 48 9ccaff 3 8", text)
+        self.assertIn("box 0 80 671 1760 3 4d9ccaff", text)
 
     def test_feed_states_down_and_off(self):
         for state, caption in (("down", "Spectrum analysis unavailable"), ("off", None)):
@@ -281,8 +300,8 @@ class Looks(unittest.TestCase):
     def test_scene_carries_the_accent_colour(self):
         self.assertIn("48 9ccaff 2", self.go("D"))
         self.accent = "e8a050"
-        self.assertIn("spectrum 80 540 1760 280 48 e8a050 2 8", self.go("D"))
-        self.assertIn("spectrum 820 280 1020 540 40 e8a050 2 10", self.go("C"))
+        self.assertIn("spectrum 80 544 1760 256 48 e8a050 2 8", self.go("D"))
+        self.assertIn("spectrum 820 280 1020 520 40 e8a050 2 10", self.go("C"))
 
     def test_accent_from_pixels(self):
         f = S.TvImages.accent_from_pixels
@@ -317,8 +336,8 @@ class Looks(unittest.TestCase):
 
     def test_pixel_shift_keeps_the_look(self):
         with mock.patch.object(S.TvScene, "pixel_shift", staticmethod(lambda now: (4, -4))):
-            self.assertIn("spectrum 84 536 1760 280 48 9ccaff 2 8", self.go("D"))
-            self.assertIn("spectrum 824 276 1020 540 40 9ccaff 2 10", self.go("C"))
+            self.assertIn("spectrum 84 540 1760 256 48 9ccaff 2 8", self.go("D"))
+            self.assertIn("spectrum 824 276 1020 520 40 9ccaff 2 10", self.go("C"))
 
 
 if __name__ == "__main__":
