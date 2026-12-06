@@ -11,6 +11,7 @@ import threading
 import time
 import unittest
 import urllib.error
+import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -41,10 +42,10 @@ class RadioBase(T.ApiBase):
 
     def setUp(self):
         super().setUp()
-        self.saved_radio = (S.RADIO.favorites, S.RADIO.known, S.RADIO.home, S.RADIO.search, S.RADIO.tag)
+        self.saved_radio = (S.RADIO.favorites, S.RADIO.known, S.RADIO.home, S.RADIO.search, S.RADIO.tag, S.RADIO.genre, S.RADIO.explore, S.RADIO.countries)
 
     def tearDown(self):
-        S.RADIO.favorites, S.RADIO.known, S.RADIO.home, S.RADIO.search, S.RADIO.tag = self.saved_radio
+        S.RADIO.favorites, S.RADIO.known, S.RADIO.home, S.RADIO.search, S.RADIO.tag, S.RADIO.genre, S.RADIO.explore, S.RADIO.countries = self.saved_radio
         super().tearDown()
 
     def nxt(self, seed, n=10, exclude=(), expect=200):
@@ -167,10 +168,15 @@ class RadioStationsTests(RadioBase):
         super().setUp()
         S.RADIO.favorites = [dict(s) for s in STATIONS]
         S.RADIO.known = {s["id"]: dict(s) for s in STATIONS}
-        S.RADIO.home = lambda cc="", lang="fr": {"favorites": [S.RADIO.view(s) for s in S.RADIO.favorites], "genres": [{"key": "jazz"}],
+        S.RADIO.home = lambda cc="", lang="fr": {"favorites": [S.RADIO.view(s) for s in S.RADIO.favorites], "genres": [{"key": "jazz", "name": "Jazz"}, {"key": "../x", "name": "bad"}],
                                                   "country": cc, "lossless": [S.RADIO.view(STATIONS[0])]}
         S.RADIO.search = lambda q, hq=False: [S.RADIO.view(STATIONS[0])] if "jazz" in q else []
         S.RADIO.tag = lambda tag, hq=False: [S.RADIO.view(STATIONS[0])] if tag == "jazz" else []
+        self.calls = []
+        S.RADIO.genre = lambda key, cc="", lang="fr": ({"key": key, "name": "Jazz", "country": cc, "local": [S.RADIO.view(STATIONS[0])] if cc else [],
+                                                        "lossless": [], "high": [S.RADIO.view(STATIONS[0])], "other": [S.RADIO.view(STATIONS[2])]} if key == "jazz" else None)
+        S.RADIO.explore = lambda cc="", genre="", quality="", query="": (self.calls.append((cc, genre, quality, query)) or [S.RADIO.view(STATIONS[0])])
+        S.RADIO.countries = lambda: [{"code": "FR", "name": "France", "count": 900}, {"code": "x", "name": "bad", "count": 1}, {"code": "DE", "name": "Germany", "count": 800}]
 
     def test_favorites_carry_stream_urls_and_hide_the_rest(self):
         out = self.jget("/r/v1/radio/stations")
@@ -186,6 +192,35 @@ class RadioStationsTests(RadioBase):
         self.assertEqual([s["name"] for s in self.jget("/r/v1/radio/stations?list=search&q=jazz")["stations"]], ["Jazz FM"])
         self.assertEqual(self.jget("/r/v1/radio/stations?list=search&q=zzz")["stations"], [])
         self.assertEqual([s["name"] for s in self.jget("/r/v1/radio/stations?list=tag&tag=jazz")["stations"]], ["Jazz FM"])
+
+    def test_home_lists_the_genres_next_to_the_sections(self):
+        home = self.jget("/r/v1/radio/stations?list=home&country=FR")
+        self.assertEqual(home["genres"], [{"key": "jazz", "name": "Jazz"}])                  # a key that is not a plain word is dropped
+        self.assertNotIn("genres", home["sections"])
+
+    def test_a_genre_has_the_homes_sections_and_only_playable_stations(self):
+        g = self.jget("/r/v1/radio/stations?list=genre&key=jazz&country=FR")
+        self.assertEqual((g["key"], g["name"]), ("jazz", "Jazz"))
+        self.assertEqual({k: [s["name"] for s in v] for k, v in g["sections"].items()}, {"local": ["Jazz FM"], "lossless": [], "high": ["Jazz FM"], "other": []})   # the file: address is dropped
+        self.assertEqual(self.jget("/r/v1/radio/stations?list=genre&key=jazz")["sections"]["local"], [])
+        for bad in ("nope", "../etc", "", "JAZZ", "jazz;x"):
+            r, body = self.get("/r/v1/radio/stations?list=genre&key=" + urllib.parse.quote(bad))
+            self.assertEqual((r.status, json.loads(body)), (404, {"error": "not_found"}), bad)
+
+    def test_explore_passes_clean_parameters_only(self):
+        out = self.jget("/r/v1/radio/stations?list=explore&country=fr&genre=jazz&quality=hires&q=" + "a" * 200)
+        self.assertEqual([s["name"] for s in out["stations"]], ["Jazz FM"])
+        self.assertEqual(self.calls[-1], ("FR", "jazz", "hires", "a" * 80))
+        self.jget("/r/v1/radio/stations?list=explore&country=France&genre=../x&quality=drop")
+        self.assertEqual(self.calls[-1], ("", "", "", ""))
+
+    def test_countries_are_names_and_codes(self):
+        out = self.jget("/r/v1/radio/stations?list=countries")
+        self.assertEqual(out, {"countries": [{"code": "FR", "name": "France"}, {"code": "DE", "name": "Germany"}]})
+
+    def test_the_new_lists_are_rate_limited_like_search(self):
+        codes = [self.get("/r/v1/radio/stations?list=countries")[0].status for _ in range(14)]
+        self.assertEqual((codes[0], codes[-1]), (200, 429))
 
     def test_bad_list_and_upstream_error(self):
         r, _ = self.get("/r/v1/radio/stations?list=play")

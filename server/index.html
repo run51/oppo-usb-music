@@ -653,6 +653,8 @@ input[type="range"]:disabled { opacity: .4; }
 .lyrics::-webkit-scrollbar { display: none; }
 [data-rnp][hidden], .np-tools .tool[hidden] { display: none !important; }
 .lyrics.under { height: min(30vh, 260px); padding: 8vh 6px; margin: 0 0 12px; }
+/* nothing to scroll (no lyrics found, loading, an error): a one-line note, not a 300 px void that pushes the controls off the screen */
+.lyrics.under:not(:has(.ly-line, .ly-plain)) { height: auto; padding: 0 6px; margin: 0 0 4px; -webkit-mask-image: none; mask-image: none; }
 .ly-line { padding: 7px 0; font: 700 21px/1.32 var(--font-display); letter-spacing: -.02em; color: var(--muted); cursor: pointer; transition: color .3s, opacity .3s; opacity: .5; }
 .ly-line.on { color: var(--text); opacity: 1; }
 .ly-plain { white-space: pre-line; line-height: 1.75; font-size: 16px; }
@@ -1203,6 +1205,14 @@ details.ps-log pre { margin: 10px 0 0; padding: 12px; border-radius: 12px; backg
 .upd-banner .tx { flex: 1; min-width: 0; } .upd-banner .tx b { display: block; font-weight: 650; }
 .upd-banner .tx span { font-size: 13px; color: var(--muted); }
 .upd-banner .go { flex: none; height: 34px; padding: 0 14px; border-radius: 999px; background: var(--accent); color: var(--accent-ink); font-weight: 650; font-size: 13.5px; }
+.rm-banner { display: flex; gap: 14px; align-items: flex-start; margin: 12px 0 16px; padding: 16px; border-radius: 20px; border: 1px solid var(--line); background: rgba(255, 255, 255, .06); }
+.rm-banner .ic { flex: none; width: 44px; height: 44px; border-radius: 14px; display: grid; place-items: center; background: rgba(255, 255, 255, .09); }
+.rm-banner .ic svg { width: 26px; height: 26px; fill: var(--muted); }
+.rm-banner .tx { flex: 1; min-width: 0; }
+.rm-banner .tx b { display: block; font-weight: 700; font-size: 16px; line-height: 1.25; }
+.rm-banner .tx span { display: block; margin-top: 6px; font-size: 13.5px; color: var(--muted); line-height: 1.4; }
+.rm-banner .tx .btn { margin-top: 12px; }
+.rm-banner .x { flex: none; width: 28px; height: 28px; border-radius: 50%; color: var(--muted); font-size: 18px; }
 .upd-banner .x { flex: none; width: 28px; height: 28px; border-radius: 50%; color: var(--muted); font-size: 18px; }
 .icon-btn.has-dot { position: relative; }
 .icon-btn.has-dot::after { content: ""; position: absolute; top: 5px; right: 5px; width: 9px; height: 9px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px var(--ink); }
@@ -1297,6 +1307,17 @@ html.remote.nofav [data-fav-album], html.remote a[href^="#/edit"], html.remote a
 .dl-badge { display: none; margin-left: 8px; color: var(--accent); align-items: center; }
 .dl-badge svg { width: 14px; height: 14px; fill: currentColor; }
 .trow[data-dl] .dl-badge { display: inline-flex; }
+.trow .dl-act { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; margin-left: 4px; border-radius: 50%; color: var(--muted); cursor: pointer; flex: none; }
+.trow .dl-act svg { width: 20px; height: 20px; fill: currentColor; }
+.trow .dl-act:hover, .trow .dl-act:focus-visible { background: rgba(255, 255, 255, .08); color: var(--text); }
+.dl-act .i-on, .trow[data-dl] .dl-act .i-off { display: none; }
+.trow[data-dl] .dl-act .i-on { display: block; }
+.trow[data-dl] .dl-act { color: var(--accent); }
+.trow:has(.dl-act) .dl-badge { display: none !important; }
+.np-list .trow .dl-act { display: none; }
+.np-list .trow:has(.dl-act)[data-dl] .dl-badge { display: inline-flex !important; }
+.shuf-btn { height: 48px; padding: 0 20px 0 16px; border-radius: 999px; font-weight: 700; font-size: 15px; display: inline-flex; align-items: center; gap: 8px; }
+.shuf-btn svg { width: 22px; height: 22px; fill: currentColor; }
 .trow[data-dl=smart] .dl-badge { opacity: .55; }
 .acard { position: relative; }
 .dl-tile { position: absolute; top: 6px; right: 6px; z-index: 2; display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 50%; background: rgba(0, 0, 0, .62); color: var(--accent); pointer-events: none; }
@@ -1307,7 +1328,13 @@ html.remote.nofav [data-fav-album], html.remote a[href^="#/edit"], html.remote a
 .dl-cap { font-size: 12.5px; color: var(--faint); align-self: center; flex-basis: 100%; text-align: center; min-height: 1em; }
 .round.on, .tool.on { color: var(--accent); }
 html.offline .dl-no { opacity: .38; }
-.rq-list { margin-top: 14px; }
+.off-banner { display: none; align-items: center; gap: 12px; margin: 4px 0 14px; padding: 12px 16px; border-radius: 16px; border: 1px solid rgba(230, 207, 134, .45); background: rgba(230, 207, 134, .08); color: var(--text); font-weight: 600; font-size: 14.5px; line-height: 1.3; }
+.off-banner svg { width: 22px; height: 22px; flex: none; fill: var(--dr-mid); }
+html.remote.offline .off-banner { display: flex; }
+html.offline .hide-offline { display: none; }
+.rq-list { padding: 0 12px 4px; }
+.rq-sheet .sheet-head .btn { height: 34px; padding: 0 14px; font-size: 13px; }
+.rq-sheet .sheet-head .btn:disabled { opacity: .35 }
 .rq-row { display: flex; align-items: center; gap: 6px; padding: 4px 6px; border-radius: 10px; }
 .rq-row.cur { background: var(--tint-2); }
 .rq-row .rq-go { flex: 1; min-width: 0; text-align: left; background: none; border: 0; color: inherit; font: inherit; padding: 8px 4px; cursor: pointer; }
@@ -1320,6 +1347,41 @@ html.offline .dl-no { opacity: .38; }
 .sigpath .step small { font: 500 9.5px var(--font-spec); letter-spacing: .1em; text-transform: uppercase; color: var(--faint); }
 .sigpath .step b { font-weight: 600; font-size: 13px; text-align: center; }
 .sigpath .step.warn { border-color: rgba(230, 207, 134, .5); }
+html.remote body.np-mode .r-badge { display: none; }
+.np-pills { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-top: 10px; }
+.np-pills .rpill { font-family: var(--font-spec); letter-spacing: .06em; text-transform: uppercase; font-size: 11px; }
+.sigpath.rp-sig { display: block; max-width: 420px; padding: 12px 12px 10px; border-radius: 16px; border: 1px solid var(--line); background: rgba(255, 255, 255, .04); }
+.rp-sig .sp-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+.rp-sig .sp-title { font: 500 10px var(--font-spec); letter-spacing: .12em; text-transform: uppercase; color: var(--muted); }
+.rp-sig .sp-row { display: flex; align-items: stretch; justify-content: center; gap: 2px; }
+.rp-sig .pair { flex: 1 1 0; min-width: 0; display: flex; align-items: center; gap: 2px; }
+.rp-sig .sp-row > .step { flex: 1 1 0; }
+.rp-sig .pair .step { flex: 1 1 0; }
+.rp-sig .step { min-width: 0; align-self: stretch; padding: 6px 4px; border: 0; background: none; border-radius: 10px; justify-content: flex-start; text-align: center; }
+.rp-sig .step.warn b { color: var(--dr-mid); }
+.rp-sig .step { overflow-wrap: normal; word-break: normal; }
+.rp-sig .step b { font-size: 12px; hyphens: manual; }
+.chain-sheet.rq-sheet { max-height: 70vh; }
+.rq-sheet .sheet-head h2 { font-size: 17px; }
+.rp-sig .step i { font-style: normal; font-size: 10.5px; color: var(--muted); text-align: center; line-height: 1.25; }
+.rp-sig .arr { flex: none; font-size: 11px; }
+.rp-sig .sp-sent { margin-top: 6px; text-align: center; font-size: 11.5px; color: var(--muted); line-height: 1.35; }
+.rp-sig .rp-notes { margin-top: 4px; text-align: center; font-size: 11px; color: var(--faint); }
+.rp-sig .sigpath-more { margin-top: 6px; }
+.rp-sig .sp-use { margin-top: 4px; text-align: center; font-size: 11.5px; color: var(--muted); }
+@media (max-width: 400px) {
+  .sigpath.rp-sig { padding: 10px 6px 8px; }
+  .rp-sig .step { padding: 4px 1px; }
+  .rp-sig .step small { font-size: 8px; letter-spacing: .04em; }
+  .rp-sig .step b { font-size: 11px; }
+  .rp-sig .step i { font-size: 9.5px; }
+  .rp-sig .arr { font-size: 9px; }
+  .rp-sig .pair { gap: 0; }
+  .np-pills .chip { padding: 0 7px; }
+}
+@media (max-height: 760px) { .rp-sig .sp-sent, .rp-sig .rp-notes { display: none; } .rp-sig .sp-head { margin-bottom: 4px; } .np-pills { margin-top: 6px; } }
+.np-ly .rp-sig .sp-sent, .np-ly .rp-sig .rp-notes, .np-ly .rp-sig .sigpath-more { display: none; }
+
 .sigpath .arr { color: var(--faint); }
 .sigpath .pair { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; }
 .sigpath .step { max-width: 100%; overflow-wrap: anywhere; }
@@ -1946,6 +2008,7 @@ html.offline .dl-no { opacity: .38; }
     rq_down: "Move down",
     rq_shuffle: "Shuffle what comes next",
     rq_shuffled: "Queue shuffled",
+    rq_cleared: "Queue cleared",
     rq_repeat_off: "Repeat: off",
     rq_repeat_all: "Repeat: the whole queue",
     rq_repeat_one: "Repeat: this track",
@@ -2010,6 +2073,7 @@ html.offline .dl-no { opacity: .38; }
     rq_down: "Descendre",
     rq_shuffle: "Mélanger la suite",
     rq_shuffled: "File mélangée",
+    rq_cleared: "File vidée",
     rq_repeat_off: "Répéter : non",
     rq_repeat_all: "Répéter : toute la file",
     rq_repeat_one: "Répéter : ce titre",
@@ -2099,6 +2163,7 @@ html.offline .dl-no { opacity: .38; }
     document.documentElement.classList.toggle('offline', !ok);
     var b = $('r-badge'); if (b) { b.hidden = false; b.textContent = ok ? t('remote_badge') : t('remote_offline'); }
     if (typeof phoneCardRefresh === 'function') phoneCardRefresh();
+    if (typeof drawNowPills === 'function') drawNowPills();
   }
 
   function $(id) { return document.getElementById(id); }
@@ -2452,7 +2517,10 @@ html.offline .dl-no { opacity: .38; }
   function shortLength(sec) { var m = Math.round(sec / 60); return m >= 60 ? Math.floor(m / 60) + ' h ' + ('0' + m % 60).slice(-2) : t('total_m', m); }
 
   // ---------------------------------------------------------------- building blocks
-  function albumBadge(a) { return a.format === 'SACD' ? 'SACD' : (a.format === 'DSD' ? 'DSF' : a.format) + (a.channels ? ' ' + a.channels : ''); }
+  // More than two channels (a number, "5.1", "6"...): never offered or shown on the phone, which plays stereo only
+  function isMch(v) { var n = parseFloat(v); return !isNaN(n) && n > 2; }
+  function showCh(v) { return !!v && !(REMOTE && isMch(v)); }
+  function albumBadge(a) { return a.format === 'SACD' ? 'SACD' : (a.format === 'DSD' ? 'DSF' : a.format) + (showCh(a.channels) ? ' ' + a.channels : ''); }
   // Cover of an album (the 0.8 signature: id, label, size, then a badge text or options)
   function coverEl(albumId, label, size, opts) {
     var a = albumId && ALBUMS[albumId];
@@ -2528,11 +2596,11 @@ html.offline .dl-no { opacity: .38; }
   function fileSpecs(tr, a) {
     tr = tr || {};
     var res = tr.bits === 1 && tr.rate ? 'DSD' + Math.round(tr.rate / 44100) : (tr.bits && tr.rate ? tr.bits + '/' + rateText(tr.rate) : null);
-    return [a.format === 'DSD' ? 'DSF' : a.format, res, tr.channels || a.channels].filter(Boolean);
+    return [a.format === 'DSD' ? 'DSF' : a.format, res, showCh(tr.channels || a.channels) ? (tr.channels || a.channels) : null].filter(Boolean);
   }
   function sacdSpecs(areas) {
     areas = areas || [];
-    var ch = areas.map(function (x) { return x.channels; }).filter(Boolean);
+    var ch = areas.map(function (x) { return x.channels; }).filter(showCh);
     return ['SACD', 'DSD' + ((areas[0] && areas[0].dsd) || 64), ch.join(' + ') || null, areas.some(function (x) { return x.dst; }) ? 'DST' : null].filter(Boolean);
   }
   function specChips(list) { return list.map(function (s, i) { return el('span', { 'class': 'chip' + (i === 0 ? ' acc' : ''), text: s }); }); }
@@ -2593,7 +2661,7 @@ html.offline .dl-no { opacity: .38; }
     VIEW_N++;
     if (stack.length > 1 && stack[stack.length - 2] === raw) stack.pop(); else if (stack[stack.length - 1] !== raw) stack.push(raw);
     var h = raw.split('/');
-    if (REMOTE && REMOTE_BLOCK.test(h[0]) && !(h[0] === 'radio' && !h[1] && LIB && LIB.radio)) { h = ['']; raw = ''; }     // away from home these pages do not exist: the home page
+    if (REMOTE && REMOTE_BLOCK.test(h[0]) && !(h[0] === 'radio' && LIB && LIB.radio && (!h[1] || h[1] === 'explore' || (h[1] === 'genre' && h[2])))) { h = ['']; raw = ''; }     // away from home these pages do not exist: the home page
     var main = $('main');
     // moving inside the settings (the list, a section) only shows another part of the page that is already built: what was typed stays
     var keepSettings = h[0] === 'settings' && !!SETUI && SETUI.root.isConnected && SETUI.away === !!REMOTE && main.contains(SETUI.root);
@@ -2616,7 +2684,7 @@ html.offline .dl-no { opacity: .38; }
     if (keepSettings) { ambient(); SETUI.show(); }
     else if (REMOTE && h[0] === 'settings') { ambient(); viewSettingsRemote(main); }
     else if (REMOTE && h[0] === 'now') viewNowRemote(main);
-    else if (REMOTE && h[0] === 'radio') viewRadioRemote(main);
+    else if (REMOTE && h[0] === 'radio') { ambient(); viewRadioRemote(main, h); }
     else if (h[0] === 'settings') { ambient(); viewSettings(main); }
     else if (h[0] === 'player-setup') { ambient(); viewPlayerSetup(main); }
     else if (h[0] === 'setup') { ambient(); viewSetup(main); }
@@ -2827,6 +2895,8 @@ html.offline .dl-no { opacity: .38; }
       el('h1', { 'class': 'page-h display', text: t(hour < 6 ? 'hello_night' : hour < 12 ? 'hello_morning' : hour < 18 ? 'hello_day' : 'hello_evening') }),
       gear])]), updSlot, box);
     if (!REMOTE) homeUpdate(updSlot, gear);
+    if (!REMOTE) { var remSlot = el('div'); updSlot.after(remSlot); homeRemoteBanner(remSlot); }
+    if (REMOTE) updSlot.before(el('div', { 'class': 'off-banner', role: 'status', 'data-off-banner': '1' }, [svgIcon('', 'M21 16v-2l-8-5V3.5c0-.83-.67-1.5-1.5-1.5S10 2.67 10 3.5V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5l8 2.5z'), el('span', { text: t('off_banner') })]));   // shown only while the server cannot be reached (mock 9)
     if (REMOTE) updSlot.before(phoneCard());                  // away from home this phone is the player
     if (REMOTE_DL) {                                         // the albums on the phone, first
       dlWatchList();
@@ -2844,10 +2914,10 @@ html.offline .dl-no { opacity: .38; }
       box.appendChild(el('div', { id: 'home-dev' }, [deviceCard()]));
       var formats = {}; LIB.albums.forEach(function (a) { formats[a.format] = (formats[a.format] || 0) + 1; });
       var mch = LIB.albums.filter(function (a) { return (a.layouts || []).some(function (x) { return /^[3-7]\./.test(x || ''); }); }).length;
-      box.appendChild(el('div', { 'class': 'stats' }, [
+      box.appendChild(el('div', { 'class': 'stats' + (REMOTE ? ' hide-offline' : '') }, [
         [LIB.albums.length, 'stat_albums', 'albums'], [LIB.artists.length, 'stat_artists', 'artists'], [(LIB.composers || []).length, 'stat_composers', 'composers'],
         [trackCount(), 'stat_tracks', 'tracks'], [formats.SACD || 0, 'stat_sacd', 'albums'], [mch, 'stat_mch', 'albums']
-      ].map(function (s) { return el('button', { 'class': 'stat', type: 'button', onclick: function () { LIB_TAB = s[2]; saveLibTab(); location.hash = '#/library'; } }, [el('b', { text: nf(s[0]) }), el('span', { text: t(s[1]) })]); })));
+      ].filter(function (x) { return !(REMOTE && x[1] === 'stat_mch'); }).map(function (s) { return el('button', { 'class': 'stat', type: 'button', onclick: function () { LIB_TAB = s[2]; saveLibTab(); location.hash = '#/library'; } }, [el('b', { text: nf(s[0]) }), el('span', { text: t(s[1]) })]); })));
       var resumeBox = el('div', { id: 'home-resume' });
       box.appendChild(resumeBox);
       HOME_RESUME = function () {
@@ -2922,7 +2992,7 @@ html.offline .dl-no { opacity: .38; }
       var inHist = {}; (HISTORY || []).forEach(function (h) { inHist[h.album] = 1; });
       if (!REDISCOVER) REDISCOVER = LIB.albums.filter(function (a) { return !inHist[a.id] && a.cover; }).sort(function () { return Math.random() - .5; }).slice(0, 14).map(function (a) { return a.id; });
       var rediscover = REDISCOVER.map(function (id) { return ALBUMS[id]; }).filter(Boolean);
-      if (rediscover.length) section(box, t('rediscover'), shelfAlbums(rediscover), { action: ['↻ ' + t('other_ones'), function () { REDISCOVER = null; draw(); }] });
+      if (rediscover.length) section(box, t('rediscover'), shelfAlbums(rediscover), { action: ['↻ ' + t('other_ones'), function () { REDISCOVER = null; draw(); }] }).classList.add('hide-offline');
       var added = LIB.albums.slice().sort(function (x, y) { return (y.added || 0) - (x.added || 0); }).slice(0, 16);
       section(box, t('recently_added'), shelfAlbums(added, { rel: true }));
       var hires = LIB.albums.filter(function (a) { return a.hires; }).sort(compareAlbums);
@@ -2931,9 +3001,9 @@ html.offline .dl-no { opacity: .38; }
         saveFilter(); LIB_TAB = 'albums'; saveLibTab(); location.hash = '#/library';
       }] });
       var genres = topGenres();
-      if (genres.length) section(box, t('genres'), genreTiles(genres.slice(0, 6)), { action: [t('see_all'), function () { LIB_TAB = 'genres'; saveLibTab(); location.hash = '#/library'; }] });
+      if (genres.length) section(box, t('genres'), genreTiles(genres.slice(0, 6)), { action: [t('see_all'), function () { LIB_TAB = 'genres'; saveLibTab(); location.hash = '#/library'; }] }).classList.add('hide-offline');
       if (!RANDOM) RANDOM = LIB.albums.slice().sort(function () { return Math.random() - .5; }).slice(0, 14).map(function (x) { return x.id; });
-      section(box, t('random'), shelfAlbums(RANDOM.map(function (id) { return ALBUMS[id]; })), { action: ['↻ ' + t('other_ones'), function () { RANDOM = null; draw(); }] });
+      section(box, t('random'), shelfAlbums(RANDOM.map(function (id) { return ALBUMS[id]; })), { action: ['↻ ' + t('other_ones'), function () { RANDOM = null; draw(); }] }).classList.add('hide-offline');
       updateLive();
     }
     draw();
@@ -2964,6 +3034,7 @@ html.offline .dl-no { opacity: .38; }
   function activeFilters() { return FILTER.fmt.length + FILTER.ch.length + FILTER.genre.length + FILTER.decade.length + FILTER.label.length + (FILTER.dr ? 1 : 0) + (FILTER.fav ? 1 : 0) + (FILTER.hires ? 1 : 0) + (FILTER.nocover ? 1 : 0) + (FILTER.dl && REMOTE_DL ? 1 : 0); }
   function filtering() { return activeFilters() > 0; }
   var FORMAT_ORDER = ['SACD', 'FLAC', 'DSD'], LAYOUT_ORDER = ['7.1', '6.1', '5.1', '5.0', '4.0', '3.0', '2.0', 'mono'];
+  if (REMOTE) FILTER.ch = [];            // the phone plays stereo only: no channel filter is ever kept there
   function formatLabel(f) { return f === 'SACD' ? t('f_sacd') : f === 'DSD' ? t('f_dsd') : f === 'MIX' ? t('f_mix') : f; }
   function compareAlbums(x, y) {
     var byArtist = x.artist.localeCompare(y.artist, undefined, { sensitivity: 'base' });
@@ -3082,7 +3153,8 @@ html.offline .dl-no { opacity: .38; }
   function loadSmart(force) {
     if (!force && SMART && Date.now() - SMART.at < 15000) return Promise.resolve(SMART);
     return api('smart').then(function (d) {
-      SMART = { lists: (d && d.lists) || [], plays: (d && d.plays) || {}, limits: (d && d.limits) || {}, at: Date.now() };
+      var shown = ((d && d.lists) || []).filter(function (L) { return !(REMOTE && Array.isArray(L.rules) && L.rules.some(function (r) { return r && r.f === 'ch' && r.v === 'multi'; })); });   // no multichannel list on the phone
+      SMART = { lists: shown, plays: (d && d.plays) || {}, limits: (d && d.limits) || {}, at: Date.now() };
       smartPending();
       return SMART;
     }).catch(function (e) { if (SMART) return SMART; throw e; });
@@ -3577,7 +3649,7 @@ html.offline .dl-no { opacity: .38; }
     var formats = {}, layouts = {};
     LIB.albums.forEach(function (a) { formats[a.format] = 1; (a.layouts || []).forEach(function (l) { layouts[l] = 1; }); });
     var fmts = FORMAT_ORDER.filter(function (f) { return formats[f]; }).concat(Object.keys(formats).filter(function (f) { return FORMAT_ORDER.indexOf(f) < 0; }).sort());
-    var lays = LAYOUT_ORDER.filter(function (l) { return layouts[l]; });
+    var lays = REMOTE ? [] : LAYOUT_ORDER.filter(function (l) { return layouts[l]; });          // away from home everything plays in stereo: no channel chips
     var chips = el('div', { 'class': 'chips-row', role: 'toolbar' });
     function chip(group, value, label, icon) {
       var arr = Array.isArray(FILTER[group]);
@@ -3647,13 +3719,13 @@ html.offline .dl-no { opacity: .38; }
         }))]);
     }
     var fmtVals = FORMAT_ORDER.filter(function (f) { return fmts[f]; }).concat(Object.keys(fmts).filter(function (f) { return FORMAT_ORDER.indexOf(f) < 0; }).sort());
-    var layVals = LAYOUT_ORDER.filter(function (l) { return lays[l]; });
+    var layVals = REMOTE ? [] : LAYOUT_ORDER.filter(function (l) { return lays[l]; });
     var genreVals = GENRE_FAMILY_ORDER.filter(function (k) { return genres[k]; });
     var decadeVals = Object.keys(decades).sort();
     var labelVals = Object.keys(labels).sort(function (x, y) { return labels[y] - labels[x] || x.localeCompare(y); }).slice(0, 80);
     var body = el('div', { 'class': 'fs-body' }, [
       group(t('f_format'), fmtVals, function (v) { return FILTER.fmt.indexOf(v) >= 0; }, function (v) { toggleFilter('fmt', v); }, formatLabel),
-      group(t('f_channels'), layVals, function (v) { return FILTER.ch.indexOf(v) >= 0; }, function (v) { toggleFilter('ch', v); }, null),
+      !layVals.length ? null : group(t('f_channels'), layVals, function (v) { return FILTER.ch.indexOf(v) >= 0; }, function (v) { toggleFilter('ch', v); }, null),
       group(t('tab_genres'), genreVals, function (v) { return FILTER.genre.indexOf(v) >= 0; }, function (v) { toggleFilter('genre', v); }, familyLabel),
       group(t('f_decade'), decadeVals, function (v) { return FILTER.decade.indexOf(v) >= 0; }, function (v) { toggleFilter('decade', v); }, function (d) { return d === 'old' ? t('before_1960') : t('decade_n', d); }),
       group(t('f_dr'), [8, 10, 12, 14], function (v) { return FILTER.dr === v; }, function (v) { FILTER.dr = FILTER.dr === v ? '' : v; saveFilter(); }, function (v) { return t('dr_ge', v); }),
@@ -3839,11 +3911,19 @@ html.offline .dl-no { opacity: .38; }
       el('span', { 'class': 'tn' }, [el('span', { 'class': 'num', text: String(n) }), el('span', { 'class': 'eq' }, [el('i'), el('i'), el('i')])]),
       el('span', { 'class': 'tt' }, [el('span', { 'class': 'tt1', text: title || t('track_n', n) }), meta ? el('span', { 'class': 'tt2', text: meta }) : null]),
       REMOTE_DL ? el('span', { 'class': 'dl-badge', title: t('dl_badge') }, [svgIcon('dlDone')]) : null,
+      REMOTE_DL && !na ? el('span', { 'class': 'dl-act', role: 'button', tabindex: '0', 'data-dl-track': '1', 'aria-label': t('dl_track_btn'), title: t('dl_track_btn'), onclick: function (e) { e.stopPropagation(); e.preventDefault(); dlTrackToggle(row, albumId, req, n); },
+        onkeydown: function (e) { if (e.key === 'Enter' || e.key === ' ') { e.stopPropagation(); e.preventDefault(); dlTrackToggle(row, albumId, req, n); } } }, [dlIcon('download', 'i-off'), dlIcon('dlDone', 'i-on')]) : null,
       el('span', { 'class': 'td', text: duration ? fmtTime(duration) : '' })
     ]);
     row.setAttribute('data-album', albumId); row.setAttribute('data-disc', req.disc == null ? 'f' : req.disc); row.setAttribute('data-track', n);
     if (REMOTE_DL && dlTrackHas(albumId, req.disc, n)) row.setAttribute('data-dl', 'manual');
     return rowMenu(row, localTrackMenu(albumId, req, title || t('track_n', n), function () { play(req); }));
+  }
+  function dlIcon(name, cls) { var i = svgIcon(name); i.setAttribute('class', cls); return i; }
+  // The download icon of a track row (as the mock-up): held -> remove it, else keep it on the phone
+  function dlTrackToggle(row, albumId, req, n) {
+    var key = (req.disc == null ? 'f' : 'd' + req.disc) + ':' + n;
+    if (row.hasAttribute('data-dl')) dlDrop(albumId, key); else dlWant(albumId, key);
   }
   // Highlight the track being played wherever it is listed.
   function markCurrent() {
@@ -3901,12 +3981,13 @@ html.offline .dl-no { opacity: .38; }
     var meta = el('div', { 'class': 'a-meta', text: plural(a.n || 0, 'one_track', 'n_tracks') });
     var specs = el('div', { 'class': 'specs' });
     var playBtn = el('button', { 'class': 'play-btn', type: 'button', onclick: function () { play(a.format === 'SACD' ? { album: id, disc: 0 } : { album: id, track: 1 }, playBtn); } }, [svgIcon('play'), t('play')]);
+    var shufBtn = REMOTE ? el('button', { 'class': 'btn shuf-btn', type: 'button', 'data-album-shuffle': '1', onclick: function () { play({ album: id, shuffle: true }, shufBtn); } }, [svgIcon('shuffle'), t('shuffle')]) : null;
     var radioBtn = LIB && LIB.pi ? el('button', { 'class': 'round', type: 'button', 'aria-label': t('album_radio'), title: t('album_radio'), onclick: function () {
       toast(t('starting_pi'));
       api('pi/radio', { album: id, random: true }).then(function () { setTimeout(poll, 1500); setTimeout(poll, 6000); }).catch(function (e) { toast(errText(e), true); });
     } }, [svgIcon('station')]) : null;
     var dlBtn = REMOTE && REMOTE_DL ? dlAlbumButton(id) : null, dlCap = dlBtn ? el('div', { 'class': 'dl-cap', 'data-dl-cap': id }) : null;
-    var actions = el('div', { 'class': 'actions' }, REMOTE ? [playBtn, fav, later, dlBtn, REMOTE && LIB && LIB.radio ? radioHereBtn(id) : null, menuBtn(cover), dlCap] : [playBtn, fav, later, radioBtn,
+    var actions = el('div', { 'class': 'actions' }, REMOTE ? [playBtn, shufBtn, fav, later, dlBtn, REMOTE && LIB && LIB.radio ? radioHereBtn(id) : null, menuBtn(cover), dlCap] : [playBtn, fav, later, radioBtn,
       el('a', { 'class': 'round', href: '#/edit/' + id, 'aria-label': t('edit_album_short'), title: t('edit_album_short') }, [editIcon()]), menuBtn(cover)]);
     var hero = el('div', { 'class': 'a-hero' }, [
       cover,
@@ -4306,11 +4387,12 @@ html.offline .dl-no { opacity: .38; }
   // Phones: the cover gives way (down to 140 px) so that the controls (the transport row, with stop and the queue)
   // show without scrolling, whatever the length of the title or the size of the text; it grows back when there is room
   function fitNow() {
-    if (!NP || !NP.transport || !document.body.contains(NP.body)) return;
-    var cv = NP.cover;
-    if (NP.body.hidden || window.matchMedia('(min-width: 980px)').matches) { cv.style.width = ''; return; }
+    var H = REMOTE ? RNP : NP;                      // the page being shown: the phone's own (away from home) or the home player's
+    if (!H || !H.transport || !document.body.contains(H.body)) return;
+    var cv = H.cover;
+    if (H.body.hidden || window.matchMedia('(min-width: 980px)').matches) { cv.style.width = ''; return; }
     var max = Math.min(340, window.innerWidth - 128), w = cv.offsetWidth || max;
-    var bottom = NP.transport.getBoundingClientRect().bottom + window.scrollY, room = window.innerHeight - 12 - bottom;
+    var bottom = H.transport.getBoundingClientRect().bottom + window.scrollY, room = window.innerHeight - 12 - bottom;
     var want = Math.max(140, Math.min(max, Math.round(w + room)));
     if (Math.abs(want - w) > 3) cv.style.width = want + 'px';
   }
@@ -4750,6 +4832,7 @@ html.offline .dl-no { opacity: .38; }
     var R = RNP;
     if (!R || !LS || !LS.item) return;
     R.lyricsBtn.classList.toggle('on', LYR.on);
+    R.body.classList.toggle('np-ly', !!LYR.on);                  // with lyrics the signal path keeps to its boxes
     R.lyrics.hidden = !LYR.on; R.cover.hidden = false;           // away from home the cover stays: the lyrics are under it
     if (!LYR.on) return;
     var m = /^(?:f|d(\d+)):(\d+)$/.exec(LS.item.key || '');
@@ -4956,6 +5039,55 @@ html.offline .dl-no { opacity: .38; }
     }));
   }
   function genreGo(raw) { var fam = genreFamily(raw); if (fam) { FILTER.genre = [fam]; saveFilter(); LIB_TAB = 'albums'; saveLibTab(); } location.hash = '#/library'; }
+  // Remote page, parity with home (strings kept together)
+  Object.assign(I18N.en, { /*parity-en*/ 
+    rb_title: 'Turn on remote access on this phone',
+    rb_text: 'Listen to your library anywhere: on 4G, on hotel Wi-Fi. Your server must have remote access turned on.',
+    rb_go: 'Turn on remote access',
+    
+    rr_fav_phone_help: 'Hearts given here are kept on this phone. Your home favourites are shown too; a heart on one of them only hides it on this phone.',
+    
+    dl_track_btn: 'Download this track',
+    
+    off_banner: 'Offline – only downloads are available',
+    
+    rp_relay: 'Relay',
+    rp_direct: 'Direct',
+    rp_from_station: 'from the station',
+    rp_mono: 'mono',
+    rp_net_4g: '4G',
+    rp_net_wifi: 'Wi-Fi',
+    rp_net_any: 'connection',
+    sp_s_direct: 'Played straight from the station: it does not use your home connection.',
+    sp_s_orig: 'The file is sent as it is, with no conversion.',
+    sp_s_lossy: 'Converted by the server, then compressed for the network ({0}).',
+    sp_s_lossless: 'Converted by the server into a lossless format.',
+    rp_data_use: 'Mobile data: ~{0} MB/h at {1} kbit/s',
+    rr_station: 'Station' });
+  Object.assign(I18N.fr, { /*parity-fr*/ 
+    rb_title: 'Activer l’accès à distance sur ce téléphone',
+    rb_text: 'Écoutez votre bibliothèque partout : en 4G, en Wi-Fi public, à l’hôtel. Votre serveur doit avoir l’accès à distance activé.',
+    rb_go: 'Activer l’accès à distance',
+    
+    rr_fav_phone_help: 'Les cœurs donnés ici sont gardés sur ce téléphone. Vos favoris de la maison sont affichés aussi ; un cœur sur l’un d’eux ne le masque que sur ce téléphone.',
+    
+    dl_track_btn: 'Télécharger ce titre',
+    
+    off_banner: 'Hors ligne – seuls les téléchargements sont disponibles',
+    
+    rp_relay: 'Relais',
+    rp_direct: 'Directement',
+    rp_from_station: 'depuis la station',
+    rp_mono: 'mono',
+    rp_net_4g: '4G',
+    rp_net_wifi: 'Wi-Fi',
+    rp_net_any: 'connexion',
+    sp_s_direct: 'Lu directement depuis la station : n’utilise pas la connexion de la maison.',
+    sp_s_orig: 'Le fichier est envoyé tel quel, sans conversion.',
+    sp_s_lossy: 'Converti par le serveur, puis compressé pour le réseau ({0}).',
+    sp_s_lossless: 'Converti par le serveur dans un format sans perte.',
+    rp_data_use: 'Données mobiles : ~{0} Mo/h à {1} kbit/s',
+    rr_station: 'Station' });
   Object.assign(I18N.en, { cb_title: 'Covers from the files', cb_help: '{0} album(s) have no cover image in their folder. For each one, the picture inside its files (tags) becomes folder.jpg; albums without a picture in their files are left as they are.',
     cb_go: 'Create the missing folder.jpg', cb_running: 'Working… {0} / {1} album(s)', cb_done: 'Done: folder.jpg created for {0} album(s). {1} without a picture in their files. {2} failed.', cb_ro: 'The music folder is read-only: nothing could be written.', cb_none: 'Every album already has a cover image in its folder.' });
   Object.assign(I18N.fr, { cb_title: 'Pochettes depuis les fichiers', cb_help: '{0} album(s) n’ont pas d’image de pochette dans leur dossier. Pour chacun, l’image contenue dans ses fichiers (tags) devient folder.jpg ; ceux sans image dans leurs fichiers restent tels quels.',
@@ -5188,6 +5320,39 @@ html.offline .dl-no { opacity: .38; }
           updDismiss(u.latest); slot.textContent = ''; if (gear) gear.classList.remove('has-dot');
         } })]));
     }).catch(function () { /* no banner */ });
+  }
+
+  // "Turn on remote access" on the home page of the app (mock 2): only in the Android app, at home, while this phone is not paired; the cross hides it for good.
+  // The button pairs this phone at once when the server's remote access is already on, else opens the settings section where it is switched on.
+  var RBANNER_KEY = 'oppoMusic.remoteBannerOff';
+  function remoteBannerWanted() {
+    if (REMOTE || !inApp()) return false;
+    try { if (localStorage.getItem(RBANNER_KEY) === '1') return false; } catch (e) { /* shown */ }
+    return !appRemote().paired;
+  }
+  function homeRemoteBanner(slot) {
+    if (!remoteBannerWanted()) return;
+    var btn = el('button', { 'class': 'btn primary', type: 'button', 'data-rb-go': '1', text: t('rb_go'), onclick: function () {
+      btn.disabled = true;
+      remoteApi('').then(function (st) {
+        if (!(st.enabled && st.running && !st.locked && !(st.pairing && st.pairing.open))) { location.hash = '#/settings/remote'; return null; }
+        return remoteApi('pairing/start', {}).then(function (payload) {
+          window.onRemotePair = function (json) {
+            var r; try { r = JSON.parse(json); } catch (e) { r = { ok: false, error: 'bad_answer' }; }
+            if (r.ok) { toast(t('rm_paired_ok', r.name || '')); slot.textContent = ''; } else if (r.error !== 'cancelled') toast(t('rm_pair_fail', pairError(r.error)), true);
+            btn.disabled = false;
+          };
+          OppoMusic.pair(JSON.stringify(payload));
+        });
+      }).catch(function () { location.hash = '#/settings/remote'; }).then(function () { btn.disabled = false; });
+    } });
+    slot.replaceChildren(el('section', { 'class': 'rm-banner', 'data-rm-banner': '1' }, [
+      el('span', { 'class': 'ic' }, [svgIcon('', 'M19.35 10.04A7.49 7.49 0 0 0 12 4C9.11 4 6.6 5.64 5.35 8.04A5.994 5.994 0 0 0 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96z')]),
+      el('div', { 'class': 'tx' }, [el('b', { text: t('rb_title') }), el('span', { text: t('rb_text') }), btn]),
+      el('button', { 'class': 'x', type: 'button', 'aria-label': t('upd_hide'), title: t('upd_hide'), text: '×', onclick: function () {
+        try { localStorage.setItem(RBANNER_KEY, '1'); } catch (e) { /* hidden for now */ }
+        slot.textContent = '';
+      } })]));
   }
 
   // Settings > Updates: full card when something is newer, a single line otherwise
@@ -9025,7 +9190,7 @@ html.offline .dl-no { opacity: .38; }
     function go(e) {
       e.preventDefault(); e.stopPropagation();
       var add = h.getAttribute('aria-pressed') !== 'true';
-      if (st.custom && !add) radioDelete(st); else radioFav(st, add);
+      if (!REMOTE && st.custom && !add) radioDelete(st); else radioFav(st, add);
     }
     h.addEventListener('click', go);
     h.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') go(e); });
@@ -9185,6 +9350,7 @@ html.offline .dl-no { opacity: .38; }
       .then(function () { radioBusy = false; if (node) node.disabled = false; });
   }
   function radioFav(st, on) {
+    if (REMOTE) return radioFavLocal(st, on);           // away from home a heart is kept on the phone: the server's list is not written
     radioHearts(st.id, on);                                     // at once; put back if refused
     RADIO.favAt = Date.now();
     return api('radio/favorite', { id: st.id, on: on }).then(function (r) {
@@ -9231,7 +9397,7 @@ html.offline .dl-no { opacity: .38; }
       .catch(function (e) { if (VIEW_N === at) box.replaceChildren(el('p', { 'class': 'note', text: errText(e) })); });
   }
   function radioFavs(list) { RADIO.fav = {}; RADIO.favKnown = true; (list || []).forEach(function (x) { RADIO.fav[x.id] = true; }); }
-  function isRadioFav(st) { return RADIO.favKnown ? !!RADIO.fav[st.id] : !!st.favorite; }
+  function isRadioFav(st) { if (REMOTE) return radioFavIs(st.id); return RADIO.favKnown ? !!RADIO.fav[st.id] : !!st.favorite; }
   function viewRadio(main, h) {
     ambient();
     setTitle(t('rd_title'));
@@ -10073,6 +10239,7 @@ html.offline .dl-no { opacity: .38; }
     (ALBUM_FULL[id] ? Promise.resolve(ALBUM_FULL[id]) : api('album/' + id).then(function (f) { ALBUM_FULL[id] = f; return f; })).then(function (full) {
       full = Object.assign({}, full, { id: id });
       var list = remoteItems(full), key = req.track == null ? null : (req.disc != null ? 'd' + req.disc : 'f') + ':' + req.track;
+      if (req.shuffle) for (var si = list.length - 1; si > 0; si--) { var sj = Math.floor(Math.random() * (si + 1)), sx = list[si]; list[si] = list[sj]; list[sj] = sx; }   // the album in a random order
       var at = key ? list.map(function (x) { return x.key; }).indexOf(key) : 0;
       if (!list.length || at < 0) { toast(t('na_sacd'), true); return; }
       try { OppoMusic.playLocal(JSON.stringify({ items: list, index: at })); } catch (e) { toast(t('err_generic', 'bridge'), true); return; }
@@ -10136,52 +10303,173 @@ html.offline .dl-no { opacity: .38; }
     catch (e) { toast(t('err_generic', 'bridge'), true); return; }
     setTimeout(localPoll, 800);
   }
+  // ---- favourite stations on the phone: the household's favourites (read from the server) plus the hearts given on this phone, kept in the page's
+  // storage (nothing is written to the server: the remote port never edits the library). A heart on one of the home's favourites hides it on this phone.
+  var RFAV_KEY = 'oppoMusic.radioFavs';
+  var RLOC = (function () {
+    try { var j = JSON.parse(localStorage.getItem(RFAV_KEY) || '{}'); return { add: j.add || {}, hide: j.hide || {} }; } catch (e) { return { add: {}, hide: {} }; }
+  })();
+  var RHOME = { list: [], map: {}, at: 0 };
+  function rlocSave() { try { localStorage.setItem(RFAV_KEY, JSON.stringify(RLOC)); } catch (e) { /* not remembered */ } }
+  function radioFavIs(id) { return !!RLOC.add[id] || (!!RHOME.map[id] && !RLOC.hide[id]); }
+  function radioStationLite(st) {
+    var o = {}; ['id', 'name', 'url', 'codec', 'bitrate', 'relay', 'quality', 'label', 'country', 'countrycode', 'tags', 'hires', 'logo'].forEach(function (k) { if (st[k] !== undefined && st[k] !== null) o[k] = st[k]; });
+    return o;
+  }
+  function radioHomeFavsSet(list) { RHOME = { list: list || [], map: {}, at: Date.now() }; RHOME.list.forEach(function (x) { RHOME.map[x.id] = x; }); }
+  function radioHomeFavs() {                       // the household's favourites, once a minute at most
+    if (Date.now() - RHOME.at < 60000) return Promise.resolve(RHOME.list);
+    return rapi('stations?list=favorites').then(function (r) { radioHomeFavsSet(r.stations); return RHOME.list; }).catch(function () { return RHOME.list; });
+  }
+  function radioFavList() {
+    var out = RHOME.list.filter(function (x) { return !RLOC.hide[x.id]; });
+    Object.keys(RLOC.add).forEach(function (id) { if (!RHOME.map[id]) out.push(RLOC.add[id]); });
+    return out;
+  }
+  function radioFavLocal(st, on) {
+    if (on) { delete RLOC.hide[st.id]; if (!RHOME.map[st.id]) RLOC.add[st.id] = radioStationLite(st); }
+    else { delete RLOC.add[st.id]; if (RHOME.map[st.id]) RLOC.hide[st.id] = 1; }
+    rlocSave(); radioHearts(st.id, on); drawRadioFavsRemote();
+    toast(t(on ? 'rd_fav_on' : 'rd_fav_off'));
+    return Promise.resolve();
+  }
+  var RFB = null;                                  // the favourites section of the Radio page
+  function drawRadioFavsRemote() {
+    if (!RFB || !document.body.contains(RFB)) return;
+    var list = radioFavList();
+    RFB.lastChild.replaceWith(list.length ? tshelf(list.map(radioCardRemote)) : el('div', { 'class': 'fav-empty' }, [el('span', { 'class': 'big' }, [heartIcon(false)]),
+      el('div', {}, [el('b', { text: t('rd_fav_empty') }), el('div', { 'class': 'help' }, [t('rd_fav_empty_a'), heartIcon(false), t('rd_fav_empty_b')])])]));
+    var inl = RFB.querySelector('.fav-empty .help svg'); if (inl) inl.setAttribute('class', 'inl');
+  }
   function radioCardRemote(st) {
-    return el('button', { 'class': 'acard rcard', type: 'button', onclick: function () { radioStationPlay(st); } }, [radioCover(st),
+    var card = el('button', { 'class': 'acard rcard', type: 'button', onclick: function () { radioStationPlay(st); } }, [radioCover(st),
       el('span', { 'class': 't', text: st.name }),
       el('span', { 'class': 's', text: [st.countrycode || st.country, (st.tags || []).slice(0, 2).join(', ')].filter(Boolean).join(' · ') })]);
+    card.firstChild.appendChild(radioHeart(st));
+    return card;
   }
-  function viewRadioRemote(main) {
+  function radioGridRemote(list) {
+    return list.length ? el('div', { 'class': 'grid', style: 'margin-top:18px' }, list.map(radioCardRemote)) : el('p', { 'class': 'note', style: 'margin-top:18px', text: t('rd_none') });
+  }
+  function radioQueryRemote(extra) {
+    var p = ['lang=' + (LANG === 'fr' ? 'fr' : 'en')];
+    if (radioCountry() && !(extra && 'country' in extra)) p.push('country=' + radioCountry());
+    Object.keys(extra || {}).forEach(function (k) { if (extra[k]) p.push(k + '=' + encodeURIComponent(extra[k])); });
+    return p.join('&');
+  }
+  function radioNote(box, e) { box.replaceChildren(el('p', { 'class': 'note', text: e && e.code === 'radio_unavailable' ? t('rr_unavailable') : errText(e) })); }
+  function radioLoadRemote(box, path, draw) {
+    var at = VIEW_N;
+    box.replaceChildren(el('div', { 'class': 'empty', text: t('loading') }));
+    rapi(path).then(function (d) { if (VIEW_N === at) { box.textContent = ''; draw(d); } }).catch(function (e) { if (VIEW_N === at) radioNote(box, e); });
+  }
+  var RRADIO = { genres: null };
+  // The Radio tab away from home, as at home: favourites, the sections by quality, the genres, the explorer, and a search
+  function viewRadioRemote(main, h) {
+    h = h || [];
     setTitle(t('rd_title'));
+    if (h[1] === 'genre' && h[2]) return viewRadioGenreRemote(main, decodeURIComponent(h[2]));
+    if (h[1] === 'explore') return viewRadioExploreRemote(main);
     var input = el('input', { type: 'search', placeholder: t('rd_search_ph'), autocomplete: 'off', 'aria-label': t('search') });
     var body = el('div'), results = el('div'), timer = null, at = VIEW_N;
-    main.append(el('h1', { 'class': 'page-h display', text: t('rd_title') }), el('p', { 'class': 'help', style: 'margin:-4px 0 12px', text: t('rr_station_help') }),
+    main.append(el('div', { 'class': 'hello-row' }, [el('h1', { 'class': 'page-h display', text: t('rd_title') }), el('a', { 'class': 'btn', href: '#/radio/explore' }, [svgIcon('search'), t('rd_explore')])]),
+      el('p', { 'class': 'help', style: 'margin:8px 0 12px', text: t('rr_station_help') }),
       el('label', { 'class': 'searchbox' }, [svgIcon('search'), input]), results, body);
-    function note(box, e) { box.replaceChildren(el('p', { 'class': 'note', text: e && e.code === 'radio_unavailable' ? t('rr_unavailable') : errText(e) })); }
     function search() {
       var q = input.value.trim();
       if (q.length < 2) { results.textContent = ''; body.hidden = false; return; }
       body.hidden = true;
-      rapi('stations?list=search&q=' + encodeURIComponent(q)).then(function (r) {
+      rapi('stations?list=explore&' + radioQueryRemote({ country: '', q: q })).then(function (r) {
         if (VIEW_N === at && input.value.trim() === q) results.replaceChildren(radioGridRemote(r.stations || []));
-      }).catch(function (e) { if (VIEW_N === at) note(results, e); });
+      }).catch(function (e) { if (VIEW_N === at) radioNote(results, e); });
     }
     input.addEventListener('input', function () { clearTimeout(timer); timer = setTimeout(search, 350); });
     var cc = radioCountry();
     body.appendChild(el('div', { 'class': 'empty', text: t('loading') }));
-    rapi('stations?list=home' + (cc ? '&country=' + cc : '') + '&lang=' + (LANG === 'fr' ? 'fr' : 'en')).then(function (d) {
+    rapi('stations?list=home&' + radioQueryRemote()).then(function (d) {
       if (VIEW_N !== at) return;
       body.textContent = '';
       var S = d.sections || {};
-      [['favorites', t('rd_favorites')], ['localLossless', t('rd_local_lossless', rcIn(cc))], ['hires', t('rd_hires')], ['radioFrance', t('rd_radio_france')],
+      radioHomeFavsSet(S.favorites);
+      RRADIO.genres = d.genres || [];
+      RFB = section(body, t('rd_favorites'), el('div'));
+      drawRadioFavsRemote();
+      [['localLossless', t('rd_local_lossless', rcIn(cc))], ['hires', t('rd_hires')], ['radioFrance', t('rd_radio_france')],
         ['local', cc && cc !== 'FR' ? t('rd_big_country', rcIn(cc)) : t('rd_big_fr')], ['lossless', t('rd_lossless')], ['high', t('rd_high_world')]].forEach(function (x) {
         if ((S[x[0]] || []).length) section(body, x[1], tshelf(S[x[0]].map(radioCardRemote)));
       });
-      if (!body.firstChild) body.appendChild(el('p', { 'class': 'note', text: t('rd_none') }));
-    }).catch(function (e) { if (VIEW_N === at) note(body, e); });
+      if (RRADIO.genres.length) section(body, t('rd_genres'), el('div', { 'class': 'chips-row' }, RRADIO.genres.map(function (g) {
+        return el('a', { 'class': 'chip', href: '#/radio/genre/' + g.key, text: g.name });
+      })));
+      body.appendChild(el('a', { 'class': 'card', href: '#/radio/explore', style: 'display:flex;align-items:center;gap:12px;margin-top:22px;padding:14px 16px;color:inherit;text-decoration:none' },
+        [svgIcon('search'), el('div', {}, [el('b', { text: t('rd_explore') }), el('div', { 'class': 'help', text: t('rd_explore_sub') })])]));
+      body.appendChild(el('p', { 'class': 'help', style: 'margin-top:14px', text: t('rr_fav_phone_help') }));
+    }).catch(function (e) { if (VIEW_N === at) radioNote(body, e); });
   }
-  function radioGridRemote(list) {
-    return list.length ? el('div', { 'class': 'grid', style: 'margin-top:18px' }, list.map(radioCardRemote)) : el('p', { 'class': 'note', style: 'margin-top:18px', text: t('rd_none') });
+  function viewRadioGenreRemote(main, key) {
+    var body = el('div'), head = el('h1', { 'class': 'page-h display', text: '…' });
+    main.append(head, body);
+    radioHomeFavs();
+    radioLoadRemote(body, 'stations?list=genre&key=' + encodeURIComponent(key) + '&' + radioQueryRemote(), function (g) {
+      head.textContent = g.name; setTitle(g.name);
+      var S = g.sections || {};
+      [['local', 'rd_in_country'], ['lossless', 'rd_q_lossless'], ['high', 'rd_q_high'], ['other', 'rd_others']].forEach(function (x) {
+        if ((S[x[0]] || []).length) section(body, x[0] === 'local' ? rcIn(radioCountry(), true) : t(x[1]), x[0] === 'local' ? tshelf(S[x[0]].map(radioCardRemote)) : el('div', { 'class': 'grid' }, S[x[0]].map(radioCardRemote)));
+      });
+      if (!body.firstChild) body.appendChild(el('p', { 'class': 'note', text: t('rd_none') }));
+    });
+  }
+  var REXPR = { country: null, genre: '', quality: 'high', q: '' };
+  function viewRadioExploreRemote(main) {
+    setTitle(t('rd_explore'));
+    if (REXPR.country === null) REXPR.country = radioCountry();
+    radioHomeFavs();
+    var list = el('div'), timer = null;
+    var country = el('select', { 'aria-label': t('rd_country') }, RCOUNTRIES.map(function (c) { return el('option', { value: c[0], text: c[0] ? rcName(c[0]) : t('rd_world') }); }));
+    var genre = el('select', { 'aria-label': t('rd_genre') }, [el('option', { value: '', text: t('rd_all_genres') })].concat((RRADIO.genres || []).map(function (g) { return el('option', { value: g.key, text: g.name }); })));
+    var seg = el('div', { 'class': 'seg rx-q', role: 'group', 'aria-label': t('rd_q_all') });
+    [['hires', 'rd_q_hires'], ['lossless', 'rd_q_lossless'], ['high', 'rd_q_high'], ['', 'rd_q_all']].forEach(function (o) {
+      seg.appendChild(el('button', { type: 'button', 'data-v': o[0], 'aria-pressed': String(REXPR.quality === o[0]), text: t(o[1]), onclick: function () {
+        REXPR.quality = o[0];
+        Array.prototype.forEach.call(seg.children, function (b) { b.setAttribute('aria-pressed', String(b.getAttribute('data-v') === REXPR.quality)); });
+        load();
+      } }));
+    });
+    var input = el('input', { type: 'search', placeholder: t('rd_search_ph'), autocomplete: 'off', 'aria-label': t('search') });
+    input.value = REXPR.q; country.value = REXPR.country; genre.value = REXPR.genre;
+    country.addEventListener('change', function () { REXPR.country = country.value; load(); });
+    genre.addEventListener('change', function () { REXPR.genre = genre.value; load(); });
+    input.addEventListener('input', function () { REXPR.q = input.value; clearTimeout(timer); timer = setTimeout(load, 350); });
+    main.append(el('h1', { 'class': 'page-h display', text: t('rd_explore') }),
+      el('div', { 'class': 'rx-filters' }, [el('label', {}, [el('span', { text: t('rd_country') }), country]), el('label', {}, [el('span', { text: t('rd_genre') }), genre])]),
+      seg, el('label', { 'class': 'searchbox' }, [svgIcon('search'), input]), list);
+    rapi('stations?list=countries').then(function (r) {
+      (r.countries || []).forEach(function (c) { if (c.code !== 'FR' && !RCOUNTRIES.some(function (x) { return x[0] === c.code; })) country.appendChild(el('option', { value: c.code, text: c.name })); });
+      country.value = REXPR.country;
+    }).catch(function () { /* France and the world stay */ });
+    if (!RRADIO.genres) rapi('stations?list=home&' + radioQueryRemote()).then(function (d) {      // opened from a link: the genres come from the home list
+      RRADIO.genres = d.genres || [];
+      RRADIO.genres.forEach(function (g) { genre.appendChild(el('option', { value: g.key, text: g.name })); });
+      genre.value = REXPR.genre;
+    }).catch(function () { RRADIO.genres = null; });
+    function load() {
+      radioLoadRemote(list, 'stations?list=explore&' + radioQueryRemote({ country: REXPR.country, genre: REXPR.genre, quality: REXPR.quality, q: REXPR.q.trim() }), function (r) {
+        list.appendChild(radioGridRemote(r.stations || []));
+      });
+    }
+    load();
   }
   var CH_LABEL = { 1: 'mono', 2: '2.0', 3: '3.0', 4: '4.0', 5: '5.0', 6: '5.1', 7: '6.1', 8: '7.1' };
   function sigText(sg) {
     if (!sg || !sg.format) return '';
     if (sg.format === 'SACD') {           // "SACD stereo DSD64", "SACD DST 5.1": the area the server uses, DST when the disc is compressed
-      var mch = sg.area === 'mch' || sg.channels > 2;
+      var mch = !REMOTE && (sg.area === 'mch' || sg.channels > 2);        // on the phone only the 2.0 area is read: that is what it receives
+      if (REMOTE && (sg.area === 'mch' || sg.channels > 2)) return t('rp_sacd') + ' ' + CH_LABEL[2] + ' ' + chainRate(2822400);
       return t('rp_sacd') + (sg.dst ? ' DST' : '') + ' ' + (mch ? (CH_LABEL[sg.channels] || sg.channels + 'ch') : t('rp_stereo')) + (sg.dst ? '' : ' ' + chainRate(sg.rate || 2822400));
     }
     var f = sg.format === 'DSF' || sg.format === 'DFF' ? (sg.rate ? chainRate(sg.rate) : 'DSD') : sg.format + (sg.bits || sg.rate ? ' ' + (sg.bits ? sg.bits + '/' : '') + (sg.rate ? tkHz(sg.rate) : '') : '');
-    return f + (sg.channels ? ' ' + (CH_LABEL[sg.channels] || sg.channels + 'ch') : '');
+    var nch = REMOTE && sg.channels > 2 ? 2 : sg.channels;          // the phone gets stereo whatever the file holds
+    return f + (nch ? ' ' + (CH_LABEL[nch] || nch + 'ch') : '');
   }
   // The conversion steps the server reports (X-Steps), as short texts: "DSD64", "PCM 24/88.2", "stereo downmix", "44.1 kHz", "dither", "FLAC 16/44.1", "Opus 320 kbit/s"
   function sigSteps(sg) {
@@ -10230,33 +10518,58 @@ html.offline .dl-no { opacity: .38; }
     var x = signalRows(LS.signal);
     openFactsSheet(t('sp_title'), x.badge, x.rows, anchor);
   }
+  // The network the phone uses right now, as a short word ("4G", "Wi-Fi"), '' when the app does not say
+  function netShort() {
+    var net = ''; try { net = JSON.parse(OppoMusic.playbackSettings()).network; } catch (e) { net = ''; }
+    return net ? t(net === 'mobile' ? 'rp_net_4g' : 'rp_net_wifi') : '';
+  }
+  function netIsMobile() { try { return JSON.parse(OppoMusic.playbackSettings()).network === 'mobile'; } catch (e) { return false; } }
+  // The signal path inline (as the mock-up): Source > Server > Network (the level and the connection) > Phone (where the sound goes),
+  // a "Converted" or "Native" badge and a sentence; the sheet behind it gives every step
   function sigPath(box, sg) {
-    var steps = [[t('rp_source'), sigText(sg) || '—', false]];
-    if (sg && sg.delivered === 'direct') { /* a station played straight from its own address: no server in between */ }
-    else if (sg && sg.delivered === 'orig') steps.push([t('rp_server'), t('rp_original'), false]);
-    else if (sg && (sg.delivered === 'flac' || sg.delivered === 'opus' || sg.delivered === 'mp3' || sg.delivered === 'aac' || sg.delivered === 'wav')) {
-      var conv = sigSteps(sg);
-      if (!conv.length) conv = [sg.delivered === 'flac' ? 'FLAC' : sg.delivered === 'wav' ? 'WAV' : sg.delivered.toUpperCase() + ' ' + Math.round((sg.dBitrate || 0) / 1000) + ' kbit/s'];
-      conv.forEach(function (x, i) { steps.push([i === 0 ? t('rp_server') : i === conv.length - 1 ? t('rp_delivered') : t('rp_process'), x, i === conv.length - 1]); });   // every box has its label
-    } else steps.push([t('rp_server'), '…', false]);
-    var ph = sigPhone(sg);
-    steps.push([t('rp_phone'), ph[0], false]);
-    var kids = [];
-    steps.forEach(function (x, i) {            // an arrow stays with its box: the chain wraps between the pairs, never after a lone arrow
-      var step = el('span', { 'class': 'step' + (x[2] ? ' warn' : '') }, [el('small', { text: x[0] }), el('b', { text: x[1] })]);
-      kids.push(i ? el('span', { 'class': 'pair' }, [el('span', { 'class': 'arr', 'aria-hidden': 'true', text: '→' }), step]) : step);
+    var d = sg && sg.delivered, direct = d === 'direct', orig = d === 'orig', live = !!(LS && LS.item && LS.item.url);
+    var lossy = d === 'opus' || d === 'mp3' || d === 'aac', conv = sigSteps(sg), net = netShort();
+    var steps = [[t(live ? 'rr_station' : 'rp_source'), sigText(sg) || '—', '', 'rp-i-src', false]];
+    var fmt = orig ? t('sp_net_orig') : direct ? ((sg && sg.format) || '') : (conv.length ? conv[conv.length - 1] : '');
+    if (direct) { /* a station played straight from its own address: no server in between */ }
+    else if (orig) steps.push([t('rp_server'), t('rp_original'), '', 'rp-i-srv', false]);
+    else if (d) steps.push([t('rp_server'), live ? t('rp_relay') : t('sp_converted'), live ? '' : conv.slice(0, -1).join(' · '), 'rp-i-srv', !live]);
+    else steps.push([t('rp_server'), '…', '', 'rp-i-srv', false]);
+    var lv = sg && sg.level && !direct && !orig ? levelName(sg.level) : '';
+    if (direct) steps.push([t('sp_net'), t('rp_direct'), t('rp_from_station'), 'rp-i-net', false]);
+    else steps.push([t('sp_net'), (lv || (orig ? t('sp_net_orig') : '…')).replace(/\s*\(.*\)$/, ''), [lv || !orig ? fmt : '', net].filter(Boolean).join(' · '), 'rp-i-net', lossy]);
+    var route = sg && sg.route ? t('rp_route_' + sg.route) : '', chan = sg && sg.channels === 1 ? t('rp_mono') : t('rp_stereo');
+    steps.push([t('rp_phone'), route || chan, route ? chan : '', 'rp-i-ph', false]);          // never "Phone / Phone": where the sound goes, else what comes out
+    var kids = [], row = [];
+    steps.forEach(function (x, i) {            // an arrow stays with its box
+      var step = el('span', { 'class': 'step ' + x[3] + (x[4] ? ' warn' : '') }, [el('small', { text: x[0] }), el('b', { text: x[1] }), x[2] ? el('i', { text: x[2] }) : null]);
+      row.push(i ? el('span', { 'class': 'pair' }, [el('span', { 'class': 'arr', 'aria-hidden': 'true', text: '→' }), step]) : step);
     });
+    var badge = signalRows(sg).badge;
+    var sentence = direct ? t('sp_s_direct') : orig ? t('sp_s_orig') : lossy ? t('sp_s_lossy', net || t('rp_net_any')) : t('sp_s_lossless');
+    kids.push(el('div', { 'class': 'sp-head' }, [el('span', { 'class': 'sp-title', text: t('sp_title') }), el('span', { 'class': 'chain-badge ' + badge[0], text: badge[1] })]),
+      el('div', { 'class': 'sp-row' }, row), el('div', { 'class': 'sp-sent', text: sentence }));
     var notes = [];
     if (sg && sg.cache === 'hit') notes.push(t('rp_cached'));
     else if (sg && sg.cache === 'live' && sg.delivered !== 'orig') notes.push(t('rp_live'));
     if (sg && sg.liveFailed && sg.liveFailed.length) notes.push(t('rp_live_fb', sg.liveFailed.map(function (x) { return x.toUpperCase(); }).join(', '), String(sg.delivered || '').toUpperCase()));
     if (sg && sg.realtime && sg.realtime < 1.3) notes.push(t('rp_slow', (+sg.realtime).toFixed(1)));
     if (sg && sg.auto && sg.autoSteps > 0) notes.push(t('ph_stepped', levelName(sg.level), autoReason(sg.autoReason)));
-    if (ph.length > 1) notes.push(ph.slice(1).join(' · '));
+    if (sg && sg.mixRate) notes.push(t('rp_mix', tkHz(sg.mixRate)));
     if (sg && sg.bps) notes.push(t('rp_got', (sg.bps / 1e6).toLocaleString(LANG === 'fr' ? 'fr-FR' : 'en-GB', { maximumFractionDigits: 1 })));
-    if (notes.length) kids.push(el('div', { 'class': 'rp-notes', style: 'flex-basis:100%;text-align:center;font-size:11.5px;color:var(--faint);margin-top:2px', text: notes.join(' · ') }));
-    if (RNP && box === RNP.path) kids.push(el('div', { 'class': 'sigpath-more', style: 'flex-basis:100%' }, [t('sp_details'), svgIcon('chev')]));      // the whole path opens the full chain
+    var use = live ? radioDataUse(sg) : '';
+    if (use) kids.push(el('div', { 'class': 'sp-use', text: use }));
+    if (notes.length) kids.push(el('div', { 'class': 'rp-notes', text: notes.join(' · ') }));
+    if (RNP && box === RNP.path) kids.push(el('div', { 'class': 'sigpath-more' }, [t('sp_details'), svgIcon('chev')]));      // the whole path opens the full chain
     box.replaceChildren.apply(box, kids);
+  }
+  // A live station on mobile data: what it takes per hour, from the rate measured (else the station's, else a lossless estimate)
+  function radioDataUse(sg) {
+    if (!netIsMobile()) return '';
+    var it = LS && LS.item, k = sg && sg.bps ? sg.bps / 1000 : it && it.bitrate > 0 ? it.bitrate : 0;
+    if (!k && sg && sg.format === 'FLAC' && sg.rate) k = Math.round(sg.rate * (sg.bits || 16) * (sg.channels || 2) * 0.64 / 1000);
+    if (!k) return '';
+    return t('rp_data_use', Math.round(k * 0.45), Math.round(k));
   }
   // Home's "Now playing" card for the phone's own player: its track, live progress (drawMini fills the ids), a play/pause button
   function localResumeCard() {
@@ -10320,7 +10633,7 @@ html.offline .dl-no { opacity: .38; }
   function drawLocalLive() {
     var d = LS && +LS.duration || 0, pos = localPos();
     drawMini(pos, d);
-    if (RNP && !seeking) { RNP.elapsed.textContent = fmtTime(pos); RNP.total.textContent = d ? fmtTime(d) : ''; RNP.range.max = String(d || 1); RNP.range.value = String(pos); RNP.range.style.setProperty('--p', (d ? pos / d * 100 : 0) + '%'); }
+    if (RNP && !seeking) { RNP.elapsed.textContent = fmtTime(pos); RNP.total.textContent = d ? '-' + fmtTime(Math.max(0, Math.ceil(d - pos))) : ''; RNP.range.max = String(d || 1); RNP.range.value = String(pos); RNP.range.style.setProperty('--p', (d ? pos / d * 100 : 0) + '%'); }
     var on = !!(LS && LS.state === 'playing');
     Array.prototype.forEach.call(document.querySelectorAll('[data-ltoggle]'), function (b) { b.replaceChildren(svgIcon(on ? 'pause' : 'play')); });
   }
@@ -10330,7 +10643,7 @@ html.offline .dl-no { opacity: .38; }
     m.hidden = !act;
     if (!act) { m.removeAttribute('data-key'); return; }
     var it = LS.item, a = ALBUMS[it.album];
-    var key = [it.album, it.key, it.url || '', it.title, it.url ? LS.onAir || '' : ''].join('|');
+    var key = [it.album, it.key, it.url || '', it.title, it.url ? LS.onAir || '' : '', a ? 1 : 0].join('|');   // the library may arrive after the first state: the cover is drawn again then
     if (m.getAttribute('data-key') === key) return;
     m.setAttribute('data-key', key);
     m.textContent = '';
@@ -10355,18 +10668,19 @@ html.offline .dl-no { opacity: .38; }
     var tool = function (icon, label, fn, path) { return el('button', { 'class': 'tool', type: 'button', 'aria-label': label, title: label, onclick: fn }, [svgIcon(icon, path)]); };
     var R = RNP = {
       cover: el('div', { 'class': 'np-cover' }), title: el('h1', { 'class': 'np-title display' }), sub: el('div', { 'class': 'np-sub' }),
-      path: el('div', { 'class': 'sigpath', id: 'rp-path', role: 'button', tabindex: '0', 'aria-haspopup': 'dialog', 'aria-label': t('sp_title'), style: 'cursor:pointer' }), note: el('div', { 'class': 'rp-note' }),
+      path: el('div', { 'class': 'sigpath rp-sig', id: 'rp-path', role: 'button', tabindex: '0', 'aria-haspopup': 'dialog', 'aria-label': t('sp_title'), style: 'cursor:pointer' }), note: el('div', { 'class': 'rp-note' }),
       range: el('input', { type: 'range', min: '0', max: '1', step: 'any', value: '0', 'aria-label': t('seek') }),
       elapsed: el('span', { text: '0:00' }), total: el('span', { text: '' }),
       toggle: el('button', { 'class': 't-btn t-main', type: 'button', 'aria-label': t('play_pause'), 'data-ltoggle': '1', onclick: function () { localCall('toggle'); } }, [svgIcon('play')]),
       empty: el('div', { 'class': 'empty', text: t('rp_nothing') }), coverKey: null,
       lyrics: el('div', { 'class': 'lyrics under', hidden: true }), lyricsBtn: tool('lyrics', t('lyrics'), toggleLyrics, ICONS.lyrics),
       pos: el('div', { 'class': 'np-sub', 'data-np-pos': '1' }),
+      pills: el('div', { 'class': 'np-pills', 'data-np-pills': '1' }),
       list: el('section', { 'class': 'card tracks np-list', hidden: true }), listFor: null,
-      queue: el('section', { 'class': 'card rq-list', hidden: true, 'data-rq': '1' }), qv: null, queueOpen: false,
+      queue: el('div', { 'class': 'rq-list', hidden: true, 'data-rq': '1' }), qv: null, queueOpen: false,
       radioBtn: el('button', { 'class': 'btn', type: 'button', hidden: true, onclick: function () { localCall('radio'); toast(t('rr_starting')); } }, [svgIcon('station'), t('rr_track_radio')])
     };
-    R.heart = el('button', { 'class': 'tool', type: 'button', 'aria-label': t('favorite'), title: t('favorite'), 'aria-pressed': 'false', onclick: function () { if (R.favId) localFav(R.favId, !FAVS[R.favId]); } }, [heartIcon(false)]);
+    R.heart = el('button', { 'class': 'tool', type: 'button', 'aria-label': t('favorite'), title: t('favorite'), 'aria-pressed': 'false', onclick: function () { if (LS && LS.item && LS.item.url) { nowStationHeart(R); return; } if (R.favId) localFav(R.favId, !FAVS[R.favId]); } }, [heartIcon(false)]);
     R.heart.hidden = !REMOTE_FAV;
     R.more = tool('more', t('more_actions'), function () { openMenu(R.more, R.more); });
     R.more.setAttribute('aria-haspopup', 'dialog');
@@ -10385,37 +10699,65 @@ html.offline .dl-no { opacity: .38; }
       var next = { off: 1, all: 2, one: 0 }[(LS && LS.repeat) || 'off'];
       try { OppoMusic.queueEdit('repeat', next, 0); setTimeout(localPoll, 200); } catch (e) { toast(t('err_generic', 'bridge'), true); }
     }, ICONS.repeat);
-    R.queueBtn = tool('queue', t('rq_queue'), function () { R.queueOpen = !R.queueOpen; R.qv = null; renderNowRemote(); });
+    R.queueBtn = el('button', { 'class': 't-btn t-side', type: 'button', 'aria-label': t('rq_queue'), title: t('rq_queue'), onclick: function () { if (R.queueOpen) closeSheet(true); else openRemoteQueue(); } }, [svgIcon('queue')]);   // as at home: the queue is the button right of the transport; it opens a sheet
     R.path.addEventListener('click', function () { openSignalSheet(R.path); });
     R.path.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openSignalSheet(R.path); } });
-    R.range.addEventListener('input', function () { seeking = true; R.elapsed.textContent = fmtTime(+R.range.value); R.range.style.setProperty('--p', (+R.range.value / Math.max(1, +R.range.max) * 100) + '%'); });
+    R.range.addEventListener('input', function () { seeking = true; R.elapsed.textContent = fmtTime(+R.range.value); R.total.textContent = '-' + fmtTime(Math.max(0, Math.ceil(+R.range.max - +R.range.value))); R.range.style.setProperty('--p', (+R.range.value / Math.max(1, +R.range.max) * 100) + '%'); });
     R.range.addEventListener('change', function () { localCall('seek', +R.range.value); setTimeout(function () { seeking = false; }, 600); });
-    var tools = [R.heart, R.shuffle, R.repeat, R.lyricsBtn, REMOTE_Q ? R.queueBtn : null, R.more];
+    var tools = [R.heart, R.shuffle, R.repeat, R.lyricsBtn, R.more];
     if (!REMOTE_Q) { R.shuffle.hidden = R.repeat.hidden = true; }
-    var info = el('div', { 'class': 'np' }, [R.lyrics, R.title, R.sub, R.pos, R.path,
+    var info = el('div', { 'class': 'np' }, [R.lyrics, R.title, R.sub, R.pos, R.pills, R.path,
       el('div', { 'class': 'np-seek', 'data-rnp': 'seek' }, [R.range, el('div', { 'class': 'np-times mono' }, [R.elapsed, R.total])]),
-      el('div', { 'class': 'np-transport' }, [
+      R.transport = el('div', { 'class': 'np-transport' }, [
         el('button', { 'class': 't-btn t-side', type: 'button', 'aria-label': t('stop'), title: t('stop'), onclick: function () { localCall('stop'); } }, [svgIcon('stop', 'M5 5h14v14H5z')]),
         el('button', { 'class': 't-btn', type: 'button', 'data-rnp': 'prev', 'aria-label': t('prev'), onclick: function () { localCall('prev'); } }, [svgIcon('prev')]), R.toggle,
         el('button', { 'class': 't-btn', type: 'button', 'data-rnp': 'next', 'aria-label': t('next'), onclick: function () { localCall('next'); } }, [svgIcon('next')]),
-        el('span', { 'class': 't-btn t-side', 'aria-hidden': 'true' })]),
+        R.queueBtn]),
       el('div', { 'class': 'np-tools' }, tools),
       R.note, el('div', { style: 'display:flex;justify-content:center;margin-top:10px' }, [R.radioBtn])]);
-    R.body = el('div', {}, [el('div', { 'class': 'np-wrap' }, [el('div', { style: 'display:flex;justify-content:center' }, [R.cover]), info]), R.queue, R.list]);
+    R.body = el('div', {}, [el('div', { 'class': 'np-wrap' }, [el('div', { style: 'display:flex;justify-content:center' }, [R.cover]), info]), R.list]);
     main.append(R.empty, R.body);
+    if (typeof ResizeObserver === 'function') new ResizeObserver(function () { fitNow(); }).observe(R.body);     // lyrics, track list, notes: the cover gives way so the controls stay on screen
     localPoll();
     renderNowRemote();
   }
-  // The phone's queue: the playing item marked, a tap plays it, each row can move up or down and be removed
+  // The phone's queue, in a bottom sheet over the player: the playing item marked, a tap plays it, each row can move up or down and be
+  // removed; "Clear" empties it but the track being played (as at home)
+  function remoteQueueClear() {
+    var q; try { q = JSON.parse(OppoMusic.localQueue() || '{}'); } catch (e) { q = {}; }
+    var n = (q.items || []).length, at = q.index || 0;
+    try { for (var i = n - 1; i >= 0; i--) if (i !== at) OppoMusic.queueEdit('remove', i, 0); toast(t('rq_cleared')); }
+    catch (e) { toast(t('err_generic', 'bridge'), true); }
+    setTimeout(localPoll, 300);
+  }
+  function openRemoteQueue() {
+    var R = RNP; if (!R) return;
+    closeSheet();
+    R.qv = null; R.queueOpen = true; R.queue.hidden = false;
+    var close = el('button', { 'class': 'x', type: 'button', 'aria-label': t('ch_close'), onclick: function () { closeSheet(true); } }, [strokeSvg(CHAIN_SVG.close)]);
+    var clear = el('button', { 'class': 'btn', type: 'button', 'data-rq-clear': '1', text: t('q_clear'), onclick: function () { actionBar(t('q_clear_confirm'), t('q_clear'), remoteQueueClear); } });
+    var box = el('div', { 'class': 'sheet chain-sheet rq-sheet', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('rq_queue') }, [
+      el('div', { 'class': 'grab', 'aria-hidden': 'true' }),
+      el('div', { 'class': 'sheet-head' }, [el('h2', { 'class': 'display', style: 'flex:1', text: t('rq_queue') }), clear, close]), R.queue]);
+    var scrim = el('div', { 'class': 'scrim', onclick: function () { closeSheet(true); } });
+    function onkey(e) { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeSheet(true); } }
+    document.addEventListener('keydown', onkey, true);
+    document.body.append(scrim, box);
+    SHEET = { host: R.queueBtn, box: box, scrim: scrim, onkey: onkey, back: R.queueBtn, y: window.scrollY, clear: clear };
+    renderRemoteQueue();
+    var cur = R.queue.querySelector('.rq-row.cur'); if (cur && cur.scrollIntoView) cur.scrollIntoView({ block: 'center' });
+  }
   function renderRemoteQueue() {
     var R = RNP;
-    if (!R || !R.queueOpen) { if (R) R.queue.hidden = true; return; }
-    R.queue.hidden = false;
+    if (!R) return;
+    R.queueOpen = !!(SHEET && SHEET.box.contains(R.queue));
+    if (!R.queueOpen) return;
     if (R.qv === LS.qv) return;
     R.qv = LS.qv;
     var q; try { q = JSON.parse(OppoMusic.localQueue() || '{}'); } catch (e) { q = {}; }
     var items = q.items || [], at = q.index || 0;
-    var rows = [el('h3', { text: t('rq_queue') })];
+    var rows = [];
+    if (SHEET.clear) SHEET.clear.disabled = items.length < 2;
     if (!items.length) rows.push(el('div', { 'class': 'empty', text: t('rq_empty') }));
     items.forEach(function (it, i) {
       var act = function (label, glyph, fn, off) { return el('button', { 'class': 'rq-act', type: 'button', 'aria-label': label, title: label, disabled: off ? true : null, onclick: function (e) { e.stopPropagation(); fn(); } }, [glyph]); };
@@ -10459,15 +10801,49 @@ html.offline .dl-no { opacity: .38; }
   // A live station has no previous/next, shuffle, repeat, queue, lyrics, heart or seek bar: hidden while one plays
   function rnpLive(R, on) {
     ['prev', 'next', 'seek'].forEach(function (k) { var n = R.body.querySelector('[data-rnp="' + k + '"]'); if (n) n.hidden = on; });
-    R.shuffle.hidden = on || !REMOTE_Q; R.repeat.hidden = on || !REMOTE_Q; R.queueBtn.hidden = on; R.lyricsBtn.hidden = on; R.more.hidden = on;
-    R.heart.hidden = on || !REMOTE_FAV;
+    R.shuffle.hidden = on || !REMOTE_Q; R.repeat.hidden = on || !REMOTE_Q; R.queueBtn.style.visibility = (on || !REMOTE_Q) ? 'hidden' : ''; R.lyricsBtn.hidden = on; R.more.hidden = on;
+    R.heart.hidden = on ? !(LS && LS.item && LS.item.sid) : !REMOTE_FAV;      // a station can be a favourite of this phone
     R.body.classList.toggle('np-live', on);
+  }
+  // Under the title: the "Remote · 4G" pill (where the mock-up has it, not over the cover) and the format chips of what plays
+  function nowPillText() {
+    var off = document.documentElement.classList.contains('offline'), net = netShort();
+    return off ? t('remote_offline') : t('remote_badge') + (net ? ' · ' + net : '');
+  }
+  function drawNowPills() {
+    var R = RNP; if (!R || !R.pills || !LS || !LS.item) return;
+    var it = LS.item, sg = LS.signal || it.source || {}, a = ALBUMS[it.album], src = it.source || sg, chips = [];
+    var off = document.documentElement.classList.contains('offline');
+    chips.push(el('span', { 'class': 'chip rpill' + (off ? ' warn' : ' acc'), text: nowPillText() }));
+    if (src && src.format) {
+      var f = src.format === 'SACD' ? 'SACD' : src.format === 'DSF' || src.format === 'DFF' ? 'DSD' : src.format;
+      chips.push(el('span', { 'class': 'chip', text: f }));
+      var spec = src.format === 'SACD' || f === 'DSD' ? (src.rate ? chainRate(src.rate) : '') : (src.bits || src.rate) ? [src.bits, src.rate ? tkHz(src.rate) : ''].filter(Boolean).join('/') : '';
+      if (spec && spec !== f) chips.push(el('span', { 'class': 'chip', text: spec }));
+    }
+    if (a && a.dr) chips.push(el('span', { 'class': 'chip', text: 'DR ' + a.dr }));
+    var key = chips.map(function (c) { return c.textContent; }).join('|');
+    if (R.pillsKey !== key) { R.pillsKey = key; R.pills.replaceChildren.apply(R.pills, chips); }
+  }
+  // The heart of a live station on the playing page: a favourite of this phone (see radioFavLocal)
+  function nowStation() {
+    var it = LS.item;
+    return { id: it.sid, name: it.title, url: it.url, codec: it.codec, bitrate: it.bitrate, relay: !!it.relay, label: it.artist, country: '', logo: it.cover || null };
+  }
+  function nowStationHeart(R) { var st = nowStation(); radioFavLocal(st, !radioFavIs(st.id)); drawNowStationHeart(R); }
+  function drawNowStationHeart(R) {
+    var sid = LS && LS.item && LS.item.sid; if (!sid) return;
+    var on = radioFavIs(sid);
+    R.heart.setAttribute('data-rfav', sid); R.heart.removeAttribute('data-fav-album');
+    R.heart.setAttribute('aria-pressed', String(on)); R.heart.classList.toggle('on', on); R.heart.replaceChildren(heartIcon(on));
+    if (R.rfavLoaded !== sid) { R.rfavLoaded = sid; radioHomeFavs().then(function () { if (RNP === R) drawNowStationHeart(R); }); }
   }
   function renderNowRemote() {
     if (!RNP || !document.body.contains(RNP.body)) { RNP = null; return; }
     var R = RNP, act = localActive();
     R.empty.hidden = act; R.body.hidden = !act;
     if (!act) {
+      if (R.queueOpen) closeSheet();
       if (R.wasActive) { R.wasActive = false; if (history.length > 1) history.back(); else location.hash = '#/'; }      // stopped: back to the page it was started from
       return;
     }
@@ -10476,6 +10852,7 @@ html.offline .dl-no { opacity: .38; }
     setBackdrop(a || null);
     if (R.coverKey !== ck) { R.coverKey = ck; R.cover.replaceChildren(a ? coverEl(a.id, a.title, 600, { eager: true }) : it.url && it.cover ? el('div', { 'class': 'cv' }, [el('img', { src: it.cover, alt: '' })]) : el('div', { 'class': 'cv' }, [el('span', { 'class': 'ini', text: '♪' })])); }
     R.title.textContent = it.title;
+    drawNowPills();
     R.radioBtn.hidden = !!it.url || !(LIB && LIB.radio);
     R.radioBtn.setAttribute('aria-pressed', String(!!LS.radio));
     rnpLive(R, !!it.url);
@@ -10483,9 +10860,10 @@ html.offline .dl-no { opacity: .38; }
       if (LS.onAir) R.title.textContent = LS.onAir;             // the title on air (ICY), the station under it
       R.sub.textContent = LS.onAir ? it.title : it.artist || t('rr_live');
       R.pos.textContent = t('rr_live_badge');
+      drawNowStationHeart(R);
       R.path.hidden = false; sigPath(R.path, LS.signal);
       var ns = localNote(); R.note.textContent = ns[0] || t('rr_live'); R.note.classList.toggle('err', ns[1]);
-      R.list.hidden = true; R.listFor = null; R.queue.hidden = true; R.lyrics.hidden = true; R.cover.hidden = false; R.queueOpen = false;
+      R.list.hidden = true; R.listFor = null; if (R.queueOpen) closeSheet(); R.lyrics.hidden = true; R.cover.hidden = false; R.queueOpen = false;
       return;
     }
     R.path.hidden = false;
@@ -10493,6 +10871,7 @@ html.offline .dl-no { opacity: .38; }
       a ? el('a', { href: '#/album/' + a.id, text: it.albumTitle || a.title }) : document.createTextNode(it.albumTitle || '')]);
     R.pos.textContent = remotePosText(it, a);
     R.favId = a ? a.id : null;
+    R.heart.removeAttribute('data-rfav');
     R.heart.setAttribute('data-fav-album', a ? a.id : '');
     var fav = a ? !!FAVS[a.id] : false;
     R.heart.setAttribute('aria-pressed', String(fav)); R.heart.classList.toggle('on', fav); R.heart.replaceChildren(heartIcon(fav));
@@ -10506,6 +10885,7 @@ html.offline .dl-no { opacity: .38; }
     if (a) renderRemoteList(it, a); else { R.list.hidden = true; R.listFor = null; }
     renderRemoteQueue();
     updateLyricsRemote();
+    fitNow();
   }
 
   // ---------------------------------------------------------------- player status (mini-player, player bar)
@@ -10632,7 +11012,7 @@ html.offline .dl-no { opacity: .38; }
       if (sh) { history.replaceState(null, '', location.pathname + location.hash); setTimeout(function () { tidalOpenShare(sh); }, 600); }
     } catch (e) { /* no share link */ }
   })();
-  load().then(function () { return loadHistory(); }).then(route).catch(function (e) { $('main').textContent = ''; $('main').appendChild(el('div', { 'class': 'empty', text: errText(e) })); });
+  load().then(function () { if (REMOTE) renderMiniRemote(); return loadHistory(); }).then(route).catch(function (e) { $('main').textContent = ''; $('main').appendChild(el('div', { 'class': 'empty', text: errText(e) })); });
   poll();
 })();
 </script>

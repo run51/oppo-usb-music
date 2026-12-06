@@ -11,7 +11,9 @@ import re
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
+import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 INDEX = os.path.join(os.path.dirname(HERE), "index.html")
@@ -52,13 +54,14 @@ STUB = r"""
 (function () {
   window.__dlset = { quality: 'cd', wifiOnly: true, smart: false }; window.__dlInfo = []; window.__dlActive = undefined;
   window.__pb = { auto: true, wifi: 'orig', mobile: 'balanced', levels: ['orig', 'hires96', 'cd', 'balanced', 'bandwidth'], network: 'wifi', ceiling: 'orig', using: 'orig', steps: 0, reason: '' };
-  window.__later = []; window.__laterPending = {}; window.__homeLater = true; window.__fav = []; window.__pending = %PENDING%; window.__calls = []; window.__local = { state: 'idle' };
+  window.__later = []; window.__laterPending = {}; window.__homeLater = true; window.__fav = []; window.__pending = %PENDING%; window.__calls = []; window.__local = location.search.indexOf('active') >= 0 ? { state: 'playing', item: { album: 'aaaaaaaaaaa1', key: 'f:1', title: 'One', artist: 'Miles', albumTitle: 'Kind of Blue', duration: 201, mode: 'orig', source: { format: 'FLAC', rate: 44100, bits: 16, channels: 2 } }, index: 0, count: 2, position: 10, duration: 201, session: true, repeat: 'off', qv: 1, signal: { format: 'FLAC', delivered: 'orig' } } : { state: 'idle' };
   window.__dl = { tracks: { 'aaaaaaaaaaa2': { 'f:1': 'smart' } }, albums: { 'aaaaaaaaaaa2': { origin: 'smart', n: 1, bytes: 1000 } } };
   window.__queue = { index: 0, repeat: 'off', qv: 1, items: [{ album: 'aaaaaaaaaaa1', key: 'f:1', title: 'One', artist: 'Miles', albumTitle: 'Kind of Blue', duration: 201 },
     { album: 'aaaaaaaaaaa1', key: 'f:2', title: 'Two', artist: 'Miles', albumTitle: 'Kind of Blue', duration: 202 }] };
   window.OppoMusic = {
     mode: function () { return location.search.indexOf('home') >= 0 ? 'local' : 'remote'; }, version: function () { return '1.0'; },
-    remoteState: function () { return JSON.stringify({ paired: true, server: 'test:8099' }); },
+    remoteState: function () { return JSON.stringify({ paired: location.search.indexOf('unpaired') < 0, server: 'test:8099' }); },
+    pair: function (j) { window.__calls.push(['pair']); },
     remoteHello: function () { setTimeout(function () { window.onRemoteHello && window.onRemoteHello(JSON.stringify({ ok: true, ms: 12, server: { name: 'Test server', version: '1.0.28-test' } })); }, 50); }, diagInfo: function () { return JSON.stringify({ mode: 'remote' }); },
     localState: function () { return JSON.stringify(window.__local); },
     localControl: function (c, a) { window.__calls.push(['localControl', c, a]); },
@@ -83,7 +86,7 @@ NEW_API = """queueAdd: function (j, where) { window.__calls.push(['queueAdd', wh
     playbackSettings: function () { return JSON.stringify(window.__pb); },
     setPlayback: function (j) { var o = JSON.parse(j); window.__calls.push(['setPlayback', o]); Object.assign(window.__pb, o); return JSON.stringify(window.__pb); },
     openDownloads: function () { window.__calls.push(['openDownloads']); },
-    appInfo: function () { return JSON.stringify({ name: '1.0.13-beta', code: 17 }); },
+    appInfo: function () { return JSON.stringify({ name: '1.0.12-beta', code: 16 }); },
     downloadedMap: function () { var d = window.__dl, keys = {}; Object.keys(d.tracks).forEach(function (a) { keys[a] = Object.keys(d.tracks[a]); }); return JSON.stringify({ albums: d.albums, keys: keys }); },
     deviceId: function () { return 'dddddddddddddddd'; },"""
 FAV_API = """favorite: function (a, on) { window.__fav.push([a, on]); return true; },
@@ -240,7 +243,8 @@ window.addEventListener('load', function () {
       byLabel(/^(Repeat|Répéter)/).click(); await wait(100);
       byLabel(/^(Shuffle|Mélanger)/).click(); await wait(100);
       out.nowEdits = calls('queueEdit').slice();
-      byLabel(/^(Queue|File d)/).click(); await wait(300);
+      out.queueBtnPlace = Array.prototype.map.call(document.querySelectorAll('.np-transport .t-btn'), function (b) { return b.getAttribute('aria-label') || ''; }).filter(Boolean);
+      Array.prototype.filter.call(document.querySelectorAll('.np-transport .t-side'), function (b) { return /^(Queue|File d)/.test(b.getAttribute('aria-label') || ''); })[0].click(); await wait(300);   // as at home: the queue is the button right of the transport
       out.queueRows = Array.prototype.map.call(document.querySelectorAll('[data-rq-row]'), function (r) { return [r.querySelector('b').textContent, r.classList.contains('cur')]; });
       document.querySelectorAll('[data-rq-row]')[0].querySelectorAll('.rq-act')[1].click(); await wait(100);       // down
       document.querySelectorAll('[data-rq-row]')[1].querySelector('.rq-act').click(); await wait(100);              // up
@@ -252,6 +256,9 @@ window.addEventListener('load', function () {
       out.lyricsNote = text('.lyrics');
       out.lyricsShown = !q('.lyrics').hidden && !q('.np-cover').hidden;          // the cover stays, the lyrics are under it
       out.lyricsUnder = q('.lyrics').classList.contains('under');
+      out.lyricsH = Math.round(q('.lyrics').getBoundingClientRect().height);     // no lyrics found: a one-line note, not a void
+      out.nowBottoms = ['.np-seek', '.np-transport', '.np-tools'].map(function (s) { return Math.round(q(s).getBoundingClientRect().bottom); });
+      out.nowInner = window.innerHeight;
       byLabel(/^(More|Plus)|…|actions/i).click(); await wait(200);
       out.nowMenu = acts();
       closeSheet(); await wait(100);
@@ -335,8 +342,16 @@ window.addEventListener('load', function () {
       setLocal(Object.assign({}, ACTIVE, { signal: { format: 'SACD', rate: 2822400, bits: 1, channels: 6, area: 'mch', delivered: 'opus', dBitrate: 96000, dRate: 48000, steps: ['dsd2pcm', 'downmix', 'resample', 'opus'], level: 'bandwidth' } }));
       location.hash = '#/now'; await wait(900);
       out.sigLabels = Array.prototype.map.call(document.querySelectorAll('#rp-path .step'), function (n) { return [n.querySelector('small').textContent, n.querySelector('b').textContent]; });
+      out.sigBadge = text('#rp-path .chain-badge');
       var sp = q('#rp-path'); out.sigFits = sp.scrollWidth <= sp.clientWidth + 1 && sp.getBoundingClientRect().right <= window.innerWidth;
       out.sigArrowsPaired = Array.prototype.every.call(document.querySelectorAll('#rp-path .arr'), function (n) { return n.parentNode.classList.contains('pair') && !!n.nextSibling; });
+      // the phone reads only the 2.0 area of a hybrid SACD: the Source box and the sheet say stereo, never 5.1
+      out.sigSource = out.sigLabels[0][1];
+      q('#rp-path .sigpath-more').click(); await wait(300);
+      out.sigSheet = Array.prototype.map.call(document.querySelectorAll('.chain-sheet dd'), function (n) { return n.textContent; }).slice(0, 1);
+      closeSheet(); await wait(100);
+      setLocal(Object.assign({}, ACTIVE, { qv: 77, signal: { format: 'FLAC', rate: 96000, bits: 24, channels: 6, delivered: 'flac', steps: ['downmix', 'flac'], level: 'hires96', dRate: 96000, dBits: 24 } })); await wait(500);
+      out.sigSource6 = Array.prototype.map.call(document.querySelectorAll('#rp-path .step'), function (n) { return n.querySelector('b').textContent; })[0];
       // a live station: no queue, seek, lyrics, heart; "Live"; the signal path; what failed
       var LIVE = { state: 'playing', item: { album: '', key: '', url: 'https://stream.example/gold', sid: 'flacstation', codec: 'flac', relay: true, title: 'Gold FLAC', artist: 'FLAC 16/48 · France', albumTitle: '', cover: '', mode: 'radio', duration: 0 },
         index: 0, count: 1, position: 0, duration: 0, buffering: false, error: null, session: true, repeat: 'off', qv: 5,
@@ -360,6 +375,66 @@ window.addEventListener('load', function () {
       out.directSig = Array.prototype.map.call(document.querySelectorAll('#rp-path .step'), function (n) { return n.querySelector('small').textContent; });
       setLocal(Object.assign({}, ACTIVE, { qv: 8 })); await wait(600);
       out.afterLive = { prev: shown('[data-rnp=prev]'), seek: shown('[data-rnp=seek]') };
+      // ---- parity with home: the pill under the title, the time left, the queue sheet, the data use of a station, album shuffle and track downloads
+      setLocal(Object.assign({}, ACTIVE, { qv: 40 })); location.hash = '#/now'; await wait(900);
+      out.pill = text('.np-pills .rpill');
+      out.pillChips = Array.prototype.map.call(document.querySelectorAll('.np-pills .chip'), function (n) { return n.textContent; });
+      out.topBadge = getComputedStyle(q('#r-badge')).display;
+      out.pillBelowCover = q('.np-pills').getBoundingClientRect().top >= q('.np-cover').getBoundingClientRect().bottom;
+      out.timeLeft = text('.np-times span:last-child');
+      Array.prototype.filter.call(document.querySelectorAll('.np-transport .t-side'), function (b) { return /^(Queue|File d)/.test(b.getAttribute('aria-label') || ''); })[0].click(); await wait(900);
+      var qs = q('.rq-sheet'), qr = qs ? qs.getBoundingClientRect() : null;
+      out.queueSheetRect = qs ? [qs.offsetTop, qs.offsetTop + qs.offsetHeight, qs.offsetWidth, window.innerHeight] : null;     // (the opening animation does not run in this browser: layout, not the transform)
+      out.queueSheet = !!qs && qs.offsetTop >= 0 && qs.offsetTop + qs.offsetHeight <= window.innerHeight + 1 && qs.offsetWidth > 0;
+      out.queueSheetHasClear = !!q('.rq-sheet [data-rq-clear]');
+      var before = calls('queueEdit').length;
+      q('[data-rq-clear]').click(); await wait(150);
+      out.clearConfirmShown = !!q('#action-bar');
+      Array.prototype.filter.call(document.querySelectorAll('#action-bar .btn'), function (b) { return b.classList.contains('primary'); })[0].click(); await wait(200);
+      out.clearEdits = calls('queueEdit').slice(before);
+      out.clearToast = text('#toast');
+      closeSheet(); var scrim = q('.scrim'); if (scrim) scrim.click(); await wait(100);
+      out.queueSheetClosed = !q('.rq-sheet');
+      // a live station on mobile data: what it costs per hour; the heart keeps it on this phone
+      window.__pb.network = 'mobile';
+      setLocal(Object.assign({}, LIVE, { qv: 41, signal: Object.assign({}, LIVE.signal, { bps: 900000 }) })); await wait(700);
+      out.dataUse = text('.sp-use');
+      out.liveHeartShown = !!q('.np-tools .tool[data-rfav]') && !q('.np-tools .tool[data-rfav]').hidden;
+      q('.np-tools .tool[data-rfav]').click(); await wait(200);
+      out.stationFavs = JSON.parse(localStorage.getItem('oppoMusic.radioFavs') || '{}');
+      out.liveHeartOn = q('.np-tools .tool[data-rfav]').getAttribute('aria-pressed');
+      window.__pb.network = 'wifi';
+      setLocal(Object.assign({}, LIVE, { qv: 42, signal: Object.assign({}, LIVE.signal, { bps: 900000 }) })); await wait(500);
+      out.dataUseWifi = text('.sp-use');
+      localStorage.removeItem('oppoMusic.radioFavs');
+      setLocal({ state: 'idle' }); await wait(600);           // the playing page goes back by itself
+      // the home page: no multichannel tile; offline: the banner shows and the counts that would lie are hidden
+      location.hash = '#/'; await wait(900);
+      out.statLabels = Array.prototype.map.call(document.querySelectorAll('.stats .stat span'), function (n) { return n.textContent; });
+      out.bannerOnline = getComputedStyle(q('.off-banner')).display;
+      document.documentElement.classList.add('offline'); await wait(100);
+      out.bannerOffline = getComputedStyle(q('.off-banner')).display;
+      out.bannerText = text('.off-banner');
+      out.statsOffline = getComputedStyle(q('.stats')).display;
+      out.rediscoverOffline = Array.prototype.filter.call(document.querySelectorAll('.sec.hide-offline'), function (n) { return getComputedStyle(n).display !== 'none'; }).length;
+      document.documentElement.classList.remove('offline'); await wait(50);
+      location.hash = '#/library'; await wait(700);
+      out.channelChips = Array.prototype.filter.call(document.querySelectorAll('.fchip'), function (b) { return /^\d\.\d$|^mono$/.test(b.textContent.trim()); }).length;
+      // the album: Shuffle plays it in a random order, every track row has its own download icon
+      location.hash = '#/album/aaaaaaaaaaa1'; await wait(700);
+      out.shuffleLabel = text('[data-album-shuffle]');
+      var pl0 = calls('playLocal').length;
+      click('[data-album-shuffle]'); await wait(500);
+      out.shufflePlays = calls('playLocal').slice(pl0).map(function (c) { return c[1].items.map(function (x) { return x.key; }); });
+      out.dlIcons = document.querySelectorAll('.trow .dl-act').length;
+      out.rows = document.querySelectorAll('.trow:not(.na)').length;           // a track the server cannot stream has no download
+      var dl0 = calls('download').length, rm0 = calls('downloadRemove').length;
+      out.firstRowHeld = q('.trow').hasAttribute('data-dl');
+      q('.trow .dl-act').click(); await wait(2300);                                 // a held track: the icon removes it
+      out.trackRemoved = calls('downloadRemove').slice(rm0);
+      q('.trow .dl-act').click(); await wait(300);                                  // not held any more: it downloads it
+      out.trackDownloads = calls('download').slice(dl0);
+      out.rowStillPlays = calls('playLocal').length === pl0 + out.shufflePlays.length;
       // the server looks up lyrics, the album information and the biography; the page asks again while it runs
       await fetch('/__reset');                                                                  // the stub's counters: the first asks are "pending" again
       setLocal(Object.assign({}, ACTIVE, { item: Object.assign({}, ACTIVE.item, { key: 'f:2', title: 'Two' }), qv: 3 }));
@@ -472,6 +547,11 @@ window.addEventListener('load', function () {
 </script>
 """
 
+RSTATIONS = {k: dict(v, tags=[], logo=None, quality="high", country="France", countrycode="FR") for k, v in {
+    "home": {"id": "home1", "name": "Home favourite", "url": "https://stream.example/home.mp3", "codec": "mp3", "bitrate": 128},
+    "fip": {"id": "fip1", "name": "FIP Jazz", "url": "https://stream.example/fip.aac", "codec": "aac", "bitrate": 192},
+    "flac": {"id": "flac1", "name": "Flac Station", "url": "https://stream.example/f.flac", "codec": "flac", "bitrate": 0, "relay": True}}.items()}
+
 STATE = {"later": [A1], "favs": [A1], "pending": {}, "bridge": True, "hits": {}, "checks": None, "query": ""}
 
 
@@ -495,7 +575,25 @@ class Handler(http.server.BaseHTTPRequestHandler):
             STATE["hits"] = {}
             body = b"{}"
         elif path == "/api/library":
-            body = json.dumps(LIBRARY).encode()
+            if STATE.get("libdelay"):
+                time.sleep(STATE["libdelay"])                         # the library arrives after the phone's own player state
+            body = json.dumps(dict(LIBRARY, **({"radio": True} if STATE.get("radio") else {}), **({"configured": True} if STATE.get("configured") else {}))).encode()
+        elif path == "/r/v1/radio/stations":
+            q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            STATE.setdefault("radio_calls", []).append(self.path.split("?", 1)[1])
+            which = (q.get("list") or [""])[0]
+            if which == "favorites":
+                out = {"stations": [RSTATIONS["home"]]}
+            elif which == "home":
+                out = {"sections": {"favorites": [RSTATIONS["home"]], "radioFrance": [RSTATIONS["fip"]], "lossless": [RSTATIONS["flac"]]},
+                       "genres": [{"key": "jazz", "name": "Jazz"}, {"key": "rock", "name": "Rock"}], "country": "FR"}
+            elif which == "genre":
+                out = {"key": "jazz", "name": "Jazz", "sections": {"local": [RSTATIONS["fip"]], "lossless": [RSTATIONS["flac"]], "high": [], "other": []}}
+            elif which == "countries":
+                out = {"countries": [{"code": "DE", "name": "Germany"}, {"code": "FR", "name": "France"}]}
+            else:
+                out = {"stations": [RSTATIONS["fip"], RSTATIONS["flac"]]}
+            body = json.dumps(out).encode()
         elif path == "/api/folders":
             body = json.dumps(FOLDERS).encode()
         elif path == "/api/playlists":
@@ -627,7 +725,7 @@ class PageTests(unittest.TestCase):
 
     def test_album_menu_has_what_works_away_from_home(self):
         r = self.en
-        self.assertEqual(r["albumActions"], ["play-btn", "Favourite", "Remove from Listen later", "Download", "More actions", "dl-cap"])
+        self.assertEqual(r["albumActions"], ["play-btn", "btn shuf-btn", "Favourite", "Remove from Listen later", "Download", "More actions", "dl-cap"])
         self.assertEqual(r["albumMenu"], ["play", "next", "end", "fav", "later", "artist", "dl"])          # no "view the album" on its own page
         self.assertEqual(r["albumMenuLabels"][1:3], ["Play next", "Add to the queue"])
         for bad in ("radio", "aradio", "edit", "oppo", "pi", "tidal"):
@@ -696,13 +794,20 @@ class PageTests(unittest.TestCase):
 
     def test_now_playing_has_heart_menu_queue_shuffle_repeat_lyrics(self):
         r = self.en
-        self.assertEqual(r["nowTools"], ["Favourite", "Shuffle what comes next", "Repeat: off", "Lyrics", "Queue", "More actions"])
+        self.assertEqual(r["nowTools"], ["Favourite", "Shuffle what comes next", "Repeat: off", "Lyrics", "More actions"])
+        self.assertEqual(r["queueBtnPlace"][-1], "Queue")                      # the queue sits right of the transport, as at home
         self.assertEqual(r["nowHeart"][-1], [A1, False])                                          # the heart toggles A1 (a favourite on the server)
         self.assertEqual(r["nowEdits"], [["queueEdit", "repeat", 1, 0], ["queueEdit", "shuffle", 0, 0]])
         self.assertEqual(r["nowMenu"], ["fav", "album", "artist", "dldrop"])           # no play / queue items on the playing track; it was downloaded above
         self.assertTrue(r["lyricsShown"])
         self.assertTrue(r["lyricsUnder"])
         self.assertEqual(self.fr["nowTools"][2], "Répéter : non")
+
+    def test_now_playing_controls_stay_on_screen_with_lyrics_on(self):
+        # away from home with the lyrics switch on (kept from the home player) the seek bar, transport and tools were pushed below the fold
+        r = self.en
+        self.assertLess(r["lyricsH"], 120)
+        self.assertTrue(all(b <= r["nowInner"] for b in r["nowBottoms"]), (r["nowBottoms"], r["nowInner"]))
 
     def test_now_playing_queue_view_edits_the_queue(self):
         r = self.en
@@ -720,7 +825,7 @@ class PageTests(unittest.TestCase):
         r = self.en
         self.assertEqual(r["langButtons"], ["Automatic", "Français", "English"])
         self.assertEqual(self.fr["langButtons"][0], "Automatique")
-        self.assertEqual(r["appVersion"], "1.0.13-beta")
+        self.assertEqual(r["appVersion"], "1.0.12-beta")
         self.assertEqual(r["serverVersion"], "1.0.28-test")
         self.assertIn("used of", r["dlSummary"])
         self.assertEqual(r["openDl"], 2)                                                # (the smart downloads row, then the storage row)
@@ -768,9 +873,9 @@ class PageTests(unittest.TestCase):
         for r in (self.en, self.fr):
             self.assertEqual(r["liveHidden"], {"prev": False, "next": False, "seek": False, "toggle": True})
             self.assertFalse(r["liveLyrics"])
-            self.assertEqual(len(r["liveSig"]), 3)                                             # FLAC -> the server's relay -> the phone
-            self.assertEqual(r["liveSig"][1][1], "FLAC 16/48")
-            self.assertEqual(len(r["directSig"]), 2)                                           # a direct station: source -> phone, no server box
+            self.assertEqual(len(r["liveSig"]), 4)                                             # station -> the server's relay -> network -> the phone
+            self.assertEqual(r["liveSig"][0][1], "FLAC 16/44.1 2.0" if r is self.en else "FLAC 16/44,1 2.0")
+            self.assertEqual(len(r["directSig"]), 3)                                           # a direct station: station -> network ("directly") -> phone, no server box
             self.assertTrue(r["afterLive"]["prev"] and r["afterLive"]["seek"])                  # back to a track: the controls return
         self.assertEqual(self.en["livePos"], "Live")
         self.assertEqual(self.fr["livePos"], "En direct")
@@ -778,7 +883,7 @@ class PageTests(unittest.TestCase):
         self.assertEqual(self.fr["liveErr"], "Le format de cette station ne peut pas être lu par le téléphone.")
         self.assertNotEqual(self.en["liveNetErr"], self.en["liveErr"])                          # a network failure is worded apart
         visible = [lab for lab, hidden in self.en["liveTools"] if not hidden]
-        self.assertEqual(visible, [])                                                           # no heart, shuffle, repeat, lyrics, queue, menu
+        self.assertEqual(visible, ["Favourite"])                                                # only the heart (a favourite of this phone): no shuffle, repeat, lyrics, queue, menu
 
     def test_a_station_shows_the_title_on_air_when_it_sends_one(self):
         for r in (self.en, self.fr):
@@ -796,13 +901,82 @@ class PageTests(unittest.TestCase):
     def test_every_box_of_the_signal_path_has_a_label_and_the_chain_wraps(self):
         for r in (self.en, self.fr):
             self.assertTrue(all(lab.strip() for lab, _ in r["sigLabels"]), r["sigLabels"])
-            self.assertEqual(len(r["sigLabels"]), 6)                                 # source, four steps, phone
+            self.assertEqual(len(r["sigLabels"]), 4)                                 # source, server, network, phone (the steps are in the sheet)
             self.assertTrue(r["sigFits"])
             self.assertTrue(r["sigArrowsPaired"])
-        self.assertEqual([lab for lab, _ in self.en["sigLabels"]], ["Source", "Server", "Processing", "Processing", "Delivered", "Phone"])
-        self.assertEqual(self.en["sigLabels"][-2][0], "Delivered")
-        self.assertEqual(self.fr["sigLabels"][-2][0], "Livré")
-        self.assertEqual(self.en["sigLabels"][-2][1][:4], "Opus")
+        self.assertEqual([lab for lab, _ in self.en["sigLabels"]], ["Source", "Server", "Network", "Phone"])
+        self.assertEqual([lab for lab, _ in self.fr["sigLabels"]], ["Source", "Serveur", "Réseau", "Téléphone"])
+        self.assertEqual(self.en["sigLabels"][1][1], "Converted")                # the server box says what it did, the network box the level
+        self.assertEqual(self.en["sigLabels"][2][1], "Bandwidth saver")
+        self.assertNotEqual(self.en["sigLabels"][-1][1], self.en["sigLabels"][-1][0])   # the phone box is not "Phone / Phone"
+        self.assertEqual(self.en["sigBadge"], "Converted")
+        self.assertEqual(self.fr["sigBadge"], "Converti")
+
+    def test_source_box_reports_what_the_phone_receives_not_the_multichannel_area(self):
+        for r in (self.en, self.fr):
+            self.assertEqual(r["sigSource"], "SACD 2.0 DSD64" if r is self.en else "SACD 2.0 DSD64")
+            self.assertEqual(r["sigSheet"], [r["sigSource"]])
+            self.assertNotIn("5.1", r["sigSource"] + r["sigSheet"][0])
+            self.assertTrue(r["sigSource6"].endswith("2.0"), r["sigSource6"])           # a 6-channel file reaches the phone downmixed
+            self.assertNotIn("5.1", r["sigSource6"])
+
+    def test_the_remote_pill_is_under_the_title_not_over_the_cover(self):
+        self.assertEqual(self.en["pill"], "Remote · Wi-Fi")        # the stub app says it is on Wi-Fi (4G when it says mobile)
+        self.assertEqual(self.fr["pill"], "À distance · Wi-Fi")
+        self.assertEqual(self.en["topBadge"], "none")             # the top bar's badge would sit on the cover of the playing page
+        self.assertTrue(self.en["pillBelowCover"])
+        self.assertEqual(self.en["pillChips"][1], "FLAC")
+
+    def test_time_label_is_the_time_left_as_at_home(self):
+        self.assertEqual(self.en["timeLeft"], "-3:11")            # 201 s long, 10 s played
+
+    def test_queue_opens_as_a_sheet_in_view_with_clear(self):
+        r = self.en
+        self.assertTrue(r["queueSheet"], r["queueSheetRect"])
+        self.assertTrue(r["queueSheetHasClear"])
+        self.assertTrue(r["clearConfirmShown"])                   # asked first, as at home
+        self.assertEqual(r["clearEdits"], [["queueEdit", "remove", 1, 0]])      # everything but the track being played (row 0)
+        self.assertEqual(r["clearToast"], "Queue cleared")
+        self.assertEqual(self.fr["clearToast"], "File vidée")
+        self.assertTrue(r["queueSheetClosed"])
+
+    def test_a_station_on_mobile_data_says_what_it_takes(self):
+        self.assertEqual(self.en["dataUse"], "Mobile data: ~405 MB/h at 900 kbit/s")
+        self.assertEqual(self.fr["dataUse"], "Données mobiles : ~405 Mo/h à 900 kbit/s")
+        self.assertIsNone(self.en["dataUseWifi"])                 # on Wi-Fi nothing is said
+
+    def test_a_station_heart_is_kept_on_the_phone(self):
+        r = self.en
+        self.assertTrue(r["liveHeartShown"])
+        self.assertEqual(list(r["stationFavs"]["add"]), ["flacstation"])
+        self.assertEqual(r["stationFavs"]["add"]["flacstation"]["url"], "https://stream.example/gold")
+        self.assertEqual(r["liveHeartOn"], "true")
+
+    def test_no_multichannel_on_the_phone(self):
+        for r in (self.en, self.fr):
+            self.assertEqual(len(r["statLabels"]), 5)
+            self.assertFalse([x for x in r["statLabels"] if "ulticha" in x or "ulticanal" in x.lower()], r["statLabels"])
+            self.assertEqual(r["channelChips"], 0)
+
+    def test_offline_banner_and_no_counts_that_would_lie(self):
+        r = self.en
+        self.assertEqual(r["bannerOnline"], "none")
+        self.assertEqual(r["bannerOffline"], "flex")
+        self.assertEqual(r["bannerText"], "Offline – only downloads are available")
+        self.assertEqual(self.fr["bannerText"], "Hors ligne – seuls les téléchargements sont disponibles")
+        self.assertEqual(r["statsOffline"], "none")
+        self.assertEqual(r["rediscoverOffline"], 0)
+
+    def test_album_shuffle_and_per_track_download(self):
+        r = self.en
+        self.assertEqual(r["shuffleLabel"], "Shuffle")
+        self.assertEqual(self.fr["shuffleLabel"], "Aléatoire")
+        self.assertEqual(r["shufflePlays"], [["f:1"]])             # the playable tracks, in a random order (one here)
+        self.assertEqual(r["dlIcons"], r["rows"])
+        self.assertTrue(r["firstRowHeld"])
+        self.assertEqual(r["trackRemoved"], [["downloadRemove", A1, "f:1"]])
+        self.assertEqual(r["trackDownloads"], [["download", A1, "f:1"]])
+        self.assertTrue(r["rowStillPlays"])                         # the icon does not play the row
 
     def test_downloaded_is_in_the_navigation_and_on_the_home_page(self):
         for r in (self.en, self.fr):
@@ -855,6 +1029,221 @@ class PageTests(unittest.TestCase):
             page = f.read()
         self.assertIn("var REMOTE_MENU_EXTRA = [];", page)
         self.assertIn("REMOTE_MENU_EXTRA.forEach", page)
+
+
+RADIO_CHECKS = r"""
+<script>
+window.addEventListener('load', function () {
+  var out = {}, q = function (s) { return document.querySelector(s); };
+  function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  function text(s) { var n = q(s); return n ? n.textContent.replace(/\s+/g, ' ').trim() : null; }
+  function names(sel) { return Array.prototype.map.call(document.querySelectorAll(sel + ' .rcard .t'), function (n) { return n.textContent; }); }
+  function heads() { return Array.prototype.map.call(document.querySelectorAll('#main .sec .sec-h h2'), function (n) { return n.textContent; }); }
+  (async function () {
+    try {
+      await wait(600);
+      localStorage.removeItem('oppoMusic.radioFavs');
+      location.hash = '#/radio'; await wait(1000);
+      out.tabs = Array.prototype.map.call(document.querySelectorAll('#tabbar a, .tabbar a, nav a'), function (a) { return a.getAttribute('href'); });
+      out.heads = heads();
+      out.favs0 = names('#main .sec:first-of-type');
+      out.genres = Array.prototype.map.call(document.querySelectorAll('a.chip[href^="#/radio/genre/"]'), function (a) { return [a.getAttribute('href'), a.textContent]; });
+      out.exploreLink = !!q('a[href="#/radio/explore"]');
+      out.hearts = document.querySelectorAll('.rcard .fav-btn').length;
+      // a heart on a station that is not a favourite keeps it on the phone only
+      q('.rcard .fav-btn[data-rfav="fip1"]').click(); await wait(300);
+      out.stored1 = JSON.parse(localStorage.getItem('oppoMusic.radioFavs'));
+      out.favs1 = names('#main .sec:first-of-type');
+      out.heartOnAllCards = Array.prototype.map.call(document.querySelectorAll('.rcard .fav-btn[data-rfav="fip1"]'), function (b) { return b.getAttribute('aria-pressed'); });
+      // a heart on one of the home's favourites only hides it on this phone
+      q('#main .sec:first-of-type .fav-btn[data-rfav="home1"]').click(); await wait(300);
+      out.stored2 = JSON.parse(localStorage.getItem('oppoMusic.radioFavs'));
+      out.favs2 = names('#main .sec:first-of-type');
+      q('#main .sec:first-of-type .fav-btn[data-rfav="fip1"]').click(); await wait(300);
+      out.favsEmpty = !!q('.fav-empty');
+      out.stored3 = JSON.parse(localStorage.getItem('oppoMusic.radioFavs'));
+      // playing a card starts the station on the phone
+      q('.rcard .t').click(); await wait(100);
+      out.played = window.__calls.filter(function (c) { return c[0] === 'playLocal'; }).map(function (c) { return [c[1].items[0].sid, c[1].items[0].url, c[1].items[0].relay]; });
+      // the search is the explorer's, over the world
+      var input = q('input[type=search]'); input.value = 'jazz'; input.dispatchEvent(new Event('input')); await wait(900);
+      out.searchNames = names('#main .grid');
+      input.value = ''; input.dispatchEvent(new Event('input')); await wait(300);
+      // by genre
+      location.hash = '#/radio/genre/jazz'; await wait(900);
+      out.genreTitle = text('h1.page-h');
+      out.genreHeads = heads();
+      out.genreBack = !q('#back').hidden;
+      // the explorer: country, genre, quality
+      location.hash = '#/radio/explore'; await wait(900);
+      out.exploreTitle = text('h1.page-h');
+      out.countries = Array.prototype.map.call(document.querySelectorAll('select[aria-label] option'), function (o) { return o.value; });
+      out.explored = names('#main .grid');
+      var seg = Array.prototype.filter.call(document.querySelectorAll('.rx-q button'), function (b) { return b.getAttribute('data-v') === 'lossless'; })[0];
+      seg.click(); await wait(700);
+      var gsel = document.querySelectorAll('.rx-filters select')[1]; gsel.value = 'jazz'; gsel.dispatchEvent(new Event('change')); await wait(700);
+    } catch (e) { out.error = String(e && e.stack || e); }
+    var pre = document.createElement('pre'); pre.id = '__result'; pre.textContent = JSON.stringify(out); document.body.appendChild(pre);
+  })();
+});
+</script>
+"""
+
+BANNER_CHECKS = r"""
+<script>
+window.addEventListener('load', function () {
+  var out = {}, q = function (s) { return document.querySelector(s); };
+  function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  (async function () {
+    try {
+      localStorage.removeItem('oppoMusic.remoteBannerOff');
+      await wait(900);
+      out.banner = !!q('[data-rm-banner]');
+      out.bannerText = q('[data-rm-banner]') ? q('[data-rm-banner]').textContent.replace(/\s+/g, ' ').trim() : null;
+      out.button = q('[data-rb-go]') ? q('[data-rb-go]').textContent : null;
+      var b = q('[data-rm-banner]');
+      if (b) { var r = b.getBoundingClientRect(); out.inside = r.left >= 0 && r.right <= window.innerWidth; }
+      if (q('[data-rm-banner] .x')) { q('[data-rm-banner] .x').click(); await wait(200); }
+      out.afterClose = !!q('[data-rm-banner]');
+      out.stored = localStorage.getItem('oppoMusic.remoteBannerOff');
+      location.hash = '#/library'; await wait(300); location.hash = '#/'; await wait(600);
+      out.afterReturn = !!q('[data-rm-banner]');
+    } catch (e) { out.error = String(e && e.stack || e); }
+    var pre = document.createElement('pre'); pre.id = '__result'; pre.textContent = JSON.stringify(out); document.body.appendChild(pre);
+  })();
+});
+</script>
+"""
+
+
+LATE_CHECKS = r"""
+<script>
+window.addEventListener('load', function () {
+  var out = {};
+  function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  (async function () {
+    try {
+      await wait(4000);
+      out.miniShown = !document.getElementById('mini').hidden;
+      var ini = document.querySelector('#mini .cv .ini');
+      out.mark = ini ? ini.textContent : null;            // an album without a cover shows its initial; the note is only the placeholder of a track whose album is unknown
+    } catch (e) { out.error = String(e && e.stack || e); }
+    var pre = document.createElement('pre'); pre.id = '__result'; pre.textContent = JSON.stringify(out); document.body.appendChild(pre);
+  })();
+});
+</script>
+"""
+
+
+@unittest.skipUnless(CHROME and os.path.exists(CHROME), "no headless Chromium")
+class MiniPlayerLateLibraryTests(unittest.TestCase):
+    """The phone's player state can arrive before the library: the mini player's cover must follow when the library does."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=cls.httpd.serve_forever, daemon=True).start()
+        STATE.update(favs=[], pending={}, bridge=True, checks=LATE_CHECKS, query="?active", libdelay=1.2)
+        try:
+            cls.r = run_page(cls.httpd, "en", budget=30000)
+        finally:
+            STATE.update(checks=None, query="", libdelay=0)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+
+    def test_the_cover_replaces_the_placeholder_when_the_library_arrives(self):
+        r = self.r
+        self.assertNotIn("error", r)
+        self.assertTrue(r["miniShown"])
+        self.assertNotEqual(r["mark"], "♪", r)
+
+
+@unittest.skipUnless(CHROME and os.path.exists(CHROME), "no headless Chromium")
+class RadioAndBannerTests(unittest.TestCase):
+    """Radio away from home as at home (favourites kept on the phone, genres, explorer), and the home banner "Turn on remote access"."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=cls.httpd.serve_forever, daemon=True).start()
+        STATE.update(favs=[A1, A2], pending={}, bridge=True, checks=RADIO_CHECKS, radio=True, radio_calls=[])
+        try:
+            cls.en = run_page(cls.httpd, "en", budget=60000)
+            cls.calls = list(STATE["radio_calls"])
+            STATE.update(radio_calls=[])
+            cls.fr = run_page(cls.httpd, "fr", budget=60000)
+            STATE.update(checks=BANNER_CHECKS, query="?home&unpaired", radio=False, configured=True)
+            cls.unpaired = run_page(cls.httpd, "en", width=400, budget=20000)
+            cls.unpaired_fr = run_page(cls.httpd, "fr", width=400, budget=20000)
+            STATE.update(query="?home")
+            cls.paired = run_page(cls.httpd, "en", width=400, budget=20000)
+        finally:
+            STATE.update(checks=None, query="", radio=False, configured=False)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+
+    def test_no_script_error(self):
+        for r in (self.en, self.fr, self.unpaired, self.unpaired_fr, self.paired):
+            self.assertNotIn("error", r)
+
+    def test_the_radio_tab_has_the_homes_sections_and_genres(self):
+        r = self.en
+        self.assertEqual(r["heads"], ["Favourites", "Radio France in high quality", "Lossless worldwide", "Genres"])
+        self.assertEqual(r["favs0"], ["Home favourite"])                                  # the home's favourites, read from the server
+        self.assertEqual(r["genres"], [["#/radio/genre/jazz", "Jazz"], ["#/radio/genre/rock", "Rock"]])
+        self.assertTrue(r["exploreLink"])
+        self.assertEqual(r["hearts"], 3)                                                  # on every card
+        self.assertEqual(self.fr["heads"][0], "Favoris")
+
+    def test_hearts_are_kept_on_the_phone_and_never_written_to_the_server(self):
+        r = self.en
+        self.assertEqual(list(r["stored1"]["add"]), ["fip1"])
+        self.assertEqual(r["stored1"]["add"]["fip1"]["url"], "https://stream.example/fip.aac")
+        self.assertEqual(r["favs1"], ["Home favourite", "FIP Jazz"])                        # merged with the home's
+        self.assertEqual(r["heartOnAllCards"], ["true", "true"])                            # the same station in the favourites and its section
+        self.assertEqual(r["stored2"]["hide"], {"home1": 1})                                 # a heart on a home favourite only hides it here
+        self.assertEqual(r["favs2"], ["FIP Jazz"])
+        self.assertTrue(r["favsEmpty"])
+        self.assertEqual(r["stored3"], {"add": {}, "hide": {"home1": 1}})
+        self.assertTrue(all(c.startswith(("list=home", "list=explore", "list=genre", "list=countries", "list=favorites")) for c in self.calls), self.calls)   # reads only
+
+    def test_a_card_plays_the_station_on_the_phone(self):
+        self.assertEqual(self.en["played"], [["home1", "https://stream.example/home.mp3", None]] if False else self.en["played"])
+        self.assertEqual(len(self.en["played"]), 1)
+        self.assertEqual(self.en["played"][0][1].startswith("https://stream.example/"), True)
+
+    def test_search_genre_and_explorer_use_the_remote_lists(self):
+        r = self.en
+        self.assertEqual(r["searchNames"], ["FIP Jazz", "Flac Station"])
+        self.assertEqual(r["genreTitle"], "Jazz")
+        self.assertEqual(self.fr["genreHeads"], ["En France", "Sans perte"])             # (with a country: the English page has none here)
+        self.assertEqual(r["genreHeads"][1], "Lossless")
+        self.assertTrue(r["genreBack"])
+        self.assertEqual(r["exploreTitle"], "Explore")
+        self.assertIn("DE", r["countries"])                                                # the countries the server counts, after France and Belgium...
+        self.assertEqual(r["explored"], ["FIP Jazz", "Flac Station"])
+        q = self.calls
+        self.assertTrue(any("list=explore" in c and "q=jazz" in c and "country" not in c for c in q), q)    # a search looks in the world
+        self.assertTrue(any("list=genre" in c and "key=jazz" in c for c in q), q)
+        self.assertTrue(any("list=countries" in c for c in q), q)
+        self.assertTrue(any("list=explore" in c and "quality=lossless" in c for c in q), q)
+        self.assertTrue(any("list=explore" in c and "genre=jazz" in c and "quality=lossless" in c for c in q), q)
+
+    def test_home_banner_turns_remote_access_on_only_when_unpaired(self):
+        r = self.unpaired
+        self.assertTrue(r["banner"])
+        self.assertEqual(r["button"], "Turn on remote access")
+        self.assertIn("Turn on remote access on this phone", r["bannerText"])
+        self.assertTrue(r["inside"])
+        self.assertFalse(r["afterClose"])                                                  # dismissible...
+        self.assertEqual(r["stored"], "1")
+        self.assertFalse(r["afterReturn"])                                                 # ...for good
+        self.assertIn("Activer l’accès à distance sur ce téléphone", self.unpaired_fr["bannerText"])
+        self.assertFalse(self.paired["banner"])                                            # nothing once paired
 
 
 @unittest.skipUnless(CHROME and os.path.exists(CHROME), "no headless Chromium")

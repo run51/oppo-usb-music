@@ -524,6 +524,8 @@ class SmartListsPage(unittest.TestCase):
         self.assertTrue(a["newBtn"]["disabled"])
         self.assertEqual(a["newBtn"]["title"], "At home")
         self.assertEqual(a["noteAway"], "Lists are created and changed at home.")
+        self.assertNotIn("Multichannel", [c["t"] for c in a["cards"]])                       # the phone plays stereo only: no multichannel list
+        self.assertIn("Hi-Res", [c["t"] for c in a["cards"]])                                  # the others stay
         self.assertFalse(a["newCard"])
         self.assertTrue(a["edit"]["disabled"])
         self.assertEqual(a["edit"]["help"], "Editable at home.")

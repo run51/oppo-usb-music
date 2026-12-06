@@ -246,21 +246,21 @@ class PageTests(unittest.TestCase):
         self.assertIn("SACD stereo DSD64", p[0])
         self.assertIn("PCM 24/88.2", p[0])
         self.assertIn("FLAC 24/88.2", p[0])
-        self.assertRegex(p[0], r"SACD stereo DSD64.*→.*PCM 24/88\.2.*→.*FLAC 24/88\.2.*→.*Phone")
-        self.assertRegex(p[1], r"SACD DST 5\.1.*→.*DSD64.*→.*PCM.*→.*stereo downmix.*→.*48 kHz.*→.*Opus 320 kbit/s.*→.*Phone")
+        self.assertRegex(p[0], r"SACD stereo DSD64.*→.*Server.*PCM 24/88\.2.*→.*Network.*FLAC 24/88\.2.*→.*Phone")      # four boxes: the steps are in the sheet
+        self.assertRegex(p[1], r"SACD 2\.0 DSD64.*→.*Server.*DSD64 · PCM · stereo downmix · 48 kHz.*→.*Network.*Balanced.*Opus 320 kbit/s.*→.*Phone")
         self.assertIn("decodes at 0.7× real time", p[1])
-        self.assertRegex(p[2], r"FLAC 24/96 2\.0.*→.*Original.*→.*Phone")
+        self.assertRegex(p[2], r"FLAC 24/96 2\.0.*→.*Server.*Original.*→.*Network.*Original format.*→.*Phone")
         self.assertIn("USB", p[2])
         self.assertIn("Android mixes at 48 kHz", p[2])
         self.assertIn("8.2 Mbit/s received", p[2])
-        self.assertRegex(p[3], r"FLAC 24/96.*→.*48 kHz.*→.*dither.*→.*FLAC 16/48.*→.*Phone")
+        self.assertRegex(p[3], r"FLAC 24/96.*→.*Server.*48 kHz · dither.*→.*Network.*CD quality.*FLAC 16/48.*→.*Phone")
         self.assertIn("from the server’s cache", p[3])
         self.assertIn("Automatic lowered it to CD quality (the player ran dry)", p[3])
 
     def test_signal_path_french(self):
         p = self.results["fr"]["paths"]
-        self.assertRegex(p[0], r"SACD stéréo DSD64.*→.*PCM 24/88,2.*→.*FLAC 24/88,2.*→.*Téléphone")
-        self.assertRegex(p[1], r"SACD DST 5\.1.*→.*DSD64.*→.*downmix stéréo.*→.*Opus 320 kbit/s.*→.*Téléphone")
+        self.assertRegex(p[0], r"SACD stéréo DSD64.*→.*Serveur.*PCM 24/88,2.*→.*Réseau.*FLAC 24/88,2.*→.*Téléphone")
+        self.assertRegex(p[1], r"SACD 2\.0 DSD64.*→.*Serveur.*downmix stéréo.*→.*Réseau.*Équilibré.*Opus 320 kbit/s.*→.*Téléphone")
 
 
 if __name__ == "__main__":

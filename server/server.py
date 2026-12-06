@@ -17635,12 +17635,13 @@ class RemoteHandler(BaseHTTPRequestHandler):
                 items.append(ref)
         self.send_json({"items": items, "learnt": learnt})
 
-    RADIO_LISTS = ("favorites", "home", "search", "tag")
+    RADIO_LISTS = ("favorites", "home", "search", "tag", "genre", "explore", "countries")
 
     def radio_stations(self):
-        """GET /r/v1/radio/stations?list=favorites|home|search|tag[&q=][&tag=][&hq=1][&country=FR][&lang=fr]: internet radio stations
-        (Radio Browser and the favourites), read-only, each with its public stream address for the phone to play. Nothing here
-        plays on the OPPO or the Pi, edits or adds a station."""
+        """GET /r/v1/radio/stations?list=favorites|home|search|tag|genre|explore|countries[&q=][&tag=][&hq=1][&country=FR][&lang=fr]
+        [&key=<genre>][&genre=<genre>][&quality=hires|lossless|high]: internet radio stations (Radio Browser and the favourites) as the page
+        at home lists them (its genres, its explorer by country, genre and quality), read-only, each with its public stream address for
+        the phone to play. Nothing here plays on the OPPO or the Pi, edits or adds a station."""
         q = self.query
         which = (q.get("list") or ["favorites"])[0]
         if which not in self.RADIO_LISTS:
@@ -17653,10 +17654,29 @@ class RemoteHandler(BaseHTTPRequestHandler):
         try:
             if which == "favorites":
                 return self.send_json({"stations": remote_stations([RADIO.view(s) for s in RADIO.favorites])}, etag=True)
+            lang = "fr" if (q.get("lang") or ["fr"])[0] == "fr" else "en"
             if which == "home":
-                home = RADIO.home(cc, "fr" if (q.get("lang") or ["fr"])[0] == "fr" else "en")
+                home = RADIO.home(cc, lang)
                 out = {k: remote_stations(v) for k, v in home.items() if isinstance(v, list) and all(isinstance(x, dict) and "quality" in x for x in v)}
-                return self.send_json({"sections": out, "country": cc}, etag=True)
+                genres = [{"key": str(g["key"]), "name": str(g.get("name") or g["key"])} for g in home.get("genres") or []
+                          if isinstance(g, dict) and re.match(r"^[a-z]{1,16}$", str(g.get("key") or ""))]
+                return self.send_json({"sections": out, "genres": genres, "country": cc}, etag=True)
+            if which == "genre":
+                key = (q.get("key") or [""])[0]
+                found = RADIO.genre(key, cc, lang) if re.match(r"^[a-z]{1,16}$", key) else None
+                if not found:
+                    return self.send_json({"error": "not_found"}, 404)
+                return self.send_json({"key": found["key"], "name": found["name"], "country": cc,
+                                       "sections": {k: remote_stations(found.get(k)) for k in ("local", "lossless", "high", "other")}}, etag=True)
+            if which == "explore":
+                genre = (q.get("genre") or [""])[0]
+                genre = genre if re.match(r"^[a-z]{1,16}$", genre) else ""
+                quality = (q.get("quality") or [""])[0]
+                quality = quality if quality in ("hires", "lossless", "high") else ""
+                return self.send_json({"stations": remote_stations(RADIO.explore(cc, genre, quality, (q.get("q") or [""])[0][:80]))}, etag=True)
+            if which == "countries":
+                return self.send_json({"countries": [{"code": str(c["code"]), "name": str(c.get("name") or c["code"])} for c in RADIO.countries()
+                                                     if re.match(r"^[A-Z]{2}$", str(c.get("code") or ""))]}, etag=True)
             if which == "search":
                 return self.send_json({"stations": remote_stations(RADIO.search((q.get("q") or [""])[0], hq))}, etag=True)
             tag = (q.get("tag") or [""])[0][:40]
