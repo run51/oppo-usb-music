@@ -151,6 +151,14 @@ svg { display: block; width: 24px; height: 24px; fill: currentColor; flex: none;
 .icon-btn.dev-power.on { color: var(--accent); }
 .icon-btn.dev-power.on svg { opacity: 1; }
 body.np-mode .mini, body.np-mode .tabbar { display: none; }
+/* the phone's mini-player: the cover is a disc that turns while the music plays (still when paused) */
+@media (max-width: 979px) {
+  .mini .cv { border-radius: 50%; animation: disc-spin 14s linear infinite; box-shadow: 0 0 0 2px rgba(255, 255, 255, .1), 0 4px 12px rgba(0, 0, 0, .45); }
+  .mini .cv::after { content: ""; position: absolute; left: 50%; top: 50%; width: 22%; height: 22%; transform: translate(-50%, -50%); border-radius: 50%;
+    background: rgba(18, 19, 26, .88); box-shadow: 0 0 0 2px rgba(255, 255, 255, .22); }
+  body.paused .mini .cv { animation-play-state: paused; }
+}
+@keyframes disc-spin { to { transform: rotate(360deg); } }
 @media (min-width: 980px) {
   .mini { left: var(--side); right: 0; bottom: 0; border-radius: 0; border-width: 1px 0 0; height: calc(92px + env(safe-area-inset-bottom, 0px));
     padding: 0 max(28px, env(safe-area-inset-right, 0px)) env(safe-area-inset-bottom, 0px) 28px; gap: 18px; box-shadow: none; cursor: default; }
@@ -10631,6 +10639,7 @@ html.remote body.np-mode .r-badge { display: none; }
     drawMini(pos, d);
     if (RNP && !seeking) { RNP.elapsed.textContent = fmtTime(pos); RNP.total.textContent = d ? '-' + fmtTime(Math.max(0, Math.ceil(d - pos))) : ''; RNP.range.max = String(d || 1); RNP.range.value = String(pos); RNP.range.style.setProperty('--p', (d ? pos / d * 100 : 0) + '%'); }
     var on = !!(LS && LS.state === 'playing');
+    document.body.classList.toggle('paused', !on);
     Array.prototype.forEach.call(document.querySelectorAll('[data-ltoggle]'), function (b) { b.replaceChildren(svgIcon(on ? 'pause' : 'play')); });
   }
   setInterval(function () { if (REMOTE && localActive() && !document.hidden && LS.state === 'playing') drawLocalLive(); }, 500);
