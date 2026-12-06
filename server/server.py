@@ -2656,6 +2656,17 @@ class TvImages:
         return out
 
     @classmethod
+    def dither(cls, base):
+        """The blurred, darkened cover glow spans only a few 8-bit levels, so its contours are one-level steps that the TV
+        shows as thin dotted rings (an ellipse in a photo of the player). Fine noise of about one level, independent per
+        channel, breaks those contours up (they dissolve into grain)."""
+        Image = Thumbs.PIL
+        chops = importlib.import_module("PIL.ImageChops")
+        rgb = base.convert("RGB").split()
+        noisy = [chops.add(c, Image.effect_noise((cls.W, cls.H), 2.2), 1, -128) for c in rgb]
+        return Image.merge("RGB", noisy).convert("RGBA")
+
+    @classmethod
     def background(cls, key, layout):
         """Path of the 1920x1080 page background: this cover (none: plain) and a layout's shapes drawn in."""
         Thumbs.ready.wait(5)
@@ -2692,6 +2703,7 @@ class TvImages:
             # dark overall, evenly: the player's menu layer shows few shades, and a wide left-to-right darkening came out
             # as vertical bands on the TV
             base = Image.blend(base, Image.new("RGBA", (cls.W, cls.H), (8, 9, 12, 255)), 0.66)
+            base = cls.dither(base)
             fills = Image.new("RGBA", (cls.W, cls.H), (0, 0, 0, 0))
             texts = Image.new("RGBA", (cls.W, cls.H), (0, 0, 0, 0))
             df, dt = image_draw.Draw(fills), image_draw.Draw(texts)
@@ -2744,7 +2756,7 @@ class TvImages:
                     dt.text((x, y), text, font=cls.font(size, weight, mono), fill=tuple(colour), anchor=anchor)
             base = Image.alpha_composite(Image.alpha_composite(base, fills), texts).convert("RGB")
             tmp = out + ".tmp"
-            base.save(tmp, "JPEG", quality=86, progressive=False, optimize=False)
+            base.save(tmp, "JPEG", quality=90, subsampling=0, progressive=False, optimize=False)
             os.replace(tmp, out)
         cls._prune()
         return out
@@ -3841,13 +3853,14 @@ class TvScene:
     LOOK_BARS = {"D": 48, "C": 40, "G": 48}
     # The segment pitch in px (one slice + its gap), sent as the spectrum line's last argument (patch >= 1.5.22; an older
     # patch ignores it and draws its own thicker rule). Gap = round(2/7 x pitch), at least 2; rows = box height // pitch:
-    # D and G 280 high -> 35 rows (slice 6, gap 2), C 540 high -> 54 rows (slice 7, gap 3).
+    # D and G 256 high -> 32 rows (slice 6, gap 2; G 16 each way), C 520 high -> 52 rows (slice 7, gap 3). The boxes end at
+    # y 800 (D, G, C): with the 4 px shift at most 804, then at least 32 px of free space above the progress bar (836).
     LOOK_PITCH = {"D": 8, "G": 8, "C": 10}
     LAYOUTS = {
         "D": {"cover": (80, 60, 460, 24), "x": 580, "w": 1240, "kicker": 66, "title": 108, "title_h": 76, "aa": 194, "row": 282,
-              "spec": (80, 540, 1760, 280), "spec_style": 2},
+              "spec": (80, 544, 1760, 256), "spec_style": 2},
         "C": {"cover": (60, 60, 720, 28), "x": 820, "w": 1020, "kicker": 0, "title": 60, "title_h": 70, "aa": 140, "row": 232,
-              "spec": (820, 280, 1020, 540), "spec_style": 2},
+              "spec": (820, 280, 1020, 520), "spec_style": 2},
     }
     LAYOUTS["G"] = dict(LAYOUTS["D"], spec_style=3)          # D with the bars mirrored around a centre line
     look = None                               # loaded from DATA_DIR/tv-spectrum-style on first use
