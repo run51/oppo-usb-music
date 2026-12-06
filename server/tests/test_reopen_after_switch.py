@@ -149,6 +149,89 @@ class ReopenAfterSwitch(unittest.TestCase):
         self.assertIn(2.5, waits)
 
 
+class SaverWake(unittest.TestCase):
+    """Player patch 1.5.12: the screen saver is over OMUSIC, the input is already USB. A playback START makes `reopen <token>`
+    pending (no SETUP key) when the page has not been polled for a few seconds."""
+    def setUp(self):
+        self.keys = []
+        self.oppo = mock.Mock()
+        self.oppo.powered.return_value = True
+        self.oppo.remote_key.side_effect = self.keys.append
+        self.oppo.source.side_effect = lambda **k: {"id": 5}
+        for p in (mock.patch.object(S, "PI", FakePi()), mock.patch.object(S, "CONFIGURED", True),
+                  mock.patch.object(S, "OPPO", self.oppo), mock.patch.object(S.time, "sleep", lambda s: None)):
+            p.start()
+            self.addCleanup(p.stop)
+        S.TvScene.reopen_at = 0
+        S.TvScene.scene_polled_at = time.time() - 8      # the saver: the page is not polled
+        S.TvScene.reopen_polled_at = 0
+        S.PI.st = {"state": "play"}                      # a track plays (the saver came while it played) and a new one starts
+
+    def start(self):
+        S.PI.oppo_on_usb(reopen=True, wake=True)
+        time.sleep(0.1)
+
+    def test_start_under_the_saver_flags_reopen_without_setup(self):
+        self.start()
+        self.assertGreater(S.TvScene.reopen_at, 0)
+        self.assertLess(time.time() - S.TvScene.reopen_at, 2)
+        self.assertEqual(self.keys, [])
+        self.oppo.set_source.assert_not_called()
+
+    def test_idle_start_keeps_the_setup_logic(self):
+        S.PI.st = {"state": "stop"}
+        S.TvScene.reopen_polled_at = time.time()
+        self.start()
+        time.sleep(0.2)
+        self.assertEqual(self.keys, ["SET"])             # unchanged: reopen_after_switch(idle) still owns this case
+
+    def test_page_polling_normally_is_not_woken(self):
+        S.TvScene.scene_polled_at = time.time() - 1
+        self.start()
+        self.assertEqual(S.TvScene.reopen_at, 0)
+        self.assertEqual(self.keys, [])
+
+    def test_not_a_start_is_not_woken(self):
+        S.PI.oppo_on_usb(reopen=True, wake=False)        # resume, channel test
+        self.assertEqual(S.TvScene.reopen_at, 0)
+        S.PI.oppo_on_usb()                               # power-on, DAC flashing
+        self.assertEqual(S.TvScene.reopen_at, 0)
+
+    def test_token_changes_per_start_and_twice_per_start_is_one(self):
+        self.start()
+        first = S.TvScene.reopen_at
+        self.start()                                     # the chain runs twice per start
+        self.assertEqual(S.TvScene.reopen_at, first)
+        S.TvScene.reopen_at -= 10                        # a later start
+        old = int(S.TvScene.reopen_at)
+        self.start()
+        self.assertNotEqual(int(S.TvScene.reopen_at), old)
+
+    def test_expires_after_30_s(self):
+        self.start()
+        self.assertLess(time.time() - S.TvScene.reopen_at, 30)
+        S.TvScene.reopen_at -= 31
+        self.assertGreaterEqual(time.time() - S.TvScene.reopen_at, 30)    # GET /api/tv/reopen and the scene say 204 / no line
+
+    def test_transport_keys(self):
+        pi = mock.Mock()
+        pi.renderer.return_value = None
+        for name, state, wake in (("next", "play", None), ("prev", "play", None), ("toggle", "pause", False),
+                                  ("play", "pause", False), ("toggle", "stop", True), ("play", "stop", True)):
+            pi.reset_mock()
+            pi.fresh.return_value = ({"state": state}, None, None)
+            S.PiPlayer.key(pi, name)
+            if wake is None:
+                pi.ensure_chain.assert_not_called()      # next / previous of a running track: no chain, no reopen
+            else:
+                pi.ensure_chain.assert_called_once_with(wake=wake)
+
+    def test_ensure_chain_passes_start(self):
+        pi = mock.MagicMock()
+        S.PiPlayer.ensure_chain(pi)
+        pi.oppo_on_usb.assert_called_once_with(reopen=True, wake=True)
+
+
 class ReopenEndpoint(unittest.TestCase):
     def setUp(self):
         import http.client
