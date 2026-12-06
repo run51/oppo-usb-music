@@ -2893,7 +2893,8 @@ class TvScene:
                 "albums_t": "Albums sur Tidal", "keys": "Lecture/pause, morceau suivant/précédent : partout",
                 "quit_playing": "Accueil : quitter (arrête la musique)", "oppo_setup": "Réglages de l'OPPO",
                 "h_rows": "OK : ouvrir", "h_library": "OK : ouvrir · en fin de rangée, flèche droite : lettres A–Z",
-                "h_album": "OK : lire · Retour : revenir", "player": "Lecture", "spectrum": "Look", "h_player": "Gauche/droite : piste précédente/suivante · Jaune : look · Retour : revenir", "h_artist": "OK : lire, ouvrir · Retour : revenir",
+                "h_album": "OK : lire · Retour : revenir", "player": "Lecture", "nospec_dsd": "DSD : pas d'analyse du spectre", "nospec_down": "Analyse du spectre indisponible",
+                "spectrum": "Look", "h_player": "Gauche/droite : piste précédente/suivante · Jaune : look · Retour : revenir", "h_artist": "OK : lire, ouvrir · Retour : revenir",
                 "h_radios": "OK : écouter", "h_search": "OK : taper · flèche droite : résultats"},
          "en": {"home": "Home", "library": "Library", "tidal": "Tidal", "radios": "Radios", "search": "Search",
                 "recent": "Recently played", "added": "Recently added", "mch": "Multichannel 5.1 / 7.1", "sacd": "SACD",
@@ -2916,7 +2917,8 @@ class TvScene:
                 "albums_t": "Albums on Tidal", "keys": "Play/pause, next/previous track: anywhere",
                 "quit_playing": "Home: leave (stops the music)", "oppo_setup": "OPPO settings",
                 "h_rows": "OK: open", "h_library": "OK: open · at the end of a row, right: letters A–Z",
-                "h_album": "OK: play · Return: back", "player": "Player", "spectrum": "Look", "h_player": "Left/right: previous/next track · Yellow: look · Return: back", "h_artist": "OK: play, open · Return: back",
+                "h_album": "OK: play · Return: back", "player": "Player", "nospec_dsd": "DSD: no spectrum analysis", "nospec_down": "Spectrum analysis unavailable",
+                "spectrum": "Look", "h_player": "Left/right: previous/next track · Yellow: look · Return: back", "h_artist": "OK: play, open · Return: back",
                 "h_radios": "OK: listen", "h_search": "OK: type · right: results"}}
     KEYS = list("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") + ["␣", "⌫"]
     AZ = list("#ABCDEFGHIJKLMNOPQRSTUVWXYZ")
@@ -3768,10 +3770,14 @@ class TvScene:
         # the spectrum's box: bars of the cover's accent colour (the default until it is known)
         n, sty = cls.LOOK_BARS[cls.look if cls.look in cls.LAYOUTS else "D"], lk["spec_style"]
         bx, by, bw, bh = lk["spec"]
-        colour = TvImages.accent(key) or cls.ACCENT
-        cv.lines.append("spectrum %d %d %d %d %d %s %d" % (bx, by, bw, bh, n, colour, sty))
-        if sty == 3:        # mirrored bars: the patch leaves the axis' gap but draws no line; 3 px, translucent, the bars' colour
-            cv.box(bx, by + bh // 2 - 1, bw, 3, "4d" + colour)
+        mode = cls.spectrum_state(dsd)
+        if mode == "bars":
+            colour = TvImages.accent(key) or cls.ACCENT
+            cv.lines.append("spectrum %d %d %d %d %d %s %d" % (bx, by, bw, bh, n, colour, sty))
+            if sty == 3:    # mirrored bars: the patch leaves the axis' gap but draws no line; 3 px, translucent, the bars' colour
+                cv.box(bx, by + bh // 2 - 1, bw, 3, "4d" + colour)
+        elif mode in ("dsd", "down"):     # no line, no empty box: a plain sentence where the bars would be ("off": nothing)
+            cv.text(bx + bw // 2, by + bh // 2, t["nospec_dsd" if mode == "dsd" else "nospec_down"], 30, (255, 255, 255, 140), 600, anchor="mm")
         # the progress (the player moves the bar and the two times itself: scene line "time")
         if st.get("duration"):
             cv.rr(80, 836, 1760, 10, 5, (255, 255, 255, 56))
@@ -3817,17 +3823,23 @@ class TvScene:
     # cover (x, y, size, radius); texts x / width; y of the kicker, title (+ height), artist line; y of the tags / mode row's
     # centre; spectrum box and bars; the patch's style (2 segmented, 3 mirrored segmented).
     ACCENT = "9ccaff"
+
+    @staticmethod
+    def spectrum_state(dsd):
+        """What the spectrum area shows: "bars", "dsd" (a DSD stream that is not analysed), "down" (the analysis is
+        unavailable) or "off" (the feature is not on). The live feed replaces this (SpectrumFeed.scene_state)."""
+        return "dsd" if dsd else "bars"
     LOOKS = ("D", "C", "G")
     # No banner on the page: content starts at y 60 (the shift of up to 4 px stays inside). The patch draws rows of
     # pitch = h / 14 clamped to 8..20 px, bars in slots of w / bars less a gap of 3/20 of the slot, and accepts 4..24 bars
     # for its segmented styles (2, 3): the bar count of each look is this one constant, to tune after a try on the TV.
-    # The cost follows bars x rows: D and G 24 x 14 rows of 20 px, C 24 x 23 rows (box 460 px high, the former budget).
-    LOOK_BARS = {"D": 24, "C": 24, "G": 24}
+    # The cost follows bars x rows: D and G 22 x 14 rows of 20 px, C 20 x 27 rows of 20 px (540 cells).
+    LOOK_BARS = {"D": 22, "C": 20, "G": 22}
     LAYOUTS = {
         "D": {"cover": (80, 60, 460, 24), "x": 580, "w": 1240, "kicker": 66, "title": 108, "title_h": 76, "aa": 194, "row": 282,
               "spec": (80, 540, 1760, 280), "spec_style": 2},
         "C": {"cover": (60, 60, 720, 28), "x": 820, "w": 1020, "kicker": 0, "title": 60, "title_h": 70, "aa": 140, "row": 232,
-              "spec": (820, 360, 1020, 460), "spec_style": 2},
+              "spec": (820, 280, 1020, 540), "spec_style": 2},
     }
     LAYOUTS["G"] = dict(LAYOUTS["D"], spec_style=3)          # D with the bars mirrored around a centre line
     look = None                               # loaded from DATA_DIR/tv-spectrum-style on first use
