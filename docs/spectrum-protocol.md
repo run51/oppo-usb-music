@@ -43,9 +43,9 @@ bins (21.5 Hz each at the 2048-point FFT), so neighbouring low bars are interpol
 and before) accepts at most 24 bars in the segmented styles and, given more, does not draw the spectrum at all (the line is
 ignored; in look G the centre-line box would still be drawn alone).
 
-Segment pitch: the `spectrum` line ends with a pitch in px (`LOOK_PITCH`: D 8, G 8, C 10), e.g. `spectrum 80 540 1760 280 48 <colour> 2 8`.
+Segment pitch: the `spectrum` line ends with a pitch in px (`LOOK_PITCH`: D 8, G 8, C 10), e.g. `spectrum 80 544 1760 256 48 <colour> 2 8`.
 Patch **1.5.22 or newer** reads it: gap = round(2/7 x pitch) (at least 2 px), slice = the rest, rows = box height // pitch
-(D and G 35 rows of 6 + 2 px, C 54 rows of 7 + 3 px; G mirrored, centre gap 2 x (gap + 2) around the axis, which holds the
+(D and G 32 rows of 6 + 2 px, C 52 rows of 7 + 3 px; boxes end at y 800 to leave 32 px above the progress bar; G mirrored, centre gap 2 x (gap + 2) around the axis, which holds the
 3 px centre-line box). Patch 1.5.21 still draws the line (its `spec_parse` reads the style only and ignores a further field), but
 with its own thicker rule (pitch h / 14), so the blocks look as before; patch 1.5.20 and before is as described above
 (more than 24 bars: not drawn). Install the server and patch 1.5.22 together to get the thin blocks.
