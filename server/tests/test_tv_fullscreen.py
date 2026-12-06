@@ -63,6 +63,7 @@ class FullScreen(unittest.TestCase):
         for p in (mock.patch.object(S, "PI", self.pi), mock.patch.object(S, "LIB", Lib()),
                   mock.patch.object(S.TvScene, "act", lambda what, fn, *a: fn(*a)),
                   mock.patch.object(S.TvScene, "settle", lambda force=False: None),
+                  mock.patch.object(S.TvScene, "pixel_shift", staticmethod(lambda now: (0, 0))),   # (tested in test_tv_autofull)
                   mock.patch.object(S.TvScene, "sacd_areas", staticmethod(lambda page: {"mch": "5.1", "now": "mch"} if page["id"] == "a2" else None))):
             p.start()
             self.addCleanup(p.stop)
