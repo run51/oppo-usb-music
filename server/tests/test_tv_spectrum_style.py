@@ -62,7 +62,7 @@ class Looks(unittest.TestCase):
         return text, spec, item, txts
 
     def test_default_is_D_and_the_cycle_is_D_C_G(self):
-        self.assertEqual(self.lines("spectrum "), ["spectrum 80 540 1760 280 40 9ccaff 2"])
+        self.assertEqual(self.lines("spectrum "), ["spectrum 80 540 1760 280 48 9ccaff 2"])
         self.assertEqual(S.TvScene.look, "D")
         seen = []
         for _ in range(4):
@@ -91,9 +91,9 @@ class Looks(unittest.TestCase):
         self.assertEqual(S.TvScene.load_look(), "D")
 
     def test_spectrum_line_of_each_look(self):
-        self.assertIn("spectrum 80 540 1760 280 40 9ccaff 2", self.go("D"))
-        self.assertIn("spectrum 820 280 1020 540 30 9ccaff 2", self.go("C"))
-        self.assertIn("spectrum 80 540 1760 280 40 9ccaff 3", self.go("G"))     # mirrored segmented
+        self.assertIn("spectrum 80 540 1760 280 48 9ccaff 2", self.go("D"))
+        self.assertIn("spectrum 820 280 1020 540 40 9ccaff 2", self.go("C"))
+        self.assertIn("spectrum 80 540 1760 280 48 9ccaff 3", self.go("G"))     # mirrored segmented
 
     def test_look_G_has_its_centre_line_box(self):
         text = self.go("G")
@@ -155,9 +155,9 @@ class Looks(unittest.TestCase):
             cells[look] = (bars, rows, pitch, bars * rows)
             if lk["spec_style"] == 3:
                 self.assertEqual(h // 2 % pitch, 0)                              # whole rows each side of the axis
-        self.assertEqual(cells["D"], (40, 14, 20, 560))
-        self.assertEqual(cells["G"], (40, 14, 20, 560))
-        self.assertEqual(cells["C"], (30, 27, 20, 810))
+        self.assertEqual(cells["D"], (48, 14, 20, 672))
+        self.assertEqual(cells["G"], (48, 14, 20, 672))
+        self.assertEqual(cells["C"], (40, 27, 20, 1080))
         self.assertLessEqual(cells["C"][3], 48 * 27)
         self.assertLessEqual(cells["D"][3], 48 * 14)
 
@@ -168,6 +168,8 @@ class Looks(unittest.TestCase):
             self.assertTrue(4 <= n <= 48, look)                          # the segmented styles accept 4..48 bars (patch 1.5.21)
             slot = lk["spec"][2] / n
             self.assertGreaterEqual(slot, 8)                             # slots of at least 8 px
+            gap = max(2, min(12, round(slot * 3 / 20)))
+            self.assertGreaterEqual(slot - gap, 4, look)                 # a distinct bar of at least 4 px between two gaps
             self.assertIn("%d %s %d" % (n, "9ccaff", lk["spec_style"]), self.go(look))
             self.assertGreaterEqual(lk["spec"][3], 64)
         with mock.patch.dict(S.TvScene.LOOK_BARS, {"D": 16}):
@@ -194,7 +196,7 @@ class Looks(unittest.TestCase):
         self.pi.st["chain"]["pi"]["codec"] = "PCM"                                     # a PCM track starts: the bars are back
         S.TvScene.look = "G"
         text = self.scene()
-        self.assertIn("spectrum 80 540 1760 280 40 9ccaff 3", text)
+        self.assertIn("spectrum 80 540 1760 280 48 9ccaff 3", text)
         self.assertIn("box 0 80 679 1760 3 4d9ccaff", text)
 
     def test_feed_states_down_and_off(self):
@@ -270,10 +272,10 @@ class Looks(unittest.TestCase):
         self.assertEqual(keys["C"][1], (60, 60, 720, 28))
 
     def test_scene_carries_the_accent_colour(self):
-        self.assertIn("40 9ccaff 2", self.go("D"))
+        self.assertIn("48 9ccaff 2", self.go("D"))
         self.accent = "e8a050"
-        self.assertIn("spectrum 80 540 1760 280 40 e8a050 2", self.go("D"))
-        self.assertIn("spectrum 820 280 1020 540 30 e8a050 2", self.go("C"))
+        self.assertIn("spectrum 80 540 1760 280 48 e8a050 2", self.go("D"))
+        self.assertIn("spectrum 820 280 1020 540 40 e8a050 2", self.go("C"))
 
     def test_accent_from_pixels(self):
         f = S.TvImages.accent_from_pixels
@@ -308,8 +310,8 @@ class Looks(unittest.TestCase):
 
     def test_pixel_shift_keeps_the_look(self):
         with mock.patch.object(S.TvScene, "pixel_shift", staticmethod(lambda now: (4, -4))):
-            self.assertIn("spectrum 84 536 1760 280 40 9ccaff 2", self.go("D"))
-            self.assertIn("spectrum 824 276 1020 540 30 9ccaff 2", self.go("C"))
+            self.assertIn("spectrum 84 536 1760 280 48 9ccaff 2", self.go("D"))
+            self.assertIn("spectrum 824 276 1020 540 40 9ccaff 2", self.go("C"))
 
 
 if __name__ == "__main__":
