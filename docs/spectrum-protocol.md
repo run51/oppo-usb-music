@@ -12,13 +12,13 @@ server  --UDP datagrams, 25/s, port 47281-->  the player's patch (draws the bars
 
 * Destination: the player's address (the server's `oppo_host` setting), UDP port **47281** (fixed). The patch binds it
   with a non-blocking socket and drains it each tick (keep only the newest datagram; older ones are obsolete).
-* One datagram per frame, 25 per second while audio is analysed. All integers big endian. At most 56 bytes.
+* One datagram per frame, 25 per second while audio is analysed. All integers big endian. At most 58 bytes (the patch takes 14..58, so up to 48 bands; the server sends 40 today and the patch spreads them over the scene's bars: a bar shows the loudest of its bands when there are more bands than bars).
 
 | offset | size | field |
 |---|---|---|
 | 0 | 4 | magic, ASCII `OMSP` |
 | 4 | 4 | `seq` (u32), +1 for every datagram sent (frames and heartbeats alike), wraps at 2^32 |
-| 8 | 1 | `n`, number of bands (40 today; any 1..46 fits the size limit) |
+| 8 | 1 | `n`, number of bands (40 today; any 1..48 fits the size limit) |
 | 9 | 1 | `flags`: bit0 = audio flowing; other bits 0 (ignore unknown bits) |
 | 10 | n | levels, one byte per band, low to high frequency (40 Hz .. 16 kHz, log spaced), 0..255 |
 

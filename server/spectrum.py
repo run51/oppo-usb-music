@@ -24,7 +24,7 @@ FLAG_ACTIVE, FLAG_RESYNC = 1, 2                # audio is flowing / frames befor
 UDP_MAGIC = b"OMSP"
 UDP_HEAD = struct.Struct(">4sIBB")
 UDP_FLAG_AUDIO = 1
-UDP_MAX = 56                                    # whole datagram, bytes: at most 56 - 10 = 46 bands
+UDP_MAX = 58                                    # whole datagram, bytes (the patch takes 14..58): at most 58 - 10 = 48 bands
 
 # Pi forwarder stream header (docs/spectrum-protocol.md): magic, rate u32 BE, channels u8, bits u8, 2 zero bytes
 FWD_MAGIC = b"SPF1"

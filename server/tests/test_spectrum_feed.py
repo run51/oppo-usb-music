@@ -104,11 +104,11 @@ class Feed(unittest.TestCase):
         self.assertEqual(blob[9], 1)
         self.assertEqual(spectrum.decode_udp(spectrum.encode_udp(1, bytes(40), False))[1], False)
         with self.assertRaises(ValueError):
-            spectrum.encode_udp(1, bytes(47))          # 10 + 47 > 56
+            spectrum.encode_udp(1, bytes(49))          # 10 + 49 > 58
         for bad in (b"", b"OMSP", blob[:-1], b"XXXX" + blob[4:]):
             with self.assertRaises(ValueError):
                 spectrum.decode_udp(bad)
-        self.assertLessEqual(len(blob), 56)
+        self.assertLessEqual(len(blob), 58)
 
     def test_nothing_sent_without_a_consumer(self):
         f = self.make()
