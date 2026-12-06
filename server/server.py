@@ -3663,6 +3663,8 @@ class TvScene:
                 cv.rr(x, 520, w, 56, 28, (255, 255, 255, 38))
             cv.text(x + w // 2, 548, label, 28, cls.WHITE if on else (255, 255, 255, 150), 600, anchor="mm")
             x += w + 12
+        # the spectrum's box (test: a patched player with its flag file draws fake level bars; others ignore the line)
+        cv.lines.append("spectrum 720 600 1120 216 40 9ccaff")
         # the progress (the player moves the bar and the two times itself: scene line "time")
         if st.get("duration"):
             cv.rr(80, 836, 1760, 10, 5, (255, 255, 255, 56))
