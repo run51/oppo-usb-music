@@ -2655,6 +2655,26 @@ class TvImages:
                 elif kind == "poly":
                     _, pts, colour, width = sh
                     dt.line([tuple(p) for p in pts] + [tuple(pts[0])], fill=tuple(colour), width=width)
+                elif kind == "pic" and src and stamp:      # the playing cover, rounded, with a soft shadow (full-screen player)
+                    _, x, y, size, r = sh
+                    try:
+                        with Image.open(src) as im:
+                            if key[:1] == "r":                 # a radio's logo: whole, on a light tile
+                                logo = im.convert("RGBA")
+                                logo.thumbnail((int(size * 0.84),) * 2, Image.LANCZOS)
+                                pic = Image.new("RGBA", (size, size), (242, 242, 242, 255))
+                                pic.alpha_composite(logo, ((size - logo.width) // 2, (size - logo.height) // 2))
+                                pic = pic.convert("RGB")
+                            else:
+                                pic = image_ops.fit(im.convert("RGB"), (size, size), method=Image.LANCZOS)
+                        shadow = Image.new("RGBA", (size + 160, size + 200), (0, 0, 0, 0))
+                        image_draw.Draw(shadow).rounded_rectangle((80, 110, 80 + size, 110 + size), radius=r, fill=(0, 0, 0, 175))
+                        base.alpha_composite(shadow.filter(image_filter.GaussianBlur(26)), (x - 80, y - 50))
+                        mask = Image.new("L", (size * 3, size * 3), 0)
+                        image_draw.Draw(mask).rounded_rectangle((0, 0, size * 3 - 1, size * 3 - 1), radius=r * 3, fill=255)
+                        base.paste(pic.convert("RGBA"), (x, y), mask.resize((size, size), Image.LANCZOS))
+                    except Exception:                      # noqa: BLE001 - a picture Pillow cannot read: no cover
+                        pass
                 elif kind == "txt":
                     _, x, y, text, size, colour, weight, mono, anchor = sh
                     dt.text((x, y), text, font=cls.font(size, weight, mono), fill=tuple(colour), anchor=anchor)
@@ -2753,15 +2773,15 @@ class TvCanvas:
             self.item(x, y, w, 46, "%s-%d" % (prefix, i), "f")
             x += w + 12
 
-    def pills(self, x, y, pills):
+    def pills(self, x, y, pills, size=18, h=38):
         """Format pills drawn in: (text, style) with style "" | "hr" (yellow) | "ok" (green)."""
         colours = {"": ((169, 208, 232, 115), (207, 230, 245, 255)), "hr": ((255, 214, 102, 140), (255, 227, 154, 255)),
                    "ok": ((127, 227, 160, 140), (159, 240, 184, 255))}
         for text, style in pills:
-            w = 28 + TvImages.measure(text, 18, mono=True)
+            w = 28 + TvImages.measure(text, size, mono=True)
             line, colour = colours.get(style, colours[""])
-            self.rr(x, y, w, 38, 8, (18, 22, 30, 150), line, 2)
-            self.text(x + w // 2, y + 19, text, 18, colour, mono=True, anchor="mm")
+            self.rr(x, y, w, h, 8, (18, 22, 30, 150), line, 2)
+            self.text(x + w // 2, y + h // 2, text, size, colour, mono=True, anchor="mm")
             x += w + 12
         return x
 
@@ -2806,7 +2826,7 @@ class TvScene:
                 "albums_t": "Albums sur Tidal", "keys": "Lecture/pause, morceau suivant/précédent : partout",
                 "quit_playing": "Accueil : quitter (arrête la musique)", "oppo_setup": "Réglages de l'OPPO",
                 "h_rows": "OK : ouvrir", "h_library": "OK : ouvrir · en fin de rangée, flèche droite : lettres A–Z",
-                "h_album": "OK : lire · Retour : revenir", "h_artist": "OK : lire, ouvrir · Retour : revenir",
+                "h_album": "OK : lire · Retour : revenir", "player": "Lecture", "h_player": "Gauche/droite : piste précédente/suivante · Retour : revenir", "h_artist": "OK : lire, ouvrir · Retour : revenir",
                 "h_radios": "OK : écouter", "h_search": "OK : taper · flèche droite : résultats"},
          "en": {"home": "Home", "library": "Library", "tidal": "Tidal", "radios": "Radios", "search": "Search",
                 "recent": "Recently played", "added": "Recently added", "mch": "Multichannel 5.1 / 7.1", "sacd": "SACD",
@@ -2829,7 +2849,7 @@ class TvScene:
                 "albums_t": "Albums on Tidal", "keys": "Play/pause, next/previous track: anywhere",
                 "quit_playing": "Home: leave (stops the music)", "oppo_setup": "OPPO settings",
                 "h_rows": "OK: open", "h_library": "OK: open · at the end of a row, right: letters A–Z",
-                "h_album": "OK: play · Return: back", "h_artist": "OK: play, open · Return: back",
+                "h_album": "OK: play · Return: back", "player": "Player", "h_player": "Left/right: previous/next track · Return: back", "h_artist": "OK: play, open · Return: back",
                 "h_radios": "OK: listen", "h_search": "OK: type · right: results"}}
     KEYS = list("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") + ["␣", "⌫"]
     AZ = list("#ABCDEFGHIJKLMNOPQRSTUVWXYZ")
@@ -3122,8 +3142,13 @@ class TvScene:
         st = PI.status() if PI else {}
         playing = st.get("state") in ("PLAY", "PAUSE")
         now_album = LIB.album((st.get("album") or {}).get("id") or "") if playing else None
+        if s["stack"] and s["stack"][-1]["t"] == "player" and not playing:     # the music stopped: the full-screen page has nothing to show
+            s["focus"] = s["stack"].pop().get("from")
+            cls.kick += 1
         page = s["stack"][-1] if s["stack"] else None
         sec = s["section"]
+        if page and page["t"] == "player":
+            return cls.assemble(cls.player_page(cv, st, now_album, t), sec, page, st, playing, cv)
 
         # glass panels and the top bar
         cv.rr(40, 30, 1840, 100, 50, (255, 255, 255, 20), (255, 255, 255, 34))
@@ -3183,8 +3208,13 @@ class TvScene:
         cls.now_panel(cv, st, now_album, t)
         cls.chain(cv, st, t)
         cls.hints(cv, t, t[hint] + (("   ·   " + t["quit_playing"]) if playing else ""))
-        cv.lines.insert(0, "img 0 0 0 1920 1080 %s" % cv.background(bg_key))
+        return cls.assemble(bg_key, sec, page, st, playing, cv)
 
+    @classmethod
+    def assemble(cls, bg_key, sec, page, st, playing, cv):
+        """The scene text of a laid-out canvas: header, images, items, the focus, the clock; and its version."""
+        s = cls.state
+        cv.lines.insert(0, "img 0 0 0 1920 1080 %s" % cv.background(bg_key))
         names = [i.split()[5] for i in cv.items]          # "item x y w h name [style]"
         focus = s.get("focus")
         if focus not in names:              # an arrow went past the end, or the list changed: the cursor's item
@@ -3483,6 +3513,7 @@ class TvScene:
         cv.txt(1610, 322, 250, 36, "s1", "a0ffffff", (album or {}).get("title") or info.get("album") or "")
         cv.txt(1610, 366, 250, 36, "s1", "ffcfe6f5", st.get("signal") or "")
         cv.txt(1610, 404, 250, 40, "d1", "ffffffff", t["play"] if st.get("state") == "PLAY" else t["pause"])
+        cv.item(1356, 168, 508, 360, "now-card", "f")      # OK: the full-screen player
         if st.get("duration"):
             cv.rr(1370, 469, 480, 10, 5, (255, 255, 255, 56))        # the track, its moving part with round ends
             cv.box(1370, 469, 480, 10, "ffffffff", "bar", 5)
@@ -3500,18 +3531,27 @@ class TvScene:
             cv.txt(1370, 590 + k * 50, 480, 44, "s1", "d0ffffff", (it.get("title") or "") + ("   %d:%02d" % (int(d) // 60, int(d) % 60) if d else ""))
 
     @classmethod
-    def chain(cls, cv, st, t):
+    def rate_txt(cls, hz, dsd=False):
+        if not hz:
+            return ""
+        if dsd or hz >= 2822400:
+            return "DSD%d" % round(hz / 44100)
+        return ("%g kHz" % (hz / 1000)).replace(".", ",") if cls.lang == "fr" else "%g kHz" % (hz / 1000)
+
+    @classmethod
+    def chain_values(cls, st, t, compact=False):
+        """The signal chain's five (caption, value) chips and the verdict ("native", "converted", or something else).
+        compact: a shorter source (the full-screen page's capsules are narrower)."""
         ch = st.get("chain") or {}
         pi, dac = ch.get("pi") or {}, ch.get("dac") or {}
-
-        def rate(hz, dsd=False):
-            if not hz:
-                return ""
-            if dsd or hz >= 2822400:
-                return "DSD%d" % round(hz / 44100)
-            return ("%g kHz" % (hz / 1000)).replace(".", ",") if cls.lang == "fr" else "%g kHz" % (hz / 1000)
+        rate = cls.rate_txt
         dsd = (pi.get("codec") or "").upper() == "DSD"
-        src = " ".join(x for x in (pi.get("file") or "", ("%s bits" % pi["bits"]) if pi.get("bits") else "", rate(pi.get("rate"), dsd), pi.get("channels") or "") if x)
+        if compact:
+            fmt = ("%s/%s" % (pi["bits"], ("%g" % (pi["rate"] / 1000)).replace(".", ",") if cls.lang == "fr" else "%g" % (pi["rate"] / 1000))) \
+                if pi.get("bits") and pi.get("rate") and not dsd else rate(pi.get("rate"), dsd)
+            src = " ".join(x for x in (pi.get("file") or "", fmt, pi.get("channels") if dsd else "") if x)
+        else:
+            src = " ".join(x for x in (pi.get("file") or "", ("%s bits" % pi["bits"]) if pi.get("bits") else "", rate(pi.get("rate"), dsd), pi.get("channels") or "") if x)
         chs = pi.get("channels") or ""                  # the stream the USB player sends carries these channels
         usb = " ".join(x for x in ((pi.get("via") or "MPD") + " · " + (pi.get("codec") or ""), chs) if x) if pi else ""   # via: a renderer (AirPlay, Roon…)
         # what the DAC's USB receiver takes: its own DSD name (DSD64, DSD128…), as the web page shows it, else PCM and the rate
@@ -3529,6 +3569,11 @@ class TvScene:
         vol = st.get("volume") or {}
         amp = ("Denon %s dB" % ("%g" % vol["volume"]).replace("-", "−")) if vol.get("control") == "denon" and vol.get("volume") is not None else ""
         chips = [(t["source"], src), (t["usb"], usb), (t["dac_usb"], dmode or "3.40"), (t["dac"], "ES9038PRO 7.1"), (t["amp"], amp)]
+        return chips, ch.get("verdict")
+
+    @classmethod
+    def chain(cls, cv, st, t):
+        chips, verdict = cls.chain_values(st, t)
         cv.shapes.append(("line", 80, 996, 1840, 996, (169, 208, 232, 110), 2))
         for k, (cap, val) in enumerate(chips):
             x = 80 + k * 332
@@ -3536,7 +3581,6 @@ class TvScene:
             cv.shapes.append(("dot", x + 33, 996, 13, (169, 208, 232, 255)))
             cv.text(x + 62, 976, cap, 15, (169, 208, 232, 220), mono=True)
             cv.txt(x + 60, 990, 236, 34, "d0", "ffffffff", val or "–")
-        verdict = ch.get("verdict")
         if verdict in ("native", "converted"):          # a pill drawn in: green native, orange converted
             line, colour = ((127, 227, 160), (159, 240, 184)) if verdict == "native" else ((255, 176, 96), (255, 200, 140))
             label = t[verdict].lstrip("● ")
@@ -3544,6 +3588,103 @@ class TvScene:
             cv.rr(1860 - w, 977, w, 38, 19, line + (40,), line + (155,), 2)
             cv.shapes.append(("dot", 1860 - w + 20, 996, 5, line + (255,)))
             cv.text(1860 - w + 34, 997, label, 16, colour + (255,), mono=True)
+
+    @classmethod
+    def player_page(cls, cv, st, album, t):
+        """The full-screen player (variant "sober": the cover, the track, its format, the progress and the signal chain
+        as linked capsules). Opened by OK on the Now playing card, left by Return. Returns the background key (the cover:
+        it is blurred behind, and drawn into the background itself with round corners)."""
+        lang = cls.lang
+        info = st.get("info") or {}
+        ch = st.get("chain") or {}
+        pi = ch.get("pi") or {}
+        album = album or {}
+        key, shape = cls.now_key(st, album)
+        # the top bar: the tabs are not here (nothing to focus), the current one is "Player"
+        cv.rr(40, 30, 1840, 100, 50, (255, 255, 255, 20), (255, 255, 255, 34))
+        cv.text(80, 80, "OPPO Music", 40, cls.WHITE, 800)
+        x = 360
+        for k in ("home", "library", "tidal", "radios", "search"):
+            w = 48 + TvImages.measure(t[k], 32)
+            cv.text(x + w // 2, 80, t[k], 32, (255, 255, 255, 150), 700, anchor="mm")
+            x += w + 20
+        w = 48 + TvImages.measure(t["player"], 32)
+        cv.rr(x, 52, w, 56, 28, (255, 255, 255, 40))
+        cv.text(x + w // 2, 80, t["player"], 32, cls.WHITE, 700, anchor="mm")
+        # the cover, large and rounded (a plain box when the track has none)
+        if key:
+            cv.shapes.append(("pic", 80, 190, 560, 26))
+        else:
+            cv.rr(80, 190, 560, 560, 26, (255, 255, 255, 38))
+        # the track
+        kicker = t["now"] + (" · %s %s / %s" % (t["track"], st["track"], st["tracks"]) if st.get("track") and st.get("tracks") else "")
+        cv.txt(720, 176, 1130, 40, "s2", "ff9ccaff", kicker)
+        cv.txt(720, 222, 1130, 90, "b2", "ffffffff", st.get("title") or info.get("title") or "")
+        cv.txt(720, 318, 1130, 56, "d1", "f0ffffff", album.get("artist") or info.get("artist") or "")
+        cv.txt(720, 378, 1130, 46, "s2", "a8ffffff", album.get("title") or info.get("album") or "")
+        # the format's tags
+        dsd = (pi.get("codec") or "").upper() == "DSD"
+        fmt = album.get("format") if album.get("format") in ("SACD", "DSD") else (pi.get("file") or album.get("format") or "")
+        tags = [(fmt.upper(), "")] if fmt else []
+        chs = pi.get("channels") or ""
+        if chs and chs not in ("2.0", "mono"):
+            tags.append((chs, "ok"))
+        if dsd:
+            tags.append((cls.rate_txt(pi.get("rate"), True), ""))
+        else:
+            if pi.get("bits"):
+                tags.append(("%s BIT" % pi["bits"], ""))
+            if pi.get("rate"):
+                tags.append((cls.rate_txt(pi["rate"]).upper(), ""))
+        if album.get("hires"):
+            tags.append(("HI-RES", "hr"))
+        if album.get("dr"):
+            tags.append(("DR %s" % album["dr"], ""))
+        if tags:
+            cv.pills(720, 448, [x for x in tags if x[0]], 22, 48)
+        # the mode: both areas of a hybrid disc (the one that plays lit), else the stream's own layout
+        areas = cls.sacd_areas({"kind": "lib", "id": album["id"]}) if album.get("id") and album.get("discs") else None
+        if areas:
+            modes = [(t["area_mch"] % areas["mch"], areas["now"] == "mch"), (t["area_st"], areas["now"] != "mch")]
+        elif chs:
+            modes = [((t["area_st"] if chs in ("2.0", "mono") else t["area_mch"] % chs), True)]
+        else:
+            modes = []
+        x = 720
+        for label, on in modes:
+            w = 52 + TvImages.measure(label, 28, 600)
+            if on:
+                cv.rr(x, 520, w, 56, 28, (255, 255, 255, 38))
+            cv.text(x + w // 2, 548, label, 28, cls.WHITE if on else (255, 255, 255, 150), 600, anchor="mm")
+            x += w + 12
+        # the progress (the player moves the bar and the two times itself: scene line "time")
+        if st.get("duration"):
+            cv.rr(80, 836, 1760, 10, 5, (255, 255, 255, 56))
+            cv.box(80, 836, 1760, 10, "ffffffff", "bar", 5)
+            cv.txt(80, 856, 400, 40, "s2", "ffffffff", "{e}")
+            cv.txt(1440, 856, 400, 40, "s2", "ffffffff", "{r}", "r")
+        # the signal chain: five linked capsules, then the verdict
+        chips, verdict = cls.chain_values(st, t, compact=True)
+        label = t[verdict].lstrip("● ") if verdict in ("native", "converted") else ""
+        wb = 58 + TvImages.measure(label, 20, mono=True) if label else 0
+        pw = (1760 - (wb + 18 if wb else 0) - 4 * 26) // 5
+        for k, (cap, val) in enumerate(chips):
+            x = 80 + k * (pw + 26)
+            if k:
+                cv.shapes.append(("line", x - 26, 962, x, 962, (255, 255, 255, 70), 2))
+            cv.rr(x, 924, pw, 76, 38, (18, 22, 30, 200), (255, 255, 255, 60), 2)
+            cv.shapes.append(("dot", x + 38, 962, 14, (156, 202, 255, 255)))
+            cv.text(x + 68, 946, cap, 15, (255, 255, 255, 160), mono=True)
+            cv.txt(x + 66, 956, pw - 84, 36, "d0", "ffffffff", val or "–")
+        if label:
+            line, colour = ((127, 227, 160), (159, 240, 184)) if verdict == "native" else ((255, 176, 96), (255, 200, 140))
+            x = 1840 - wb
+            cv.rr(x, 934, wb, 56, 28, line + (36,), line + (170,), 2)
+            cv.shapes.append(("dot", x + 28, 962, 6, line + (255,)))
+            cv.text(x + 46, 963, label, 20, colour + (255,), mono=True)
+        cv.item(80, 190, 560, 560, "fs", "n")                   # the page's only item: it takes the focus, shows nothing
+        cls.hints(cv, t, t["h_player"])
+        return key or ""
 
     @classmethod
     def hints(cls, cv, t, hint):
@@ -3717,6 +3858,15 @@ class TvScene:
             return
         if key == "ok" and item.startswith("tab-"):
             s.update(section=cls.TABS[int(item[4:])], stack=[], focus=None)
+            return
+        if page and page["t"] == "player":                 # the full-screen player: left / right change the track
+            if key in ("left", "right") and PI:
+                cls.act("key", PI.key, "prev" if key == "left" else "next")
+            return
+        if key == "ok" and item == "now-card" and PI and PI.status().get("state") in ("PLAY", "PAUSE"):
+            s["stack"].append({"t": "player", "from": item})   # OK on the Now playing card: the full-screen player
+            s["focus"] = "fs"
+            del s["stack"][:-6]
             return
         if key in ("up", "down", "left", "right"):
             return cls.edge(key, item, page)
