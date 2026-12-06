@@ -106,6 +106,7 @@ class Style(unittest.TestCase):
             self.assertIsNone(S.TvImages.background_crop("k", "t", (1900, 0, 560, 560)))
 
     def png(self):
+        os.makedirs(S.TvImages.DIR, exist_ok=True)
         path = os.path.join(S.TvImages.DIR, "test-bg.jpg")
         S.Thumbs.PIL.new("RGB", (1920, 1080), (10, 20, 30)).save(path, "JPEG")
         return path
