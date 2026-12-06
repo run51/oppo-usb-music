@@ -140,9 +140,17 @@ final class RemoteClient {
     private static final java.util.Map<String, String> lastError = new java.util.concurrent.ConcurrentHashMap<>();
 
     /** The outcome of an attempt at an address (null: it worked), kept for the diagnostic. */
-    private static void note(String ep, String error) {
+    private static void note(String ep, String error) { note(ep, -1, error); }
+
+    private static final java.util.Map<String, String> lastAttempt = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** The outcome and the duration (ms, -1 unknown) of an attempt at an address; the duration leads so that the clipped message keeps it. */
+    private static void note(String ep, long ms, String error) {
         if (ep == null) return;
-        if (error == null) lastError.remove(ep); else lastError.put(ep, error.length() > 80 ? error.substring(0, 80) : error);
+        String took = ms >= 0 ? ms + " ms " : "";
+        if (error == null) lastError.remove(ep);
+        else { String t = took + error; lastError.put(ep, t.length() > 120 ? t.substring(0, 120) : t); }
+        lastAttempt.put(ep, (error == null ? "ok" : "failed") + (ms >= 0 ? " " + ms + " ms" : "") + " at " + java.text.DateFormat.getTimeInstance().format(new java.util.Date()));
     }
 
     private static String errorOf(Throwable e) {
@@ -160,7 +168,8 @@ final class RemoteClient {
                 .put("missing", st == PairingState.INCOMPLETE ? PairingState.missing(p.getString("cert", null), p.getString("pin", null), p.getString("lan", null), keyPresent(p)) : "")
                 .put("endpoints", new JSONObject().put("lan", p.getString("lan", null)).put("wan", p.getString("wan", null)).put("wan6", p.getString("wan6", null)))
                 .put("winner", winner == null ? JSONObject.NULL : winner + " (" + chooser.endpoints().kind(winner) + ")")
-                .put("errors", errs);
+                .put("errors", errs)
+                .put("attempts", new JSONObject(new java.util.HashMap<String, String>(lastAttempt)));
     }
 
     /** The address a hello can reach the Internet at is known (wan or wan6): without one, away from home, nothing can work yet. */
@@ -176,7 +185,7 @@ final class RemoteClient {
         drop();
         RemoteProxy.clear(c);
         PlayedLog.clear(c);                                           // nothing of this server's history stays on the phone
-        FavoriteLog.FAVORITES.clear(c); FavoriteLog.LATER.clear(c);
+        FavoriteLog.FAVORITES.clear(c); FavoriteLog.LATER.clear(c); FavoriteLog.SMART_HOME.clear(c); AutoLibrary.forget(c);
     }
 
     private static void deleteKey(String alias) {
@@ -247,7 +256,7 @@ final class RemoteClient {
             drop();
             RemoteProxy.clear(c);                                       // nothing cached from another server
             PlayedLog.clear(c);
-            FavoriteLog.FAVORITES.clear(c); FavoriteLog.LATER.clear(c);
+            FavoriteLog.FAVORITES.clear(c); FavoriteLog.LATER.clear(c); FavoriteLog.SMART_HOME.clear(c); AutoLibrary.forget(c);
             return name;
         } catch (Exception e) {
             deleteKey(alias);                                           // the previous pairing, if any, is untouched
@@ -295,9 +304,17 @@ final class RemoteClient {
         try {
             String lan = prefs(c).getString("lan", null);
             if (lan == null) return false;
-            boolean ok = probe(c, session(c), lan, ms);
-            note(lan, ok ? null : "no_hello");
-            return ok;
+            long t0 = SystemClock.elapsedRealtime();
+            try {
+                boolean ok = probe(c, session(c), lan, ms);
+                note(lan, SystemClock.elapsedRealtime() - t0, ok ? null : "no_hello");
+                if (!ok) Diag.record("LAN hello failed: no 200 answer after " + (SystemClock.elapsedRealtime() - t0) + " ms (budget " + ms + ")");
+                return ok;
+            } catch (Exception e) {
+                note(lan, SystemClock.elapsedRealtime() - t0, errorOf(e));
+                Diag.record("LAN hello failed after " + (SystemClock.elapsedRealtime() - t0) + " ms (budget " + ms + "): " + errorOf(e));
+                return false;
+            }
         } catch (Exception e) {
             note(prefs(c).getString("lan", null), errorOf(e));
             return false;
@@ -318,7 +335,7 @@ final class RemoteClient {
     private static final ExecutorService RACERS = Executors.newCachedThreadPool(new java.util.concurrent.ThreadFactory() {
         public Thread newThread(Runnable r) { Thread t = new Thread(r, "endpoint-race"); t.setDaemon(true); return t; }
     });
-    private static long raceFailedAt;
+    private static volatile long raceFailedAt;
 
     private static synchronized void drop() {
         session = null;
@@ -327,7 +344,31 @@ final class RemoteClient {
     }
 
     /** The phone changed network: what won on the old one is forgotten, the next request races again. */
-    static void networkChanged() { chooser.networkChanged(); }
+    static void networkChanged() { networkChanged(false); }
+
+    /**
+     * abort: the default network itself changed (not just its addresses): the page requests and probes in flight were bound to the
+     * old one and may hang until their read timeout, so they are cut and fail at once (the caller serves the copy and tries again).
+     * The "all down" memory of the last race goes too: the next request races at once.
+     */
+    static void networkChanged(boolean abort) {
+        chooser.networkChanged();
+        raceFailedAt = 0;
+        if (!abort) return;
+        java.util.List<HttpsURLConnection> open;
+        synchronized (abortable) { open = new java.util.ArrayList<>(abortable); abortable.clear(); }
+        for (HttpsURLConnection h : open) { try { h.disconnect(); } catch (RuntimeException ignored) { /* already finished */ } }
+    }
+
+    private static final java.util.Set<HttpsURLConnection> abortable = java.util.Collections.newSetFromMap(new java.util.WeakHashMap<HttpsURLConnection, Boolean>());
+
+    /** A connection that a network change may cut (the page's requests, the probes): not the audio streams, which have their own recovery. */
+    static void track(HttpsURLConnection h) { synchronized (abortable) { abortable.add(h); } }
+
+    /** Finds an address now (the last winner, else a race), without asking for anything: true when the server answered. Blocking. */
+    static boolean warm(Context c) {
+        try { pick(c, session(c)); return true; } catch (Exception e) { return false; }
+    }
 
     /** A request to the chosen address failed: the next one races again. */
     static void failed() { chooser.failed(); }
@@ -392,6 +433,7 @@ final class RemoteClient {
             public void resolve(String host) throws Exception { java.net.InetAddress.getAllByName(host); }       // every attempt asks again
         })) throw new IOException("dns");
         HttpsURLConnection h = open("https://" + endpoint + "/r/v1/hello", s.factory);
+        track(h);
         h.setConnectTimeout(ms);
         h.setReadTimeout(ms);
         h.setUseCaches(false);
@@ -406,7 +448,7 @@ final class RemoteClient {
         return true;
     }
 
-    /** The address to use: the last winner, else a race between the home, IPv6 and public addresses (blocking, at most ~6 s). */
+    /** The address to use: the last winner, else a race between the home, IPv6 and public addresses (blocking, at most ~5 s). */
     private static String pick(final Context c, final Session s) throws IOException {
         String cur = chooser.current();
         if (cur != null) return cur;
@@ -416,20 +458,15 @@ final class RemoteClient {
             if (SystemClock.elapsedRealtime() - raceFailedAt < 3000) throw new IOException("unreachable");     // not a race per request while it is all down
             if (chooser.endpoints().isEmpty()) chooser.set(new Endpoints(prefs(c).getString("lan", null), prefs(c).getString("wan", null), prefs(c).getString("wan6", null)));
             String w = chooser.choose(RACERS, new Endpoints.Prober() {
-                public boolean probe(String ep) throws Exception {
-                    try {
-                        boolean ok = RemoteClient.probe(c, s, ep, 3500);
-                        note(ep, ok ? null : "refused");
-                        return ok;
-                    } catch (Exception e) {
-                        note(ep, errorOf(e));
-                        throw e;
-                    }
-                }
-            }, 6000);
+                public boolean probe(String ep) throws Exception { return RemoteClient.probe(c, s, ep, 3000); }
+            }, 5000, new Endpoints.Observer() {
+                public void done(String ep, boolean ok, long ms, String error) { note(ep, ms, ok ? null : error); }       // one line per address tried, with its time
+            });
             if (w == null) {
                 raceFailedAt = SystemClock.elapsedRealtime();
-                Diag.record("no address answered: " + chooser.endpoints().all());
+                StringBuilder why = new StringBuilder();
+                for (String ep : chooser.endpoints().all()) why.append(why.length() == 0 ? "" : ", ").append(chooser.endpoints().kind(ep)).append(' ').append(lastError.get(ep));
+                Diag.record("no address answered: " + why);
                 throw new IOException("unreachable");
             }
             return w;

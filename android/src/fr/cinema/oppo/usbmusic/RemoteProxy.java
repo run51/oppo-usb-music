@@ -38,6 +38,48 @@ final class RemoteProxy {
 
     private RemoteProxy() {}
 
+    // ---- offline first: the page never waits on a dead or slow network when a copy can be shown
+
+    static final long BUDGET_MS = 3500;            // a network answer is waited for this long when a copy (or the downloads) can be shown instead
+    private static volatile boolean degraded;      // the page on the screen came from a copy / the downloads: the server did not answer in time
+    private static volatile boolean offlineOnly;   // the copy is asked for on purpose (the watchdog): nothing waits on the network
+    private static volatile Runnable recoveredListener;
+    private static final java.util.concurrent.atomic.AtomicBoolean warming = new java.util.concurrent.atomic.AtomicBoolean();
+    private static final java.util.concurrent.ExecutorService NET = java.util.concurrent.Executors.newCachedThreadPool(new java.util.concurrent.ThreadFactory() {
+        public Thread newThread(Runnable r) { Thread t = new Thread(r, "proxy-net"); t.setDaemon(true); return t; }
+    });
+
+    static boolean degraded() { return degraded; }
+    static void setOfflineOnly(boolean on) { offlineOnly = on; if (on) degraded = true; }
+    static void clearDegraded() { degraded = false; offlineOnly = false; }
+    static void setRecoveredListener(Runnable r) { recoveredListener = r; }
+
+    /** The server answered while the screen shows a copy: the page is asked for again (the listener, on the app's side). */
+    static void recovered() {
+        if (!degraded) return;
+        degraded = false;
+        offlineOnly = false;
+        Runnable r = recoveredListener;
+        if (r != null) r.run();
+    }
+
+    /** Looks for the server in the background (single flight) while a copy is shown; recovered() when it answers. */
+    static void warmLater(final Context c) {
+        if (!degraded || !warming.compareAndSet(false, true)) return;
+        final Context app = c.getApplicationContext();
+        NET.execute(() -> {
+            try { if (RemoteClient.warm(app)) recovered(); } finally { warming.set(false); }
+        });
+    }
+
+    /** A copy of the page itself is on the phone: the offline view can be shown. */
+    static boolean hasCachedPage(Context c) {
+        String key = name("/");
+        return new File(dir(c), key + ".meta").isFile() && new File(dir(c), key + ".body").isFile();
+    }
+
+    private static boolean isPage(String path) { return "/".equals(path) || "/index.html".equals(path); }
+
     private static File dir(Context c) {
         File d = new File(c.getCacheDir(), "remote");
         if (!d.isDirectory()) d.mkdirs();
@@ -66,6 +108,7 @@ final class RemoteProxy {
 
     private static final class Entry {
         String etag = "", mime = "application/octet-stream", enc = null;
+        boolean stale;                               // served from the copy because the server did not answer in time
         int status = 200;
         long time;
         byte[] body;
@@ -177,21 +220,56 @@ final class RemoteProxy {
         return e != null && e.status == 200 ? e.body : null;
     }
 
-    private static Entry answer(Context c, String pathQuery, String path, Map<String, String> request) {
-        String key = name(pathQuery);
-        Entry have = read(c, key);
+    private static Entry answer(final Context c, final String pathQuery, final String path, Map<String, String> request) {
+        final String key = name(pathQuery);
+        final Entry have = read(c, key);
         if (have != null && have.status == 200 && RemotePaths.longLived(path) && System.currentTimeMillis() - have.time < FRESH_MS) return have;
-        if (consecutiveFailures.get() >= FAILURES_BEFORE_DOWN && System.currentTimeMillis() - failedAt < 8000) return have != null && have.status == 200 ? have : null;   // no pile of timeouts while it is down
+        final boolean copy = have != null && have.status == 200;
+        if (offlineOnly) {                                            // the copy was asked for: no waiting on the network at all
+            if (copy) have.stale = true;
+            return copy ? have : null;
+        }
+        if (consecutiveFailures.get() >= FAILURES_BEFORE_DOWN && System.currentTimeMillis() - failedAt < 8000) {   // no pile of timeouts while it is down
+            if (copy) have.stale = true;
+            return copy ? have : null;
+        }
+        if (!copy && !offlineCapable(c, path)) return network(c, key, have, pathQuery);       // nothing to show instead: wait for the network (its own timeouts)
+        final boolean page = isPage(path);
+        Budget.Outcome<Entry> o = Budget.call(NET, () -> network(c, key, have, pathQuery), BUDGET_MS,
+                e -> e.status < 500 && !e.stale,
+                () -> { if (page) degraded = true; },                 // recorded before a late answer can be seen as late
+                RemoteProxy::recovered);                              // it answered after the copy was shown: switch to the server
+        if (!o.timedOut) {
+            if (o.value == null && copy) have.stale = true;
+            return o.value != null ? o.value : copy ? have : null;
+        }
+        Diag.record("remote " + path + ": no answer in " + BUDGET_MS + " ms, " + (copy ? "the copy is shown" : "the downloads are shown"));
+        if (copy) have.stale = true;
+        return copy ? have : null;
+    }
+
+    /** What the offline store can answer for this path (without building the answer). */
+    private static boolean offlineCapable(Context c, String path) {
+        if (OfflineStore.all(c).isEmpty()) return false;
+        return ALBUM.matcher(path).matches() || COVER.matcher(path).matches() || "/api/library".equals(path) || "/api/favorites".equals(path)
+                || "/api/later".equals(path) || "/api/history".equals(path) || "/api/folders".equals(path) || "/api/playlists".equals(path)
+                || "/api/tracks".equals(path) || "/api/smart".equals(path);
+    }
+
+    /** The request to the server (blocking, its own timeouts); null when it failed. A success while a copy is on the screen switches to the server. */
+    private static Entry network(Context c, String key, Entry have, String pathQuery) {
         HttpsURLConnection h;
         try {
             String[] headers = have != null && !have.etag.isEmpty() ? new String[] { "If-None-Match", have.etag } : null;
             h = RemoteClient.request(c, "GET", pathQuery, headers, null, 5000, 20000);
+            RemoteClient.track(h);                                     // a change of network cuts it
             int code = h.getResponseCode();
             if (code == 304 && have != null) {
                 failedAt = 0;
                 consecutiveFailures.set(0);
                 h.getInputStream().close();
                 touch(c, key, have);
+                recovered();
                 return have;
             }
             Entry e = new Entry();
@@ -211,6 +289,7 @@ final class RemoteProxy {
             failedAt = 0;
             consecutiveFailures.set(0);
             if (code == 200 && !e.etag.isEmpty()) write(c, key, e);
+            if (code < 500) recovered();
             return e;
         } catch (IOException ex) {
             if (!(ex.getMessage() != null && ex.getMessage().equals("too_big"))) {
@@ -218,7 +297,7 @@ final class RemoteProxy {
                 if (consecutiveFailures.incrementAndGet() >= FAILURES_BEFORE_DOWN) failedAt = System.currentTimeMillis();
                 RemoteClient.failed();                                 // the next request races the addresses again
             }
-            if (have != null && have.status == 200) return have;       // brief disconnection: what was seen last
+            if (have != null && have.status == 200) { have.stale = true; return have; }       // brief disconnection: what was seen last
             return null;
         }
     }
@@ -241,6 +320,7 @@ final class RemoteProxy {
         if (!"GET".equals(method)) return json(405, "Method Not Allowed", "{\"error\":\"remote_unavailable\"}");
         if (!RemotePaths.allowedGet(path)) return empty(404, "Not Found");
         Entry e = answer(c, pathQuery, path, request);
+        if (isPage(path) && (e == null || e.stale)) degraded = true;    // a copy or an error page is on the screen: the app looks for the server and switches
         if (e == null || e.status >= 500) {                            // no server: what is on the phone still shows
             WebResourceResponse off = offline(c, path);
             if (off != null) return off;
@@ -285,6 +365,7 @@ final class RemoteProxy {
         if ("/api/library".equals(path)) return json(200, "OK", OfflineStore.syntheticLibrary(c));
         if ("/api/favorites".equals(path) || "/api/later".equals(path) || "/api/history".equals(path) || "/api/folders".equals(path) || "/api/playlists".equals(path)) return json(200, "OK", "[]");
         if ("/api/tracks".equals(path)) return json(200, "OK", "{\"tracks\":[]}");
+        if ("/api/smart".equals(path)) return json(200, "OK", "{\"lists\":[],\"plays\":{},\"limits\":{}}");      // no copy of the lists seen: none (the page shows only what the phone holds)
         return null;
     }
 

@@ -72,4 +72,61 @@ final class Startup {
     static boolean overdue(long askedAt, long shownAt, long now, long limitMs) {
         return askedAt > 0 && shownAt < askedAt && now - askedAt >= limitMs;
     }
+
+    /**
+     * Can the home address be reached from the network the phone is on? Wi-Fi, Ethernet and a VPN can; mobile data alone cannot,
+     * and asking it only costs the time of a timeout. When the transports are not known, ask (never skip a try on a guess).
+     */
+    static boolean lanPossible(boolean known, boolean wifi, boolean ethernet, boolean vpn) {
+        return !known || wifi || ethernet || vpn;
+    }
+
+    // ---- the home decision on Wi-Fi: a longer budget, always a second try, and a periodic re-check from the remote mode
+
+    static final int LAN_HELLO_MS = 4000;          // connect and read budget of the pinned hello (the TLS signature of a keystore key can be slow after idle)
+    static final long LAN_RETRY_UNTIL_MS = 6000;   // the second try starts only when the first ended before this (the whole check stays well under the 20 s watchdog)
+
+    /** Budget (ms) of try number `attempt` (0, 1) of the pinned hello, `elapsed` ms after the check began; 0 = do not try. */
+    static int lanHelloBudget(int attempt, long elapsed) {
+        if (attempt == 0) return LAN_HELLO_MS;
+        return attempt == 1 && elapsed < LAN_RETRY_UNTIL_MS ? LAN_HELLO_MS : 0;
+    }
+
+    /** Delay before the next re-check of the home network while in remote mode on Wi-Fi: 30 s, then 60 s, then 120 s after consecutive failures. */
+    static long lanRecheckDelayMs(int failures) {
+        return failures <= 0 ? 30000 : failures == 1 ? 60000 : 120000;
+    }
+
+    /** A re-check runs only in the foreground, in remote mode, on a network that can reach home, and when no check is running. */
+    static boolean lanRecheckDue(boolean foreground, String mode, boolean lanPossible, boolean checking) {
+        return foreground && "remote".equals(mode) && lanPossible && !checking;
+    }
+
+    // ---- the stall watchdog: what to do when a page was asked for and nothing is on the screen yet
+
+    static final int STALL_NONE = 0, STALL_TO_REMOTE = 1, STALL_OFFLINE = 2, STALL_PROBLEM = 3;
+    static final long HOME_STALL_MS = 6000;       // the home page (plain, over the local network) has not come: go through the paired connection, which has the copy
+    static final long OFFLINE_MS = 5000;          // the remote page has not come: show the copy now, switch to the server when it answers
+    static final long PROBLEM_MS = 20000;         // the last resort
+
+    /**
+     * What to do now. Nothing is on the screen when shownAt < askedAt. A paired phone that has something to show (a kept copy of the
+     * page: haveCopy) is never sent to the problem page: it gets the copy (offline view, with the downloads) or, from home mode, the
+     * remote mode that serves it. offlineTried: the copy was already asked for (do not loop). The problem page is for the dead ends:
+     * not paired, or no copy.
+     */
+    static int stall(long askedAt, long shownAt, long now, String mode, boolean paired, boolean haveCopy, boolean offlineTried) {
+        if (askedAt <= 0 || shownAt >= askedAt) return STALL_NONE;
+        long waited = now - askedAt;
+        if (paired && "home".equals(mode) && waited >= HOME_STALL_MS) return STALL_TO_REMOTE;
+        if (paired && haveCopy && !offlineTried && !"home".equals(mode) && waited >= OFFLINE_MS) return STALL_OFFLINE;
+        if (paired && haveCopy && !offlineTried && waited >= PROBLEM_MS) return STALL_OFFLINE;       // home mode that went on this long
+        if (waited >= PROBLEM_MS) return STALL_PROBLEM;
+        return STALL_NONE;
+    }
+
+    /** Two reloads for "the server answered" must be at least minGapMs apart (a flapping connection must not make the page blink). */
+    static boolean reloadDue(long lastAt, long now, long minGapMs) {
+        return lastAt <= 0 || now - lastAt >= minGapMs;
+    }
 }

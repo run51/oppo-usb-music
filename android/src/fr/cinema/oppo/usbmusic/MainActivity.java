@@ -63,8 +63,17 @@ public class MainActivity extends Activity {
     private final AtomicBoolean checking = new AtomicBoolean();
     private volatile long checkStartedAt;                  // when the running mode check began (a check that never ends must not block the next one for ever)
     private volatile long askedAt, shownAt;                // the last time a page was asked for / the last time one was on the screen (SystemClock.elapsedRealtime)
-    private static final long WATCHDOG_MS = 20000;         // nothing shown this long after a decision: a native page says so
+    private static final long WATCHDOG_MS = Startup.PROBLEM_MS;   // nothing shown this long after a decision, and nothing to show instead: a native page says so
+    private volatile boolean offlineTried;                 // the copy was asked for since the last decision (the watchdog does not loop)
+    private volatile boolean recheckAfter;                 // a network change came while a mode check was running: one more check when it ends
+    private volatile long lastRecoveredAt;
     private final Runnable watchdog = new Runnable() { @Override public void run() { watchdogFired(); } };
+    private final Runnable degradedRetry = new Runnable() {
+        @Override public void run() {
+            if (RemoteProxy.degraded()) RemoteProxy.warmLater(getApplicationContext());     // a copy is on the screen: look for the server again
+            ui.postDelayed(this, 10000);
+        }
+    };
     private ConnectivityManager.NetworkCallback networkCallback;
     private final LocalPlayer.Listener localListener = new LocalPlayer.Listener() { public void onState(String json) { push("onLocalState", json); } };
     private final Runnable recheck = new Runnable() { @Override public void run() { checkMode(false, null); } };
@@ -130,6 +139,11 @@ public class MainActivity extends Activity {
 
             @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                if (request.isForMainFrame() && !errorShown && pairedNow && "home".equals(mode) && RemoteProxy.hasCachedPage(MainActivity.this)) {
+                    Diag.record("home page failed (" + error.getDescription() + "): remote mode (copy, then the server)");
+                    switchToRemote("maison : page en erreur, mode distant");
+                    return;
+                }
                 if (request.isForMainFrame() && !errorShown) {
                     errorShown = true;
                     shownAt = android.os.SystemClock.elapsedRealtime();       // an error page or the address dialog follows: the watchdog stands down
@@ -190,11 +204,11 @@ public class MainActivity extends Activity {
             }
         }
         if (!checking.compareAndSet(false, true)) {
-            if (android.os.SystemClock.elapsedRealtime() - checkStartedAt < WATCHDOG_MS) return;
+            if (android.os.SystemClock.elapsedRealtime() - checkStartedAt < WATCHDOG_MS) { recheckAfter = true; return; }       // not lost: it runs when this one ends
             Diag.record("a mode check ran for more than " + WATCHDOG_MS / 1000 + " s: another one starts");      // the old one is abandoned (its answer is still applied if it comes)
         }
         checkStartedAt = android.os.SystemClock.elapsedRealtime();
-        armWatchdog();
+        if (first || mode.isEmpty() || shownAt == 0) armWatchdog();     // a page already on the screen is not "waiting": a slow check must not trip the stall watchdog (applyMode's load arms it)
         final String was = mode;
         new Thread(() -> {
             String target = "home", reason = "";
@@ -206,10 +220,19 @@ public class MainActivity extends Activity {
                 if (paired) {
                     // Paired: home only when a pinned mutual-TLS hello to the home address succeeds (it proves this is the real
                     // server). A plain answer on port 8098 alone proves nothing: any device may answer there.
-                    boolean home = RemoteClient.lanHello(ac, 1500);
-                    if (!home && "home".equals(was)) home = RemoteClient.lanHello(ac, 1500);
+                    // mobile data alone cannot reach the home address: no time lost on a timeout before the remote mode
+                    boolean lanOk = lanPossible();
+                    boolean home = false;
+                    int tries = 0;
+                    for (int i = 0; lanOk && !home; i++) {      // a lost hello is tried again (a second try, with the warm TLS session)
+                        int budget = Startup.lanHelloBudget(i, android.os.SystemClock.elapsedRealtime() - checkStartedAt);
+                        if (budget <= 0) break;
+                        tries++;
+                        home = RemoteClient.lanHello(ac, budget);
+                    }
                     target = home ? "home" : "remote";
-                    reason = home ? "maison : hello chiffré OK" : "distant : maison injoignable";
+                    reason = home ? "maison : hello chiffré OK" : lanOk ? "distant : maison injoignable (" + tries + " essai(s), " + networkInfo() + ")" : "distant : pas de réseau local (données mobiles)";
+                    if (!home && lanOk) Diag.record("home decision: no hello after " + tries + " try(ies) in " + (android.os.SystemClock.elapsedRealtime() - checkStartedAt) + " ms, was '" + was + "', " + networkInfo());
                     revoked = !home && RemoteClient.revoked(ac);
                     if (revoked) {                          // refused by the server: at home the plain page lets the person pair again
                         revokedHomeOk = ServerFinder.reachable(server(), 1500, 1500);
@@ -226,6 +249,7 @@ public class MainActivity extends Activity {
                 reason = "erreur du test (" + e.getClass().getSimpleName() + ")";
             } finally {
                 checking.set(false);                       // whatever happened above, the next change of network can decide again
+                if (recheckAfter) { recheckAfter = false; ui.postDelayed(recheck, 300); }
             }
             final String t = target, why = reason;
             final boolean rev = revoked, revHome = revokedHomeOk;
@@ -237,6 +261,8 @@ public class MainActivity extends Activity {
                         revokedNow = rev; revokedHome = revHome;
                         Diag.setMode(t, why);
                         applyMode(t, first, path);
+                        if (!"remote".equals(t)) lanFailures = 0;
+                        scheduleLanRecheck();
                     } catch (Throwable e) {
                         Diag.error("apply-mode", e);
                         showProblem("apply-mode: " + e);
@@ -244,6 +270,73 @@ public class MainActivity extends Activity {
                 });
             } catch (Throwable e) { /* gone */ }
         }, "mode-check").start();
+    }
+
+    /** Can the network the phone is on reach the home address (Wi-Fi, Ethernet, VPN)? Unknown counts as yes. */
+    private boolean lanPossible() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+            Network n = cm == null ? null : cm.getActiveNetwork();
+            android.net.NetworkCapabilities nc = n == null ? null : cm.getNetworkCapabilities(n);
+            if (nc == null) return Startup.lanPossible(false, false, false, false);
+            return Startup.lanPossible(true, nc.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI),
+                    nc.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET), nc.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN));
+        } catch (RuntimeException e) {
+            return true;
+        }
+    }
+
+    /** The default network as the phone sees it, for the diagnostic: transports, validated, metered. */
+    private String networkInfo() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+            Network n = cm == null ? null : cm.getActiveNetwork();
+            android.net.NetworkCapabilities nc = n == null ? null : cm.getNetworkCapabilities(n);
+            if (nc == null) return "network unknown";
+            StringBuilder b = new StringBuilder("network");
+            if (nc.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)) b.append(" wifi");
+            if (nc.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET)) b.append(" ethernet");
+            if (nc.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)) b.append(" vpn");
+            if (nc.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR)) b.append(" cellular");
+            b.append(" validated=").append(nc.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED));
+            b.append(" notmetered=").append(nc.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED));
+            return b.toString();
+        } catch (RuntimeException e) {
+            return "network ?";
+        }
+    }
+
+    // ---- remote mode on Wi-Fi: the home network is looked for again, cheaply, with a back-off
+
+    private volatile boolean started;                      // between onStart and onStop
+    private volatile int lanFailures;                      // consecutive failed re-checks (reset on success or on a network change)
+    private final Runnable lanRecheck = new Runnable() {
+        @Override public void run() {
+            if (isFinishing() || isDestroyed()) return;
+            if (!Startup.lanRecheckDue(started, mode, lanPossible(), checking.get())) { scheduleLanRecheck(); return; }
+            new Thread(() -> {
+                boolean ok = false;
+                try { ok = RemoteClient.lanHello(getApplicationContext(), 2500); } catch (Throwable ignored) { /* counted as a failure */ }
+                final boolean up = ok;
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    if (up && started && "remote".equals(mode)) {
+                        Diag.record("re-check on Wi-Fi: home answers after " + lanFailures + " failed re-check(s): back to the home mode");
+                        lanFailures = 0;
+                        checkMode(false, null);              // the normal decision and switch (applyMode reloads once, only when the mode changes)
+                    } else {
+                        if (!up) lanFailures++;
+                        scheduleLanRecheck();
+                    }
+                });
+            }, "lan-recheck").start();
+        }
+    };
+
+    /** Arms the next re-check when the mode is remote and the app is in front; cancels it otherwise. */
+    private void scheduleLanRecheck() {
+        ui.removeCallbacks(lanRecheck);
+        if (started && "remote".equals(mode)) ui.postDelayed(lanRecheck, Startup.lanRecheckDelayMs(lanFailures));
     }
 
     /** The native "Server unreachable / Try again" page (with the hint when no Internet address is known). */
@@ -262,25 +355,48 @@ public class MainActivity extends Activity {
         }
         boolean wasShown = revokedShown;
         revokedShown = false;
-        if (!wasShown && !first && target.equals(mode)) return;
+        if (!wasShown && !first && target.equals(mode) && !RemoteProxy.degraded()) return;     // a copy on the screen is asked for again
         mode = target;
         errorShown = false;
+        offlineTried = false;
+        RemoteProxy.setOfflineOnly(false);             // this decision may go to the network (the copy is still served when it does not answer in time)
+        if (!"remote".equals(target)) RemoteProxy.clearDegraded();
         load(path);
         if (first && "home".equals(target)) watchUpdates();
-        if ("remote".equals(target)) { PlayedLog.flush(getApplicationContext()); FavoriteLog.FAVORITES.flush(getApplicationContext()); FavoriteLog.LATER.flush(getApplicationContext()); }
+        if ("remote".equals(target)) { PlayedLog.flush(getApplicationContext()); FavoriteLog.FAVORITES.flush(getApplicationContext()); FavoriteLog.LATER.flush(getApplicationContext()); FavoriteLog.SMART_HOME.flush(getApplicationContext()); }
     }
 
     @Override
     protected void onStart() {
         super.onStart();
+        started = true;
+        scheduleLanRecheck();
+        RemoteProxy.setRecoveredListener(() -> ui.post(() -> {
+            long now = android.os.SystemClock.elapsedRealtime();
+            if (isFinishing() || isDestroyed() || web == null || !"remote".equals(mode) || !Startup.reloadDue(lastRecoveredAt, now, 3000)) return;
+            lastRecoveredAt = now;
+            Diag.record("server answered: the page is asked for again (mode remote)");
+            errorShown = false;
+            offlineTried = false;
+            load(null);
+        }));
+        ui.removeCallbacks(degradedRetry);
+        ui.postDelayed(degradedRetry, 10000);
         if (networkCallback == null) {
             ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
             if (cm != null) {
                 networkCallback = new ConnectivityManager.NetworkCallback() {
-                    @Override public void onAvailable(Network n) { settle(); }
-                    @Override public void onLost(Network n) { settle(); }
-                    @Override public void onLinkPropertiesChanged(Network n, android.net.LinkProperties lp) { settle(); }
-                    private void settle() { RemoteClient.networkChanged(); ui.removeCallbacks(recheck); ui.postDelayed(recheck, 1500); }
+                    @Override public void onAvailable(Network n) { settle(true); }
+                    @Override public void onLost(Network n) { settle(true); }
+                    @Override public void onLinkPropertiesChanged(Network n, android.net.LinkProperties lp) { settle(false); }
+                    /** abort: another default network (what was in flight was bound to the old one). The server is looked for again without waiting for the person. */
+                    private void settle(boolean abort) {
+                        RemoteClient.networkChanged(abort);
+                        lanFailures = 0;
+                        ui.removeCallbacks(recheck);
+                        ui.postDelayed(recheck, 1500);
+                        ui.post(() -> RemoteProxy.warmLater(getApplicationContext()));
+                    }
                 };
                 try { cm.registerDefaultNetworkCallback(networkCallback); } catch (RuntimeException e) { networkCallback = null; }
             }
@@ -290,7 +406,11 @@ public class MainActivity extends Activity {
     @Override
     protected void onStop() {
         super.onStop();
+        started = false;
+        ui.removeCallbacks(lanRecheck);
         ui.removeCallbacks(recheck);
+        ui.removeCallbacks(degradedRetry);
+        RemoteProxy.setRecoveredListener(null);
         if (networkCallback != null) {
             ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
             try { if (cm != null) cm.unregisterNetworkCallback(networkCallback); } catch (RuntimeException ignored) { /* not registered */ }
@@ -335,18 +455,50 @@ public class MainActivity extends Activity {
         load(null);
     }
 
-    /** A page is being asked for (or a decision is being made): if nothing is on the screen WATCHDOG_MS later, the screen says why. */
+    /** A page is being asked for (or a decision is being made): the watchdog looks at the screen from time to time (see Startup.stall). */
     private void armWatchdog() {
         askedAt = android.os.SystemClock.elapsedRealtime();
         ui.removeCallbacks(watchdog);
-        ui.postDelayed(watchdog, WATCHDOG_MS + 500);
+        ui.postDelayed(watchdog, 1000);
+    }
+
+    /** From the home mode to the remote one (the copy of the page, then the server wherever it answers). */
+    private void switchToRemote(String why) {
+        mode = "remote";
+        Diag.setMode("remote", why);
+        errorShown = false;
+        offlineTried = false;
+        RemoteProxy.setOfflineOnly(false);
+        load(null);
     }
 
     private void watchdogFired() {
         if (isFinishing() || isDestroyed() || web == null) return;
-        if (!Startup.overdue(askedAt, shownAt, android.os.SystemClock.elapsedRealtime(), WATCHDOG_MS)) return;
-        showProblem("nothing shown " + WATCHDOG_MS / 1000 + " s after the decision (mode '" + mode + "', "
-                + (checking.get() ? "the mode check is still running" : "the page did not come") + ")");
+        long now = android.os.SystemClock.elapsedRealtime();
+        boolean paired = pairedNow;
+        int what = Startup.stall(askedAt, shownAt, now, mode, paired, paired && RemoteProxy.hasCachedPage(this), offlineTried);
+        switch (what) {
+            case Startup.STALL_TO_REMOTE:
+                // the home page does not come (the edge of the Wi-Fi, a link that died): the paired connection serves the copy and finds the server
+                Diag.record("home page: nothing shown " + (now - askedAt) / 1000 + " s after the decision: remote mode (copy, then the server)");
+                switchToRemote("maison trop lente : mode distant");
+                return;
+            case Startup.STALL_OFFLINE:
+                Diag.record("remote page: nothing shown " + (now - askedAt) / 1000 + " s after the decision: the copy is shown, the server is looked for in the background");
+                mode = "remote";
+                errorShown = false;
+                RemoteProxy.setOfflineOnly(true);
+                load(null);
+                offlineTried = true;                    // after load(): it re-arms the watchdog
+                RemoteProxy.warmLater(getApplicationContext());
+                return;
+            case Startup.STALL_PROBLEM:
+                showProblem("nothing shown " + (now - askedAt) / 1000 + " s after the decision (mode '" + mode + "', "
+                        + (checking.get() ? "the mode check is still running" : "the page did not come") + ")");
+                return;
+            default:
+                if (shownAt < askedAt) ui.postDelayed(watchdog, 1000);       // still waiting: look again; once something is on the screen the watchdog rests
+        }
     }
 
     /** A native page (already complete): it is on the screen now. */
@@ -631,6 +783,32 @@ public class MainActivity extends Activity {
             try { return FavoriteLog.LATER.pendingJson(MainActivity.this); } catch (Throwable e) { return "{}"; }
         }
 
+        /** Remote mode: "Show on the home page" for a smart list (the household's choice). Kept and sent to the server like the heart; false when it cannot be kept. */
+        @JavascriptInterface
+        public boolean smartHome(String list, boolean on) {
+            if (!"remote".equals(mode) || list == null) return false;
+            try { return FavoriteLog.SMART_HOME.add(MainActivity.this, list, on); } catch (Throwable e) { Diag.error("smart home", e); return false; }
+        }
+
+        /** Remote mode: the smart-list home choices the server has not taken yet, {"<list>":true|false}. */
+        @JavascriptInterface
+        public String smartHomePending() {
+            try { return FavoriteLog.SMART_HOME.pendingJson(MainActivity.this); } catch (Throwable e) { return "{}"; }
+        }
+
+        /** The smart lists this phone keeps downloaded, as a JSON array of list ids. */
+        @JavascriptInterface
+        public String smartKept() {
+            try { return new org.json.JSONArray(Downloads.keptLists(MainActivity.this)).toString(); } catch (Throwable e) { return "[]"; }
+        }
+
+        /** "Keep downloaded" for a smart list (per phone): the members become a source of the smart downloads. False when it cannot be kept. */
+        @JavascriptInterface
+        public boolean setSmartKept(String list, boolean on) {
+            if (!"remote".equals(mode) || !RemotePaths.validId(list)) return false;
+            try { return Downloads.setKeptList(getApplicationContext(), list, on); } catch (Throwable e) { Diag.error("smart kept", e); return false; }
+        }
+
         /** Whether the home page shows its "Listen later" row (a setting of this phone; on by default). */
         @JavascriptInterface
         public boolean homeLater() {
@@ -702,7 +880,7 @@ public class MainActivity extends Activity {
         /** The "Try again" of the native unreachable page: decides the mode again and loads the page. */
         @JavascriptInterface
         public void retry() {
-            runOnUiThread(() -> { errorShown = false; checkMode(true, null); });
+            runOnUiThread(() -> { errorShown = false; offlineTried = false; RemoteProxy.setOfflineOnly(false); checkMode(true, null); });
         }
 
         /** The "Copy diagnostic" button of the native pages: the report goes to the clipboard. */

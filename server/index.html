@@ -331,6 +331,86 @@ body.paused .eq i { animation-play-state: paused; }
 .pill small { font: 500 10.5px var(--font-spec); color: var(--faint); }
 .pill[aria-selected="true"] { background: var(--text); color: var(--ink); border-color: var(--text); }
 .pill[aria-selected="true"] small { color: rgba(11, 11, 14, .55); }
+/* smart lists */
+.sl-lead { color: var(--muted); font-size: 13.5px; line-height: 1.45; margin: 16px 2px 0; }
+.sl-note { margin: -6px 2px 14px; }
+.sl-note.list { margin: 10px 2px 0; }
+.sl-top { display: flex; align-items: center; gap: 10px; margin: 16px 0 14px; }
+.sl-top .count, .toolbar .count { flex: 1; font: 500 11px var(--font-spec); letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+.toolbar .count { flex: none; }
+.sl-offbar { display: flex; align-items: center; gap: 8px; margin: 14px 0 0; padding: 10px 14px; border-radius: 14px; border: 1px solid rgba(230, 207, 134, .35); color: var(--dr-mid); font-size: 13px; }
+.sl-offbar svg { width: 18px; height: 18px; flex: none; fill: currentColor; }
+.mos { position: relative; aspect-ratio: 1; display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; gap: 2px; border-radius: 12px; overflow: hidden; background: #17181d; box-shadow: 0 14px 28px -16px rgba(0, 0, 0, .85); flex: none; }
+.mos i { display: block; background: var(--c, #24252c) center/cover no-repeat; min-width: 0; min-height: 0; }
+.mos i.e { background: rgba(255, 255, 255, .045); }
+.mos .tag { position: absolute; left: 7px; bottom: 7px; display: flex; gap: 4px; }
+.mos .tag span { width: 22px; height: 22px; display: grid; place-items: center; border-radius: 50%; background: rgba(8, 9, 12, .7); border: 1px solid rgba(255, 255, 255, .16); }
+.mos .tag span.on { background: var(--accent); border-color: transparent; color: var(--accent-ink); }
+.mos .tag svg { width: 13px; height: 13px; fill: currentColor; }
+.sl-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 20px 14px; }
+.sl-card { display: flex; flex-direction: column; gap: 3px; min-width: 0; text-align: left; border-radius: 14px; color: inherit; }
+.sl-card .mos { margin-bottom: 7px; width: 100%; transition: transform .2s ease; }
+.sl-card:hover .mos { transform: translateY(-3px); }
+.sl-card .t { font-weight: 650; font-size: 14.5px; line-height: 1.3; overflow-wrap: anywhere; }
+.sl-card .n { font: 500 11px var(--font-spec); letter-spacing: .04em; color: var(--accent); }
+.sl-card .r { color: var(--muted); font-size: 12px; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.sl-card .tx { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.sl-card.new .mos { display: grid; place-items: center; grid-template-columns: 1fr; grid-template-rows: 1fr; background: none; border: 1.5px dashed rgba(255, 255, 255, .22); box-shadow: none; color: var(--accent); }
+.sl-card.new .mos svg { width: 34px; height: 34px; fill: currentColor; }
+.sl-hero { display: flex; gap: 16px; align-items: flex-end; margin-top: 10px; }
+.sl-hero .mos { width: 112px; }
+.sl-hero .tx { min-width: 0; flex: 1; }
+.sl-hero h1 { margin: 2px 0 0; font-size: clamp(24px, 6.2vw, 36px); line-height: 1.08; overflow-wrap: anywhere; }
+.sl-hero .meta { color: var(--muted); font-size: 13px; margin-top: 6px; }
+.sl-hero .meta b { color: var(--text); font-weight: 650; }
+.sl-rules { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 14px; align-items: center; }
+.sl-rules .chip { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.sl-rules .op { font: 500 10.5px var(--font-spec); letter-spacing: .08em; text-transform: uppercase; color: var(--faint); }
+.sl-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; align-items: center; }
+.sl-actions .btn { height: 48px; }
+.sl-actions .play-btn svg, .sl-actions .btn svg { width: 20px; height: 20px; }
+.sl-opts { margin-top: 16px; padding: 4px 16px; }
+.acard .x { font: 500 10.5px var(--font-spec); letter-spacing: .03em; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.acard .x.fresh { color: color-mix(in srgb, var(--accent) 75%, transparent); }
+.sl-sel, .ed input.sl-in { width: 100%; min-width: 0; height: 44px; border-radius: 12px; border: 1px solid var(--line); background-color: rgba(255, 255, 255, .07); color: var(--text); padding: 0 12px; font: inherit; font-size: 14px; outline: none; }
+.sl-sel { appearance: none; -webkit-appearance: none; padding-right: 30px; text-overflow: ellipsis;
+  background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+  background-position: calc(100% - 16px) 20px, calc(100% - 11px) 20px; background-size: 5px 5px; background-repeat: no-repeat; }
+.sl-sel option { background: #1b1c22; color: var(--text); }
+.sl-sel:focus, .ed input.sl-in:focus { border-color: color-mix(in srgb, var(--accent) 60%, transparent); }
+.sl-sortsel { width: auto; height: 32px; border-radius: 999px; font-size: 13px; max-width: 62vw; background-position: calc(100% - 15px) 14px, calc(100% - 10px) 14px; }
+.ed h2 { font: 500 11px var(--font-spec); letter-spacing: .1em; text-transform: uppercase; color: var(--muted); margin: 26px 0 10px 2px; }
+.ed .field input[type=text] { font-weight: 600; }
+.sl-sub-h { font-size: clamp(26px, 6.4vw, 34px); overflow-wrap: anywhere; margin: 6px 0 0; }
+.sl-away { margin-top: 22px; padding: 16px; border-radius: 16px; border: 1px dashed rgba(255, 255, 255, .16); color: var(--muted); text-align: center; }
+.match { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; color: var(--muted); font-size: 13.5px; }
+.match .seg { margin: 0; }
+.rule { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 40px; grid-template-areas: "f f x" "o v v"; gap: 8px; padding: 10px; margin-top: 8px; border-radius: 16px; background: var(--tint); border: 1px solid var(--line); }
+.rule .f { grid-area: f; min-width: 0; } .rule .o { grid-area: o; min-width: 0; } .rule .vv { grid-area: v; min-width: 0; } .rule .rm { grid-area: x; }
+.rule.nov { grid-template-areas: "f f x" "o o o"; }
+.rule .rm { width: 40px; height: 44px; display: grid; place-items: center; border-radius: 12px; color: var(--muted); }
+.rule .rm:hover { background: rgba(255, 138, 128, .12); color: #ff8a80; }
+.rule .rm svg { width: 20px; height: 20px; fill: currentColor; }
+.rule-join { text-align: center; font: 500 10px var(--font-spec); letter-spacing: .1em; text-transform: uppercase; color: var(--faint); margin-top: 8px; }
+.add-rule { margin-top: 12px; }
+.two { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
+.two label { display: grid; gap: 6px; font-weight: 600; font-size: 14px; min-width: 0; }
+.prev { margin-top: 22px; padding: 14px 16px; border-radius: 18px; border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent); background: linear-gradient(135deg, rgba(157, 184, 232, .13), rgba(157, 184, 232, .04)); }
+.prev .top { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.prev .top b { font: 700 26px var(--font-display); letter-spacing: -.02em; color: var(--accent); font-variant-numeric: tabular-nums; }
+.prev .top span { color: var(--muted); font-size: 13px; }
+.prev .minis { display: flex; gap: 6px; margin-top: 10px; }
+.prev .minis .cv { width: calc((100% - 30px) / 6); flex: none; box-shadow: none; border-radius: 8px; }
+.prev .minis .cv .ini { font-size: 16px; }
+.prev .none { color: var(--muted); font-size: 13px; margin-top: 8px; }
+.sl-ed-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 22px; align-items: center; }
+.sl-ed-actions .btn { height: 44px; }
+.sl-ed-actions .grow { flex: 1; }
+.sl-ed-actions .btn.danger { color: #ff8f8f; padding: 0 16px; font-size: 14px; }
+.sec-h .sl-tag { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 7px 0 5px; border-radius: 10px; font: 500 9.5px var(--font-spec); letter-spacing: .06em; text-transform: uppercase; color: var(--accent); border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); align-self: center; white-space: nowrap; }
+.sec-h .sl-tag svg { width: 11px; height: 11px; fill: currentColor; }
+.sec-h h2 { min-width: 0; }
+@media (max-width: 420px) { .sl-hero .mos { width: 96px; } .sl-actions .btn, .sl-actions .play-btn { padding-left: 14px; padding-right: 16px; } }
 .jobs-host { border: 1px solid var(--line, rgba(255,255,255,.09)); border-radius: 14px; padding: 11px; background: rgba(255,255,255,.03); margin-bottom: 10px; }
 .jobs-host.in-lib { margin: 12px 0 0; max-width: 520px; }
 @media (min-width: 900px) { .jobs-host.in-lib:not(.scan) { display: none; } }
@@ -2012,7 +2092,7 @@ html.offline .dl-no { opacity: .38; }
   var REMOTE_LATER = false;     // the app can send "Listen later" to the server (an older app cannot: no such action away from home)
   try { REMOTE_LATER = REMOTE && typeof OppoMusic.later === 'function'; } catch (e) { REMOTE_LATER = false; }
   if (REMOTE && !REMOTE_FAV) document.documentElement.classList.add('nofav');
-  var REMOTE_API = /^(library|tracks|favorites|later|history|folders|playlists|lyrics\?.*|album\/[0-9a-f]{12}(\/info)?|artist\/[0-9a-f]{12}(\/appears-on)?)$/;   // what the remote port serves
+  var REMOTE_API = /^(library|tracks|favorites|later|smart|history|folders|playlists|lyrics\?.*|album\/[0-9a-f]{12}(\/info)?|artist\/[0-9a-f]{12}(\/appears-on)?)$/;   // what the remote port serves
   var REMOTE_BLOCK = /^(tidal|radio|remote|source|queue|edit|artist-edit|setup|player-setup|dsp|covers)$/;                              // routes that do not exist away from home
   function setReach(ok) {
     if (!REMOTE) return;
@@ -2521,6 +2601,7 @@ html.offline .dl-no { opacity: .38; }
     if (!LIB && h[0] !== 'settings' && h[0] !== 'tidal' && h[0] !== 'player-setup' && h[0] !== 'setup') { main.appendChild(el('div', { 'class': 'empty', text: t('loading') })); return; }
     // former tabs
     if (h[0] === 'albums' || h[0] === 'artists' || h[0] === 'composers') { LIB_TAB = h[0]; saveLibTab(); h = ['library']; }
+    if (h[0] === 'smart' && !h[1]) { LIB_TAB = 'smart'; saveLibTab(); h = ['library']; }
     var top = !h[0] || (!!TOP[h[0]] && !h[1]) || (h[0] === 'tidal' && !h[1]);
     var favs = h[0] === 'tidal' && h[1] === 'favorites';
     var nav = top ? (h[0] || 'home') : (h[0] === 'settings' || h[0] === 'player-setup' || h[0] === 'setup' ? 'settings' : favs ? 'tidal' : lastTop);
@@ -2555,6 +2636,7 @@ html.offline .dl-no { opacity: .38; }
     else if (REMOTE && h[0] === 'downloaded') viewDownloaded(main);
     else if (h[0] === 'search') viewSearch(main);
     else if (h[0] === 'library') viewLibrary(main);
+    else if (h[0] === 'smart') viewSmart(main, h);
     else if (h[0] === 'tidal') viewTidal(main, h);
     else if (h[0] === 'radio') viewRadio(main, h);
     else if (h[0] === 'dsp') { ambient(); viewDsp(main); }
@@ -2816,6 +2898,7 @@ html.offline .dl-no { opacity: .38; }
       var played = (HISTORY || []).map(function (h) { return ALBUMS[h.album]; }).filter(Boolean).slice(0, 20);
       if (!played.length && !now && !tidalPlaying()) box.appendChild(el('p', { 'class': 'note', style: 'margin-top:18px', text: t('home_empty2') }));
       if (played.length) section(box, t('recently_played'), shelfAlbums(played));
+      var smartSlot = el('div', { 'data-sl-slot': '1' }); box.appendChild(smartSlot); smartHomeRows(smartSlot);
       var later = LATER.map(function (id) { return ALBUMS[id]; }).filter(Boolean).slice(0, 20);
       if (later.length && laterShelfOn()) section(box, t('later_title'), shelfAlbums(later, { later: true }));
       var seen = {}, artists = [];
@@ -2925,19 +3008,453 @@ html.offline .dl-no { opacity: .38; }
       JOBS_TIMER = setTimeout(jobsWatch, j.scan.running ? 3000 : (j.dr.running || (j.info && j.info.running) || (j.learn && j.learn.phase) || (j.mpd && j.mpd.running)) ? 10000 : 30000);
     }).catch(function () { JOBS_TIMER = setTimeout(jobsWatch, 30000); });
   }
+  // ---------------------------------------------------------------- smart lists
+  // Saved rule-based lists of albums, kept on the home server (one set for the household). The server evaluates them (GET api/smart:
+  // each list with its members, plus the play facts); this page only draws them, sorts a view and finishes the one rule only the
+  // phone can decide (downloaded on this phone). Lists are edited at home; away from home they are listened to, kept downloaded
+  // on the phone and shown on the home page.
+  var SLI = { plus: 'M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z', close: 'M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z',
+    check: 'M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z', bolt: 'M7 2v11h3v9l7-12h-4l4-8z', chev: 'M8.59 16.59 13.17 12 8.59 7.41 10 6l6 6-6 6z',
+    plane: 'M21 16v-2l-8-5V3.5c0-.83-.67-1.5-1.5-1.5S10 2.67 10 3.5V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5l8 2.5z' };
+  function sli(n) { return svgIcon('sl_' + n, SLI[n]); }
+  var SMART = null, SMART_SORT = {}, SMART_EDITOR = null;
+  var SMART_EDIT = !REMOTE;                                  // created, changed and deleted at home only
+  var SMART_KEEP = false, SMART_HOME_APP = false;
+  try { SMART_KEEP = REMOTE_DL && typeof OppoMusic.setSmartKept === 'function' && typeof OppoMusic.smartKept === 'function'; } catch (e) { SMART_KEEP = false; }
+  try { SMART_HOME_APP = REMOTE && typeof OppoMusic.smartHome === 'function'; } catch (e) { SMART_HOME_APP = false; }
+  var SMART_SORTS = ['added', 'last', 'lastold', 'plays', 'artist', 'title', 'year', 'dr', 'rand'];
+  var SMART_LIMITS = [0, 10, 25, 50, 100];
+  var SMART_PERIODS = [7, 30, 91, 182, 365, 730];
+  var SMART_DECADES = [1950, 1960, 1970, 1980, 1990, 2000, 2010, 2020];
+  var SMART_OPS = {
+    genre: ['is', 'not'], artist: ['is', 'has'], decade: ['is'], year: ['ge', 'le', 'eq'], format: ['is', 'not'], hires: ['yes', 'no'], ch: ['is'], dr: ['ge', 'le', 'eq'],
+    added: ['in', 'out', 'month'], last: ['in', 'out', 'never'], plays: ['ge', 'le', 'eq'], fav: ['yes', 'no'], later: ['yes', 'no'], dl: ['yes', 'no'] };
+  var SMART_KIND = { genre: 'enum', artist: 'text', decade: 'enum', year: 'num', format: 'enum', hires: 'none', ch: 'enum', dr: 'num', added: 'period', last: 'period', plays: 'num',
+    fav: 'none', later: 'none', dl: 'none' };
+  var SMART_ADD_ORDER = ['genre', 'decade', 'format', 'hires', 'ch', 'dr', 'added', 'last', 'plays', 'fav', 'later', 'dl', 'artist', 'year'];
+  function smartFields() { return Object.keys(SMART_OPS).filter(function (f) { return f !== 'dl' || SMART_KEEP; }); }
+  function smartNoVal(r) { return SMART_KIND[r.f] === 'none' || r.op === 'month' || r.op === 'never'; }
+  function smartDefault(f) {
+    return { genre: 'Rock', decade: 1970, year: 2000, format: 'SACD', ch: 'multi', dr: 12, added: 30, last: 182, plays: 5, artist: '' }[f];
+  }
+  function smartRule(f) { var r = { f: f, op: SMART_OPS[f][0] }; if (smartDefault(f) !== undefined) r.v = smartDefault(f); return r; }
+  function smartPeriod(n) { return t('sl_per_' + n) !== 'sl_per_' + n ? t('sl_per_' + n) : t('sl_per_days', n); }
+  function smartDecade(d) { return t('sl_decade', LANG === 'fr' && d < 2000 ? String(d).slice(2) : d); }          // 1970s, Années 70, Années 2000
+  function smartSym(op) { return op === 'ge' ? '≥' : op === 'le' ? '≤' : '='; }
+  function smartRuleText(r) {
+    var v = r.v, op = r.op, ci;
+    switch (r.f) {
+      case 'genre': return t('sl_f_genre') + (op === 'is' ? ' : ' : ' ≠ ') + v;
+      case 'artist': return op === 'is' ? t('sl_f_artist') + ' : ' + (v || '…') : t('sl_artist_has', v || '…');
+      case 'decade': return smartDecade(v);
+      case 'year': return t('sl_f_year') + ' ' + smartSym(op) + ' ' + v;
+      case 'format': return op === 'is' ? v : t('sl_f_format') + ' ≠ ' + v;
+      case 'hires': return t(op === 'yes' ? 'sl_hires_yes' : 'sl_hires_no');
+      case 'ch': return t(v === 'multi' ? 'sl_multi' : 'sl_stereo');
+      case 'dr': return 'DR ' + smartSym(op) + ' ' + v;
+      case 'added': return op === 'month' ? t('sl_added_month') : t(op === 'in' ? 'sl_added_in' : 'sl_added_out', smartPeriod(v));
+      case 'last': return op === 'never' ? t('sl_last_never') : t(op === 'in' ? 'sl_last_in' : 'sl_last_out', smartPeriod(v));
+      case 'plays': return t('sl_f_plays_short') + ' ' + smartSym(op) + ' ' + v;
+      case 'fav': return t(op === 'yes' ? 'sl_fav_yes' : 'sl_fav_no');
+      case 'later': return t(op === 'yes' ? 'sl_later_yes' : 'sl_later_no');
+      case 'dl': return t(op === 'yes' ? 'sl_dl_yes' : 'sl_dl_no');
+    }
+    return '';
+  }
+  function smartSummary(L) {
+    var rs = (L.rules || []).map(smartRuleText);
+    return rs.length ? rs.join(L.match === 'any' ? ' ' + t('sl_or') + ' ' : ' + ') : t('sl_whole');
+  }
+  function smartName(L) { return L.name || t('sl_p_' + (L.preset || 'none')); }
+  function smartSortName(k) { return t('sl_s_' + k).replace(/ \(.*/, '').toLowerCase(); }
+  function smartOffline() { return REMOTE && document.documentElement.classList.contains('offline'); }
+  function smartHas(id) { return REMOTE_DL && dlAlbumState(id) !== ''; }
+  function smartKept() { if (!SMART_KEEP) return []; try { return JSON.parse(OppoMusic.smartKept() || '[]'); } catch (e) { return []; } }
+  function smartIsKept(id) { return smartKept().indexOf(id) >= 0; }
+  function smartPlays(id) { return (SMART && SMART.plays[id]) || null; }
+  function smartPending() {
+    if (!SMART_HOME_APP || typeof OppoMusic.smartHomePending !== 'function' || !SMART) return;
+    try {
+      var p = JSON.parse(OppoMusic.smartHomePending() || '{}');
+      SMART.lists.forEach(function (L) { if (p[L.id] !== undefined) L.home = !!p[L.id]; });
+    } catch (e) { /* none */ }
+  }
+  function loadSmart(force) {
+    if (!force && SMART && Date.now() - SMART.at < 15000) return Promise.resolve(SMART);
+    return api('smart').then(function (d) {
+      SMART = { lists: (d && d.lists) || [], plays: (d && d.plays) || {}, limits: (d && d.limits) || {}, at: Date.now() };
+      smartPending();
+      return SMART;
+    }).catch(function (e) { if (SMART) return SMART; throw e; });
+  }
+  function smartPillCount() {
+    var pill = document.querySelector('[data-tab="smart"]');
+    if (pill && SMART && !pill.querySelector('small')) pill.appendChild(el('small', { text: nf(SMART.lists.length) }));
+  }
+  function smartList(id) { return SMART && SMART.lists.filter(function (L) { return L.id === id; })[0] || null; }
+  // the album order of a sort key (the server's own, for the sorts of a view and for a list with a phone rule)
+  function smartSort(ids, sort) {
+    var seed = Math.floor(Date.now() / 86400000), pl = function (i) { return SMART.plays[i]; };
+    var tie = function (x, y) { var a = ALBUMS[x], b = ALBUMS[y], ka = (a.artist || '').toLowerCase(), kb = (b.artist || '').toLowerCase();
+      if (ka !== kb) return ka < kb ? -1 : 1; ka = (a.title || '').toLowerCase(); kb = (b.title || '').toLowerCase(); return ka < kb ? -1 : ka > kb ? 1 : 0; };
+    var by = function (f) { return function (x, y) { return f(x) - f(y) || tie(x, y); }; };
+    var last = function (i) { return pl(i) ? pl(i)[1] : -1; };
+    var cmp = { added: by(function (i) { return -(ALBUMS[i].added || 0); }), last: by(function (i) { return -last(i); }), lastold: by(last),
+      plays: by(function (i) { return -(pl(i) ? pl(i)[0] : 0); }), year: by(function (i) { return -(ALBUMS[i].year || 0); }), dr: by(function (i) { return -(ALBUMS[i].dr || 0); }),
+      artist: tie, title: function (x, y) { var a = ALBUMS[x], b = ALBUMS[y], ka = (a.title || '').toLowerCase(), kb = (b.title || '').toLowerCase(); return ka < kb ? -1 : ka > kb ? 1 : tie(x, y); },
+      rand: function (x, y) { var hx = smartHash(x + '|' + seed), hy = smartHash(y + '|' + seed); return hx - hy || (x < y ? -1 : 1); } };
+    return ids.slice().sort(cmp[sort] || tie);
+  }
+  function smartHash(s) { var h = 2166136261, i; for (i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; }
+  // the members: the server's, finished here for a rule on what this phone holds
+  function smartIds(L) {
+    var ids = (L.ids || []).filter(function (i) { return ALBUMS[i]; });
+    if (!L.phone) return ids;
+    var dl = L.rules.filter(function (r) { return r.f === 'dl'; });
+    if (L.match === 'any') {
+      var have = {}; ids.forEach(function (i) { have[i] = 1; });
+      Object.keys(ALBUMS).forEach(function (i) { if (!have[i] && dl.some(function (r) { return smartHas(i) === (r.op === 'yes'); })) ids.push(i); });
+    } else ids = ids.filter(function (i) { return dl.every(function (r) { return smartHas(i) === (r.op === 'yes'); }); });
+    ids = smartSort(ids, L.sort);
+    return L.limit ? ids.slice(0, L.limit) : ids;
+  }
+  function smartShown(L) { var ids = smartIds(L); return smartOffline() ? ids.filter(smartHas) : ids; }
+  // the value a list is about, under each card
+  function smartExtra(id, L, sort) {
+    var a = ALBUMS[id], p = smartPlays(id), has = function (f) { return L.rules.some(function (r) { return r.f === f; }); };
+    var k = sort || L.sort, n = p ? p[0] : 0;
+    if (k === 'plays' || (has('plays') && k !== 'last' && k !== 'lastold' && k !== 'added')) return [n === 1 ? t('sl_play_one') : t('sl_play_n', nf(n)), true];
+    if (k === 'last' || k === 'lastold' || has('last')) return [p ? t('sl_played_ago', relDay(p[1])) : t('sl_never'), true];
+    if (k === 'added' || has('added')) return [a.added ? t('sl_added_ago', relDay(a.added)) : '', true];
+    if (k === 'dr' || has('dr')) return ['DR ' + (a.dr == null ? '—' : Math.round(a.dr)), false];
+    if (k === 'year' || has('decade') || has('year')) return [a.year ? String(a.year) : t('sl_year_unknown'), false];
+    if (has('genre')) return [a.genre || t('sl_no_genre'), false];
+    return ['', false];
+  }
+  function smartCard(id, L, sort) {
+    var card = albumCard(ALBUMS[id]), x = smartExtra(id, L, sort);
+    if (x[0]) card.appendChild(el('span', { 'class': 'x' + (x[1] ? ' fresh' : ''), text: x[0] }));
+    return card;
+  }
+  function smartMosaic(ids, L) {
+    var m = el('span', { 'class': 'mos' }), k, a, i;
+    for (k = 0; k < 4; k++) {
+      a = ALBUMS[ids[k]];
+      i = el('i', { 'class': a ? null : 'e', style: a ? '--c:' + (a.deep || '#2a2a30') : null });
+      if (a && a.cover) i.style.backgroundImage = 'url("api/cover/' + a.id + '?s=300' + (COVER_V[a.id] ? '&v=' + COVER_V[a.id] : '') + '")';
+      m.appendChild(i);
+    }
+    if (L) {
+      var kept = smartIsKept(L.id), tags = [];
+      if (kept) tags.push(el('span', { 'class': 'on', title: t('sl_keep') }, [svgIcon('download')]));
+      if (L.home) tags.push(el('span', { title: t('sl_home') }, [svgIcon('home')]));
+      if (tags.length) m.appendChild(el('span', { 'class': 'tag' }, tags));
+    }
+    return m;
+  }
+  function smartCount(n) { return n === 1 ? t('sl_album_one') : t('sl_album_n', nf(n)); }
+  function smartOffBar(text) { return el('div', { 'class': 'sl-offbar' }, [sli('plane'), el('span', { text: text })]); }
+
+  // ---- the Library tab: the lists as cards
+  function smartIndex() {
+    var holder = el('div', {}, [el('div', { 'class': 'empty', text: t('loading') })]);
+    loadSmart().then(function () {
+      holder.textContent = '';
+      smartPillCount();
+      var lists = SMART.lists, editable = SMART_EDIT, off = smartOffline();
+      holder.appendChild(el('p', { 'class': 'sl-lead', text: t('sl_lead') }));
+      if (off) holder.appendChild(smartOffBar(t('sl_off_index')));
+      holder.appendChild(el('div', { 'class': 'sl-top' }, [el('span', { 'class': 'count', text: t(lists.length === 1 ? 'sl_list_one' : 'sl_list_n', nf(lists.length)) }),
+        el('button', { 'class': 'btn primary', type: 'button', 'data-sl-new': '1', disabled: editable ? null : true, title: editable ? null : t('sl_at_home'),
+          onclick: function () { location.hash = '#/smart/new'; } }, [sli('plus'), t('sl_new')])]));
+      if (!editable) holder.appendChild(el('p', { 'class': 'help sl-note', text: t('sl_create_home') }));
+      var grid = el('div', { 'class': 'sl-grid' });
+      lists.forEach(function (L) {
+        var ids = smartShown(L), all = smartIds(L).length;
+        grid.appendChild(el('a', { 'class': 'sl-card', href: '#/smart/' + L.id, 'data-sl-card': L.id }, [smartMosaic(ids, L), el('span', { 'class': 'tx' }, [
+          el('span', { 'class': 't', text: smartName(L) }),
+          el('span', { 'class': 'n', text: off ? t('sl_of', nf(ids.length), smartCount(all)) : smartCount(all) }),
+          el('span', { 'class': 'r', text: smartSummary(L) + (L.limit ? ' · ' + t('sl_max', L.limit) : '') })])]));
+      });
+      if (editable) grid.appendChild(el('a', { 'class': 'sl-card new', href: '#/smart/new', 'data-sl-newcard': '1' }, [el('span', { 'class': 'mos' }, [sli('plus')]),
+        el('span', { 'class': 'tx' }, [el('span', { 'class': 't', text: t('sl_new') }), el('span', { 'class': 'r', text: t('sl_new_hint') })])]));
+      holder.appendChild(grid);
+      dlWatchList();
+    }).catch(function (e) { holder.textContent = ''; holder.appendChild(el('div', { 'class': 'empty', text: errText(e) })); });
+    return holder;
+  }
+
+  // ---- play a list: at home in the USB player's queue, away in the phone's own queue (the first albums, the rest as they load)
+  function smartPlay(ids, shuffle, name) {
+    if (!ids.length) return;
+    var order = ids.slice();
+    if (shuffle) order.sort(function () { return Math.random() - .5; });
+    if (REMOTE) {
+      var first = order.slice(0, 1), rest = order.slice(1, 12);
+      rItems(first[0]).then(function (items) {
+        if (!items.length) { toast(t('na_sacd'), true); return; }
+        try { OppoMusic.playLocal(JSON.stringify({ items: items, index: 0 })); } catch (e) { toast(t('err_generic', 'bridge'), true); return; }
+        toast(t('starting_remote')); setTimeout(localPoll, 800);
+        if (!REMOTE_Q) return;
+        rest.reduce(function (p, id) { return p.then(function () { return rItems(id).then(function (more) { if (more.length) OppoMusic.queueAdd(JSON.stringify({ items: more }), 'end'); }); }); }, Promise.resolve())
+          .catch(function () { /* the albums that loaded are queued */ });
+      }).catch(function (e) { toast(errText(e), true); });
+      return;
+    }
+    if (LIB && LIB.pi) {
+      toast(t('starting_pi'));
+      api('queue/add', { where: 'end', replace: true, local: { albums: order.slice(0, 100) } }).then(function () { setTimeout(poll, 1500); setTimeout(poll, 5000); })
+        .catch(function (e) { toast(errText(e), true); });
+    } else play({ album: order[0], track: ALBUMS[order[0]].format === 'SACD' ? null : 1, disc: ALBUMS[order[0]].format === 'SACD' ? 0 : null });
+  }
+
+  // ---- one list
+  function smartSetHome(L, on) {
+    L.home = on;
+    if (REMOTE) {
+      var kept = false;
+      try { kept = SMART_HOME_APP && !!OppoMusic.smartHome(L.id, !!on); } catch (e) { kept = false; }
+      if (!kept) toast(errText({ code: 'remote_unavailable' }), true); else toast(t(on ? 'sl_home_on' : 'sl_home_off'));
+      return Promise.resolve();
+    }
+    return api('smart/home', { id: L.id, on: on }).then(function () { toast(t(on ? 'sl_home_on' : 'sl_home_off')); }).catch(function (e) { L.home = !on; toast(errText(e), true); });
+  }
+  function smartSetKept(L, on) {
+    var done = false;
+    try { done = !!OppoMusic.setSmartKept(L.id, !!on); } catch (e) { done = false; }
+    if (!done) { toast(t('err_generic', 'bridge'), true); return; }
+    toast(t(on ? 'sl_keep_on' : 'sl_keep_off'));
+  }
+  function smartGb(ids) {
+    var mb = ids.reduce(function (s, i) { var a = ALBUMS[i]; return s + (a.n || 10) * (a.format === 'SACD' || a.format === 'DSD' ? 95 : a.hires ? 70 : 28); }, 0);
+    return mb >= 1000 ? (mb / 1000).toFixed(1).replace('.', LANG === 'fr' ? ',' : '.') + ' ' + t('su_gb') : mb + ' ' + t('sl_mb');
+  }
+  function smartPlayRow(L, ids) {
+    var play = el('button', { 'class': 'play-btn', type: 'button', 'data-sl-play': '1', disabled: ids.length ? null : true, onclick: function () { smartPlay(ids, false, smartName(L)); } }, [svgIcon('play'), t('sl_play')]);
+    var shuf = el('button', { 'class': 'btn', type: 'button', 'data-sl-shuffle': '1', disabled: ids.length ? null : true, onclick: function () { smartPlay(ids, true, smartName(L)); } }, [svgIcon('shuffle'), t('sl_shuffle')]);
+    var edit = el('button', { 'class': 'btn', type: 'button', 'data-sl-edit': '1', disabled: SMART_EDIT ? null : true, onclick: function () { location.hash = '#/smart/' + L.id + '/edit'; } }, [svgIcon('edit'), t('sl_modify')]);
+    return el('div', { 'class': 'sl-actions' }, [play, shuf, edit]);
+  }
+  function viewSmartList(main, id) {
+    var holder = el('div', {}, [el('div', { 'class': 'empty', text: t('loading') })]);
+    main.appendChild(holder);
+    loadSmart().then(function () {
+      var L = smartList(id);
+      holder.textContent = '';
+      if (!L) { holder.appendChild(el('div', { 'class': 'empty', 'data-sl-gone': '1', text: t('sl_gone') })); return; }
+      setTitle(smartName(L));
+      var all = smartIds(L), ids = smartShown(L), off = smartOffline(), kept = smartIsKept(L.id), sort = SMART_SORT[L.id] || L.sort;
+      holder.appendChild(el('div', { 'class': 'eyebrow', style: 'margin-top:6px', text: t('sl_one') }));
+      holder.appendChild(el('div', { 'class': 'sl-hero' }, [smartMosaic(ids), el('div', { 'class': 'tx' }, [el('h1', { 'class': 'display', text: smartName(L) }),
+        el('div', { 'class': 'meta' }, [el('b', { text: smartCount(all.length) }), ' · ' + t('sl_uptodate') + ' · ' + t('sl_sorted', smartSortName(L.sort)) + (L.limit ? ' · ' + t('sl_at_most', L.limit) : '')])])]));
+      var rs = (L.rules || []), chips = el('div', { 'class': 'sl-rules' });
+      if (!rs.length) chips.appendChild(el('span', { 'class': 'chip', text: t('sl_whole') }));
+      rs.forEach(function (r, k) {
+        if (k) chips.appendChild(el('span', { 'class': 'op', text: t(L.match === 'any' ? 'sl_or' : 'sl_and') }));
+        chips.appendChild(el('span', { 'class': 'chip' + (k ? '' : ' acc'), text: smartRuleText(r) }));
+      });
+      holder.appendChild(chips);
+      holder.appendChild(smartPlayRow(L, ids));
+      if (!SMART_EDIT) holder.appendChild(el('p', { 'class': 'help sl-note list', text: t('sl_edit_home') }));
+      var opts = el('div', { 'class': 'card sl-opts' });
+      if (SMART_KEEP) opts.appendChild(setRow({ id: 'sl-keep', title: t('sl_keep'), sw: kept, hint: kept ? t('sl_keep_hint_on', smartCount(all.length), smartGb(all)) : t('sl_keep_hint'),
+        act: function () { smartSetKept(L, !kept); refresh(); } }));
+      opts.appendChild(setRow({ id: 'sl-home', title: t('sl_home'), sw: !!L.home, hint: L.home ? t('sl_home_hint_on', smartName(L)) : t('sl_home_hint'), dim: off,
+        act: function () { if (off) return; smartSetHome(L, !L.home).then(function () { refresh(); }); } }));
+      holder.appendChild(opts);
+      if (off) holder.appendChild(smartOffBar(t('sl_off_list', nf(ids.length), nf(all.length))));
+      var sel = el('select', { 'class': 'sl-sel sl-sortsel', 'data-sl-sort': '1', 'aria-label': t('sl_sort') }, SMART_SORTS.map(function (k) { return el('option', { value: k, text: t('sl_s_' + k), selected: k === sort ? true : null }); }));
+      var grid = el('div');
+      function draw() {
+        grid.textContent = '';
+        var view = sort === L.sort && !L.phone ? ids : smartSort(ids, sort);
+        if (!view.length) { grid.appendChild(el('p', { 'class': 'empty', text: t(off ? 'sl_empty_off' : 'sl_empty') })); return; }
+        grid.appendChild(chunkGrid(view, function (i) { return smartCard(i, L, sort); }));
+      }
+      sel.addEventListener('change', function () { sort = sel.value; SMART_SORT[L.id] = sort; if (sort === 'rand') SMART_SORT[L.id] = 'rand'; draw(); });
+      holder.appendChild(el('div', { 'class': 'toolbar', style: 'margin-top:22px' }, [el('span', { 'class': 'count', text: smartCount(ids.length) }), el('span', { 'class': 'grow' }), sel]));
+      holder.appendChild(grid);
+      draw();
+      dlWatchList();
+      markCurrent();
+    }).catch(function (e) { holder.textContent = ''; holder.appendChild(el('div', { 'class': 'empty', text: errText(e) })); });
+  }
+
+  // ---- the editor (at home only)
+  function smartDraft(L) {
+    var d = L ? JSON.parse(JSON.stringify(L)) : { id: '', name: '', match: 'all', rules: [{ f: 'genre', op: 'is', v: 'Rock' }, { f: 'dr', op: 'ge', v: 12 }], sort: 'added', limit: 50, home: false };
+    if (L && !d.name) d.name = t('sl_p_' + (d.preset || 'none'));
+    d.keep = L ? smartIsKept(L.id) : false;
+    return { d: d, id: L ? L.id : '', seq: 0, timer: null };
+  }
+  function smartPayload(d) {
+    return { name: (d.name || '').trim() || smartSummary(d), match: d.match, rules: d.rules.map(function (r) { var o = { f: r.f, op: r.op }; if (!smartNoVal(r)) o.v = r.v; return o; }), sort: d.sort, limit: d.limit, home: !!d.home };
+  }
+  function smartEnum(f) {
+    if (f === 'genre') { var g = {}; LIB.albums.forEach(function (a) { if (a.genre) g[a.genre] = 1; }); return Object.keys(g).sort(function (x, y) { return x.localeCompare(y, LANG); }).map(function (x) { return [x, x]; }); }
+    if (f === 'decade') return SMART_DECADES.map(function (d) { return [d, smartDecade(d)]; });
+    if (f === 'format') {
+      var fm = { FLAC: 'FLAC', DSD: t('sl_fmt_dsd'), SACD: t('sl_fmt_sacd'), M4A: 'M4A' };
+      LIB.albums.forEach(function (a) { if (a.format && a.format !== 'MIX' && !fm[a.format]) fm[a.format] = a.format; });
+      return Object.keys(fm).map(function (x) { return [x, fm[x]]; });
+    }
+    if (f === 'ch') return [['multi', t('sl_multi_l')], ['stereo', t('sl_stereo_l')]];
+    return [];
+  }
+  function smartSelect(opts, value, attrs) {
+    var s = el('select', Object.assign({ 'class': 'sl-sel' }, attrs || {}), opts.map(function (o) { return el('option', { value: String(o[0]), text: o[1], selected: String(o[0]) === String(value) ? true : null }); }));
+    s.value = String(value);
+    return s;
+  }
+  function smartPreviewDraw(E, d) {
+    var box = $('sl-prev'); if (!box) return;
+    box.textContent = '';
+    if (d.phone) { box.appendChild(el('div', { 'class': 'none', text: t('sl_prev_phone') })); return; }
+    box.appendChild(el('div', { 'class': 'top' }, [el('b', { text: nf(d.count) }), el('span', { text: (d.count === 1 ? t('sl_prev_one') : t('sl_prev_n')) +
+      (E.d.limit && d.total > d.count ? ' ' + t('sl_prev_limited', nf(d.total)) : '') + ' · ' + t('sl_prev_of', nf(d.of)) })]));
+    if (d.ids.length) {
+      box.appendChild(el('div', { 'class': 'minis' }, d.ids.slice(0, 6).map(function (i) { return ALBUMS[i] ? coverEl(i, ALBUMS[i].title, 300) : null; })));
+      box.appendChild(el('div', { 'class': 'help', style: 'margin-top:8px', text: d.ids.slice(0, 3).map(function (i) { return (ALBUMS[i] || {}).title; }).filter(Boolean).join(' · ') + (d.count > 3 ? '…' : '') }));
+    } else box.appendChild(el('div', { 'class': 'none', text: t('sl_prev_none') }));
+  }
+  function smartPreview(E) {
+    clearTimeout(E.timer);
+    var seq = ++E.seq;
+    E.timer = setTimeout(function () {
+      api('smart/preview', { list: smartPayload(E.d) }).then(function (r) { if (seq === E.seq && SMART_EDITOR === E) smartPreviewDraw(E, r); })
+        .catch(function (e) { if (seq === E.seq && $('sl-prev')) { $('sl-prev').textContent = ''; $('sl-prev').appendChild(el('div', { 'class': 'none', text: errText(e) })); } });
+    }, 300);
+  }
+  function smartRuleRow(E, r, k) {
+    var d = E.d, nv = smartNoVal(r), kind = SMART_KIND[r.f], v = null;
+    var upd = function () { smartPreview(E); };
+    if (!nv) {
+      if (kind === 'enum') v = smartSelect(smartEnum(r.f), r.v, { 'data-sl-v': k, 'aria-label': t('sl_value') });
+      else if (kind === 'period') v = smartSelect(SMART_PERIODS.concat(SMART_PERIODS.indexOf(r.v) < 0 ? [r.v] : []).map(function (p) { return [p, smartPeriod(p)]; }), r.v, { 'data-sl-v': k, 'aria-label': t('sl_value') });
+      else if (kind === 'num') v = el('input', { 'class': 'sl-in', type: 'number', inputmode: 'numeric', value: r.v == null ? '' : String(r.v), 'data-sl-v': k, 'aria-label': t('sl_value') });
+      else v = el('input', { 'class': 'sl-in', type: 'text', list: 'sl-artists', placeholder: t('sl_artist_ph'), value: r.v || '', 'data-sl-v': k, 'aria-label': t('sl_value') });
+      v.addEventListener(v.tagName === 'SELECT' ? 'change' : 'input', function () {
+        r.v = kind === 'num' ? (v.value === '' ? '' : +v.value) : kind === 'period' || r.f === 'decade' ? +v.value : v.value; upd();
+      });
+    }
+    var f = smartSelect(smartFields().map(function (x) { return [x, t('sl_f_' + x)]; }), r.f, { 'data-sl-f': k, 'aria-label': t('sl_criterion') });
+    var o = smartSelect(SMART_OPS[r.f].map(function (x) { return [x, t('sl_o_' + r.f + '_' + x)]; }), r.op, { 'data-sl-o': k, 'aria-label': t('sl_condition') });
+    f.addEventListener('change', function () { d.rules[k] = smartRule(f.value); smartRulesDraw(E); smartPreview(E); });
+    o.addEventListener('change', function () { r.op = o.value; if (!smartNoVal(r) && r.v === undefined) r.v = smartDefault(r.f); smartRulesDraw(E); smartPreview(E); });
+    var rm = el('button', { 'class': 'rm', type: 'button', 'data-sl-rm': k, 'aria-label': t('sl_remove_rule'), onclick: function () { d.rules.splice(k, 1); smartRulesDraw(E); smartPreview(E); } }, [sli('close')]);
+    return el('div', { 'class': 'rule' + (nv ? ' nov' : ''), 'data-sl-rule': k }, [el('span', { 'class': 'f' }, [f]), el('span', { 'class': 'o' }, [o]), nv ? null : el('span', { 'class': 'vv' }, [v]), rm]);
+  }
+  function smartRulesDraw(E) {
+    var box = $('sl-rules'); if (!box) return;
+    box.textContent = '';
+    if (!E.d.rules.length) box.appendChild(el('p', { 'class': 'help', style: 'margin:4px 2px', text: t('sl_no_rules') }));
+    E.d.rules.forEach(function (r, k) {
+      if (k) box.appendChild(el('div', { 'class': 'rule-join', text: t(E.d.match === 'any' ? 'sl_or' : 'sl_and') }));
+      box.appendChild(smartRuleRow(E, r, k));
+    });
+    var add = $('sl-add'); if (add) add.disabled = E.d.rules.length >= ((SMART && SMART.limits.rules) || 12);
+  }
+  function smartSave(E) {
+    var body = { list: smartPayload(E.d) };
+    if (E.id) body.id = E.id;
+    var btn = document.querySelector('[data-sl-save]'); if (btn) btn.disabled = true;
+    api('smart/save', body).then(function (r) {
+      var id = r.id || E.id;
+      if (SMART_KEEP && E.d.keep !== smartIsKept(id)) smartSetKept({ id: id }, E.d.keep);
+      SMART_EDITOR = null; SMART = null;
+      toast(t('sl_saved'));
+      location.hash = '#/smart/' + id;
+    }).catch(function (e) { if (btn) btn.disabled = false; toast(errText(e), true); });
+  }
+  function viewSmartEdit(main, id) {
+    var back = id && id !== 'new' ? '#/smart/' + id : '#/library';
+    var holder = el('div', { 'class': 'ed' }, [el('div', { 'class': 'empty', text: t('loading') })]);
+    main.appendChild(holder);
+    loadSmart().then(function () {
+      var L = id && id !== 'new' ? smartList(id) : null;
+      holder.textContent = '';
+      if (id !== 'new' && !L) { holder.appendChild(el('div', { 'class': 'empty', 'data-sl-gone': '1', text: t('sl_gone') })); return; }
+      var title = t(L ? 'sl_edit_title' : 'sl_new_title');
+      setTitle(title);
+      if (!SMART_EDIT) {
+        holder.append(el('h1', { 'class': 'page-h display sl-sub-h', text: title }), el('div', { 'class': 'sl-away', 'data-sl-away': '1', html: null }, [t('sl_away_note'), el('br'), t('sl_away_note2')]));
+        return;
+      }
+      if (!SMART_EDITOR || SMART_EDITOR.id !== (L ? L.id : '')) SMART_EDITOR = smartDraft(L);
+      var E = SMART_EDITOR, d = E.d;
+      holder.append(el('h1', { 'class': 'page-h display sl-sub-h', text: title }), el('p', { 'class': 'sl-lead', text: t('sl_ed_lead') }));
+      var name = el('input', { type: 'text', id: 'sl-name', value: d.name, placeholder: t('sl_name_ph'), autocomplete: 'off', maxlength: String((SMART && SMART.limits.name) || 80) });
+      name.addEventListener('input', function () { d.name = name.value; });
+      holder.append(el('h2', { text: t('sl_h_name') }), el('div', { 'class': 'field' }, [name]));
+      var seg = el('span', { 'class': 'seg', id: 'sl-match' }, ['all', 'any'].map(function (m) {
+        return el('button', { type: 'button', 'data-sl-m': m, 'aria-pressed': String(d.match === m), onclick: function () {
+          d.match = m; Array.prototype.forEach.call(seg.children, function (b) { b.setAttribute('aria-pressed', String(b.getAttribute('data-sl-m') === m)); }); smartRulesDraw(E); smartPreview(E); } }, [t(m === 'all' ? 'sl_all' : 'sl_any')]);
+      }));
+      holder.append(el('h2', { text: t('sl_h_rules') }), el('div', { 'class': 'match' }, [el('span', { text: t('sl_keep_albums') }), seg]), el('div', { id: 'sl-rules' }),
+        el('button', { 'class': 'btn add-rule', type: 'button', id: 'sl-add', 'data-sl-add': '1', onclick: function () {
+          var used = d.rules.map(function (r) { return r.f; }), fields = smartFields();
+          var nf_ = SMART_ADD_ORDER.filter(function (f) { return fields.indexOf(f) >= 0 && used.indexOf(f) < 0; })[0] || 'genre';
+          d.rules.push(smartRule(nf_)); smartRulesDraw(E); smartPreview(E); } }, [sli('plus'), t('sl_add_rule')]));
+      holder.appendChild(el('datalist', { id: 'sl-artists' }, LIB.artists.map(function (a) { return el('option', { value: a.name }); })));
+      var sort = smartSelect(SMART_SORTS.map(function (k) { return [k, t('sl_s_' + k)]; }), d.sort, { id: 'sl-sort' });
+      var limit = smartSelect(SMART_LIMITS.map(function (n) { return [n, n ? t('sl_albums_n', n) : t('sl_no_limit')]; }).concat(SMART_LIMITS.indexOf(d.limit) < 0 ? [[d.limit, t('sl_albums_n', d.limit)]] : []), d.limit, { id: 'sl-limit' });
+      sort.addEventListener('change', function () { d.sort = sort.value; smartPreview(E); });
+      limit.addEventListener('change', function () { d.limit = +limit.value; smartPreview(E); });
+      holder.append(el('h2', { text: t('sl_h_order') }), el('div', { 'class': 'two' }, [el('label', {}, [t('sl_sort_by'), sort]), el('label', {}, [t('sl_limit'), limit])]));
+      holder.appendChild(el('div', { 'class': 'prev', id: 'sl-prev', 'aria-live': 'polite' }, [el('div', { 'class': 'none', text: t('loading') })]));
+      var optsCard = el('div', { 'class': 'card sl-opts', style: 'margin-top:16px' });
+      optsCard.appendChild(setRow({ id: 'sl-e-home', title: t('sl_home'), hint: t('sl_home_hint'), sw: !!d.home, act: function () { d.home = !d.home; this.setAttribute('aria-checked', String(d.home)); } }));
+      if (SMART_KEEP) optsCard.appendChild(setRow({ id: 'sl-e-keep', title: t('sl_keep'), hint: t('sl_keep_hint'), sw: !!d.keep, act: function () { d.keep = !d.keep; this.setAttribute('aria-checked', String(d.keep)); } }));
+      holder.appendChild(optsCard);
+      holder.appendChild(el('div', { 'class': 'sl-ed-actions' }, [
+        el('button', { 'class': 'btn primary', type: 'button', 'data-sl-save': '1', onclick: function () { smartSave(E); } }, [sli('check'), t('sl_save')]),
+        el('button', { 'class': 'btn', type: 'button', 'data-sl-cancel': '1', onclick: function () { SMART_EDITOR = null; location.hash = back; } }, [t('sl_cancel')]),
+        el('span', { 'class': 'grow' }),
+        L ? el('button', { 'class': 'btn danger', type: 'button', 'data-sl-del': '1', onclick: function () {
+          api('smart/delete', { id: L.id }).then(function () { SMART_EDITOR = null; SMART = null; toast(t('sl_deleted', smartName(L))); location.hash = '#/library'; })
+            .catch(function (e) { toast(errText(e), true); }); } }, [svgIcon('trash'), t('sl_delete')]) : null]));
+      smartRulesDraw(E);
+      smartPreview(E);
+    }).catch(function (e) { holder.textContent = ''; holder.appendChild(el('div', { 'class': 'empty', text: errText(e) })); });
+  }
+  function viewSmart(main, h) {
+    ambient();
+    var id = h[1];
+    if (h[2] === 'edit' || id === 'new') viewSmartEdit(main, id === 'new' ? 'new' : id);
+    else viewSmartList(main, id);
+  }
+
+  // ---- the home page: a row for each list shown there (the household's choice), between "Recently played" and "Listen later"
+  function smartHomeRows(slot) {
+    loadSmart().then(function () {
+      var off = smartOffline();
+      SMART.lists.filter(function (L) { return L.home; }).forEach(function (L) {
+        var ids = smartShown(L);
+        var content = ids.length ? el('div', { 'class': 'shelf' }, ids.slice(0, 10).map(function (i) { return smartCard(i, L); })) :
+          el('p', { 'class': 'empty small', text: t(off ? 'sl_home_empty_off' : 'sl_home_empty') });
+        var head = el('div', { 'class': 'sec-h' }, [el('h2', { text: smartName(L) }),
+          el('span', { 'class': 'sl-tag' }, [sli('bolt'), smartCount(smartIds(L).length)]), el('span', { 'class': 'grow' }),
+          el('button', { 'class': 'more', type: 'button', text: t('see_all'), onclick: function () { location.hash = '#/smart/' + L.id; } })]);
+        slot.appendChild(el('section', { 'class': 'sec', 'data-sl-home': L.id }, [head, content]));
+      });
+    }).catch(function () { /* no lists: nothing to show */ });
+  }
   function viewLibrary(main) {
     ambient();
     setTitle(t('nav_library'));
     var genres = topGenres();
     var tabs = [['albums', 'tab_albums', LIB.albums.length], ['artists', 'tab_artists', LIB.artists.length], ['composers', 'tab_composers', (LIB.composers || []).length],
-                ['genres', 'tab_genres', genres.length], ['tracks', 'tab_tracks', trackCount()], ['folders', 'tab_folders', null], ['playlists', 'tab_playlists', null]];
+                ['genres', 'tab_genres', genres.length], ['tracks', 'tab_tracks', trackCount()], ['folders', 'tab_folders', null], ['playlists', 'tab_playlists', null], ['smart', 'tab_smart', SMART ? SMART.lists.length : null]];
     if (!tabs.some(function (x) { return x[0] === LIB_TAB; })) LIB_TAB = 'albums';
     var body = el('div');
     main.append(el('h1', { 'class': 'page-h display', text: t('nav_library') }),
       el('div', { 'class': 'pills', role: 'tablist' }, tabs.map(function (x) {
-        return el('button', { 'class': 'pill', type: 'button', role: 'tab', 'aria-selected': String(LIB_TAB === x[0]), onclick: function () { LIB_TAB = x[0]; saveLibTab(); refresh(); } }, [t(x[1]), x[2] === null ? null : el('small', { text: nf(x[2]) })]);
+        return el('button', { 'class': 'pill', type: 'button', role: 'tab', 'data-tab': x[0], 'aria-selected': String(LIB_TAB === x[0]), onclick: function () { LIB_TAB = x[0]; saveLibTab(); refresh(); } }, [t(x[1]), x[2] === null ? null : el('small', { text: nf(x[2]) })]);
       })), el('div', { 'class': 'jobs-host in-lib' }), body);
     jobsDraw();
+    var selPill = main.querySelector('.pill[aria-selected="true"]');          // the tab chosen shows even when it sits past the edge of the row
+    if (selPill && selPill.parentNode.scrollWidth > selPill.parentNode.clientWidth) selPill.parentNode.scrollLeft = Math.max(0, selPill.offsetLeft - (selPill.parentNode.clientWidth - selPill.offsetWidth) / 2);
+    if (LIB_TAB !== 'smart') loadSmart().then(smartPillCount).catch(function () { /* no count */ });
     if (LIB_TAB === 'artists') {
       var ps = LIB.artists.slice().sort(function (x, y) { return sortKey(x.name) < sortKey(y.name) ? -1 : 1; });
       body.append(el('div', { style: 'height:18px' }), chunkGrid(ps, function (p) { return personCard(p); }, 'grid people'));
@@ -2955,6 +3472,8 @@ html.offline .dl-no { opacity: .38; }
       body.append(foldersBody());
     } else if (LIB_TAB === 'playlists') {
       body.append(playlistsBody());
+    } else if (LIB_TAB === 'smart') {
+      body.append(smartIndex());
     } else if (LIB_TAB === 'genres') {
       body.append(el('div', { style: 'height:18px' }), genreTiles(genres));
     } else if (LIB_TAB === 'tracks') {
@@ -4477,6 +4996,72 @@ html.offline .dl-no { opacity: .38; }
     ph_home: 'Home', ph_later: 'Show “Listen later” on the home page', ph_later_hint: 'A row under Recently played' });
   Object.assign(I18N.fr, { later_title: 'À écouter plus tard', m_later_add: 'À écouter plus tard', m_later_remove: 'Retirer de « À écouter plus tard »', later_add: 'Ajouté à « À écouter plus tard »', later_remove: 'Retiré de « À écouter plus tard »',
     ph_home: 'Accueil', ph_later: 'Afficher « À écouter plus tard » sur l’accueil', ph_later_hint: 'Une rangée sous les écoutés récemment' });
+  Object.assign(I18N.en, {
+    tab_smart: 'Smart lists', sl_title: 'Smart lists',
+    sl_lead: 'Lists of albums that update themselves, from your rules. They are kept on the home server: the whole household finds them, at home and away, and in Android Auto (Library).', sl_list_one: '{0} list',
+    sl_list_n: '{0} lists', sl_new: 'New list', sl_new_hint: 'Genre, year, format, DR, plays…', sl_at_home: 'At home', sl_create_home: 'Lists are created and changed at home.', sl_edit_home: 'Editable at home.',
+    sl_one: 'Smart list', sl_uptodate: 'up to date', sl_sorted: 'sorted by {0}', sl_at_most: '{0} at most', sl_max: '{0} max.', sl_album_one: '1 album', sl_album_n: '{0} albums', sl_of: '{0} of {1}', sl_whole: 'Whole library',
+    sl_or: 'or', sl_and: 'and', sl_play: 'Play', sl_shuffle: 'Shuffle', sl_modify: 'Modify', sl_gone: 'This list does not exist any more.', sl_sort: 'Sort', sl_keep: 'Keep downloaded',
+    sl_keep_hint: 'Downloads its albums on this phone and follows the list (smart downloads)', sl_keep_hint_on: 'On this phone · {0} · ≈ {1} · follows the list, on Wi-Fi', sl_keep_on: 'The list is kept downloaded',
+    sl_keep_off: 'The list is no longer kept downloaded', sl_mb: 'MB', sl_home: 'Show on the home page', sl_home_hint: 'Adds a row to the home page, for the whole household',
+    sl_home_hint_on: 'A “{0}” row on the home page, for the whole household', sl_home_on: 'Added to the home page', sl_home_off: 'Removed from the home page', sl_home_empty: 'No album for now.',
+    sl_home_empty_off: 'No downloaded album in this list.', sl_off_index: 'Offline: each list shows its downloaded albums.', sl_off_list: 'Offline: {0} of {1} albums downloaded.', sl_empty: 'No album matches these rules for now.',
+    sl_empty_off: 'No album of this list is downloaded.', sl_play_one: '1 play', sl_play_n: '{0} plays', sl_never: 'never played', sl_played_ago: 'played {0}', sl_added_ago: 'added {0}', sl_year_unknown: 'year unknown',
+    sl_no_genre: 'no genre', sl_edit_title: 'Modify the list', sl_new_title: 'New list', sl_ed_lead: 'Saved on the home server, for the whole household.', sl_away_note: 'Smart lists are created and changed at home.',
+    sl_away_note2: 'Here you can listen to them, keep them downloaded and show them on the home page.', sl_h_name: 'Name', sl_name_ph: 'For example: Well-recorded rock', sl_h_rules: 'Rules',
+    sl_keep_albums: 'Keep the albums that match', sl_all: 'all the rules', sl_any: 'at least one', sl_add_rule: 'Add a rule', sl_remove_rule: 'Remove the rule', sl_no_rules: 'No rule: the list holds the whole library.',
+    sl_criterion: 'Criterion', sl_condition: 'Condition', sl_value: 'Value', sl_artist_ph: 'Artist name', sl_h_order: 'Order and size', sl_sort_by: 'Sort by', sl_limit: 'Limit', sl_no_limit: 'No limit', sl_albums_n: '{0} albums',
+    sl_prev_one: 'album matches', sl_prev_n: 'albums match', sl_prev_limited: '(limited, {0} without the limit)', sl_prev_of: 'of {0}', sl_prev_none: 'No album for now. The list fills up as soon as one matches.',
+    sl_prev_phone: 'This list depends on what this phone holds: the preview leaves that rule out.', sl_save: 'Save', sl_cancel: 'Cancel', sl_delete: 'Delete', sl_saved: 'List saved', sl_deleted: '“{0}” deleted',
+    sl_f_genre: 'Genre', sl_f_artist: 'Artist', sl_f_decade: 'Decade', sl_f_year: 'Year', sl_f_format: 'Format', sl_f_hires: 'Hi-Res', sl_f_ch: 'Channels', sl_f_dr: 'DR (dynamic range)', sl_f_added: 'Date added',
+    sl_f_last: 'Last played', sl_f_plays: 'Number of plays', sl_f_plays_short: 'Plays', sl_f_fav: 'Favourite', sl_f_later: 'In “Listen later”', sl_f_dl: 'Downloaded on this phone', sl_o_genre_is: 'is', sl_o_genre_not: 'is not',
+    sl_o_artist_is: 'is', sl_o_artist_has: 'contains', sl_o_decade_is: 'is', sl_o_format_is: 'is', sl_o_format_not: 'is not', sl_o_year_ge: '≥', sl_o_year_le: '≤', sl_o_year_eq: '=', sl_o_dr_ge: '≥', sl_o_dr_le: '≤',
+    sl_o_dr_eq: '=', sl_o_plays_ge: '≥', sl_o_plays_le: '≤', sl_o_plays_eq: '=', sl_o_hires_yes: 'yes', sl_o_hires_no: 'no', sl_o_fav_yes: 'yes', sl_o_fav_no: 'no', sl_o_later_yes: 'yes', sl_o_later_no: 'no', sl_o_dl_yes: 'yes',
+    sl_o_dl_no: 'no', sl_o_ch_is: 'is', sl_o_added_in: 'in the last', sl_o_added_out: 'more than … ago', sl_o_added_month: 'this month', sl_o_last_in: 'in the last', sl_o_last_out: 'more than … ago', sl_o_last_never: 'never',
+    sl_decade: '{0}s', sl_artist_has: 'Artist contains {0}', sl_hires_yes: 'Hi-Res', sl_hires_no: 'Not Hi-Res', sl_multi: 'Multichannel', sl_stereo: 'Stereo', sl_multi_l: 'multichannel', sl_stereo_l: 'stereo',
+    sl_fmt_dsd: 'DSD (DSF/DFF)', sl_fmt_sacd: 'SACD (disc image)', sl_added_month: 'Added this month', sl_added_in: 'Added less than {0} ago', sl_added_out: 'Added more than {0} ago', sl_last_never: 'Never played',
+    sl_last_in: 'Played less than {0} ago', sl_last_out: 'Not played for {0}', sl_fav_yes: 'Favourite', sl_fav_no: 'Not a favourite', sl_later_yes: 'Listen later', sl_later_no: 'Not in “Listen later”', sl_dl_yes: 'Downloaded',
+    sl_dl_no: 'Not downloaded', sl_per_7: '7 days', sl_per_30: '30 days', sl_per_91: '3 months', sl_per_182: '6 months', sl_per_365: '1 year', sl_per_730: '2 years', sl_per_days: '{0} days', sl_s_added: 'Date added (newest first)',
+    sl_s_last: 'Last played (most recent first)', sl_s_lastold: 'Last played (oldest first)', sl_s_plays: 'Number of plays', sl_s_artist: 'Artist', sl_s_title: 'Title', sl_s_year: 'Year (newest first)',
+    sl_s_dr: 'DR (highest first)', sl_s_rand: 'Random', sl_p_never: 'Never played', sl_p_month: 'Added this month', sl_p_hires: 'Hi-Res', sl_p_multi: 'Multichannel', sl_p_favold: 'Favourites not played for 6 months',
+    sl_p_top: 'Most played', sl_p_dr12: 'High DR (≥ 12)', sl_p_70s: 'The 70s', sl_p_none: 'Smart list', err_bad_name: 'The name must be 1 to 80 characters.', err_bad_rule: 'A rule is incomplete or not valid.',
+    err_bad_match: 'Choose all the rules or at least one.', err_bad_sort: 'This sort is not known.', err_bad_limit: 'This limit is not valid.', err_too_many_rules: 'Too many rules (12 at most).',
+    err_too_many_lists: 'Too many lists (50 at most).'
+  });
+  Object.assign(I18N.fr, {
+    tab_smart: 'Listes intelligentes', sl_title: 'Listes intelligentes',
+    sl_lead: 'Des listes d’albums qui se mettent à jour toutes seules, d’après vos règles. Elles sont enregistrées sur le serveur de la maison : tout le foyer les retrouve, à la maison comme à distance, et dans Android Auto (Bibliothèque).',
+    sl_list_one: '{0} liste', sl_list_n: '{0} listes', sl_new: 'Nouvelle liste', sl_new_hint: 'Genre, année, format, DR, écoutes…', sl_at_home: 'À la maison', sl_create_home: 'Les listes se créent et se modifient à la maison.',
+    sl_edit_home: 'Modifiable à la maison.', sl_one: 'Liste intelligente', sl_uptodate: 'à jour', sl_sorted: 'tri : {0}', sl_at_most: '{0} au plus', sl_max: '{0} max.', sl_album_one: '1 album', sl_album_n: '{0} albums',
+    sl_of: '{0} sur {1}', sl_whole: 'Toute la bibliothèque', sl_or: 'ou', sl_and: 'et', sl_play: 'Lire', sl_shuffle: 'Aléatoire', sl_modify: 'Modifier', sl_gone: 'Cette liste n’existe plus.', sl_sort: 'Tri',
+    sl_keep: 'Garder téléchargée', sl_keep_hint: 'Télécharge ses albums sur ce téléphone et suit la liste (téléchargements intelligents)', sl_keep_hint_on: 'Sur ce téléphone · {0} · ≈ {1} · suit la liste, en Wi-Fi',
+    sl_keep_on: 'La liste est gardée téléchargée', sl_keep_off: 'La liste n’est plus gardée téléchargée', sl_mb: 'Mo', sl_home: 'Afficher sur l’accueil', sl_home_hint: 'Ajoute une rangée sur la page d’accueil, pour tout le foyer',
+    sl_home_hint_on: 'Une rangée « {0} » sur l’accueil, pour tout le foyer', sl_home_on: 'Ajoutée à l’accueil', sl_home_off: 'Retirée de l’accueil', sl_home_empty: 'Aucun album pour l’instant.',
+    sl_home_empty_off: 'Aucun album téléchargé dans cette liste.', sl_off_index: 'Hors ligne : chaque liste montre ses albums téléchargés.', sl_off_list: 'Hors ligne : {0} albums téléchargés sur {1}.',
+    sl_empty: 'Aucun album ne correspond à ces règles pour l’instant.', sl_empty_off: 'Aucun album de cette liste n’est téléchargé.', sl_play_one: '1 écoute', sl_play_n: '{0} écoutes', sl_never: 'jamais écouté',
+    sl_played_ago: 'écouté {0}', sl_added_ago: 'ajouté {0}', sl_year_unknown: 'année inconnue', sl_no_genre: 'sans genre', sl_edit_title: 'Modifier la liste', sl_new_title: 'Nouvelle liste',
+    sl_ed_lead: 'Enregistrée sur le serveur de la maison, pour tout le foyer.', sl_away_note: 'Les listes intelligentes se créent et se modifient à la maison.',
+    sl_away_note2: 'Ici, vous pouvez les écouter, les garder téléchargées et les afficher sur l’accueil.', sl_h_name: 'Nom', sl_name_ph: 'Par exemple : Rock bien enregistré', sl_h_rules: 'Règles',
+    sl_keep_albums: 'Garder les albums qui respectent', sl_all: 'toutes les règles', sl_any: 'au moins une', sl_add_rule: 'Ajouter une règle', sl_remove_rule: 'Retirer la règle',
+    sl_no_rules: 'Aucune règle : la liste contient toute la bibliothèque.', sl_criterion: 'Critère', sl_condition: 'Condition', sl_value: 'Valeur', sl_artist_ph: 'Nom de l’artiste', sl_h_order: 'Ordre et taille',
+    sl_sort_by: 'Trier par', sl_limit: 'Limite', sl_no_limit: 'Sans limite', sl_albums_n: '{0} albums', sl_prev_one: 'album correspond', sl_prev_n: 'albums correspondent', sl_prev_limited: '(limité, {0} sans la limite)',
+    sl_prev_of: 'sur {0}', sl_prev_none: 'Aucun album pour l’instant. La liste se remplira dès qu’un album correspondra.', sl_prev_phone: 'Cette liste dépend de ce que ce téléphone contient : l’aperçu laisse cette règle de côté.',
+    sl_save: 'Enregistrer', sl_cancel: 'Annuler', sl_delete: 'Supprimer', sl_saved: 'Liste enregistrée', sl_deleted: '« {0} » supprimée', sl_f_genre: 'Genre', sl_f_artist: 'Artiste', sl_f_decade: 'Décennie', sl_f_year: 'Année',
+    sl_f_format: 'Format', sl_f_hires: 'Hi-Res', sl_f_ch: 'Canaux', sl_f_dr: 'DR (plage dynamique)', sl_f_added: 'Date d’ajout', sl_f_last: 'Dernière écoute', sl_f_plays: 'Nombre d’écoutes', sl_f_plays_short: 'Écoutes',
+    sl_f_fav: 'Favori', sl_f_later: 'Dans « À écouter plus tard »', sl_f_dl: 'Téléchargé sur ce téléphone', sl_o_genre_is: 'est', sl_o_genre_not: 'n’est pas', sl_o_artist_is: 'est', sl_o_artist_has: 'contient',
+    sl_o_decade_is: 'est', sl_o_format_is: 'est', sl_o_format_not: 'n’est pas', sl_o_year_ge: '≥', sl_o_year_le: '≤', sl_o_year_eq: '=', sl_o_dr_ge: '≥', sl_o_dr_le: '≤', sl_o_dr_eq: '=', sl_o_plays_ge: '≥', sl_o_plays_le: '≤',
+    sl_o_plays_eq: '=', sl_o_hires_yes: 'oui', sl_o_hires_no: 'non', sl_o_fav_yes: 'oui', sl_o_fav_no: 'non', sl_o_later_yes: 'oui', sl_o_later_no: 'non', sl_o_dl_yes: 'oui', sl_o_dl_no: 'non', sl_o_ch_is: 'est',
+    sl_o_added_in: 'dans les derniers', sl_o_added_out: 'il y a plus de', sl_o_added_month: 'ce mois-ci', sl_o_last_in: 'dans les derniers', sl_o_last_out: 'il y a plus de', sl_o_last_never: 'jamais', sl_decade: 'Années {0}',
+    sl_artist_has: 'Artiste contient {0}', sl_hires_yes: 'Hi-Res', sl_hires_no: 'Pas Hi-Res', sl_multi: 'Multicanal', sl_stereo: 'Stéréo', sl_multi_l: 'multicanal', sl_stereo_l: 'stéréo', sl_fmt_dsd: 'DSD (DSF/DFF)',
+    sl_fmt_sacd: 'SACD (image de disque)', sl_added_month: 'Ajouté ce mois-ci', sl_added_in: 'Ajouté depuis moins de {0}', sl_added_out: 'Ajouté il y a plus de {0}', sl_last_never: 'Jamais écouté',
+    sl_last_in: 'Écouté depuis moins de {0}', sl_last_out: 'Pas écouté depuis {0}', sl_fav_yes: 'Favori', sl_fav_no: 'Pas favori', sl_later_yes: 'À écouter plus tard', sl_later_no: 'Pas dans « À écouter plus tard »',
+    sl_dl_yes: 'Téléchargé', sl_dl_no: 'Pas téléchargé', sl_per_7: '7 jours', sl_per_30: '30 jours', sl_per_91: '3 mois', sl_per_182: '6 mois', sl_per_365: '1 an', sl_per_730: '2 ans', sl_per_days: '{0} jours',
+    sl_s_added: 'Date d’ajout (récents d’abord)', sl_s_last: 'Dernière écoute (récentes d’abord)', sl_s_lastold: 'Dernière écoute (anciennes d’abord)', sl_s_plays: 'Nombre d’écoutes', sl_s_artist: 'Artiste', sl_s_title: 'Titre',
+    sl_s_year: 'Année (récents d’abord)', sl_s_dr: 'DR (élevé d’abord)', sl_s_rand: 'Aléatoire', sl_p_never: 'Jamais écoutés', sl_p_month: 'Ajoutés ce mois-ci', sl_p_hires: 'Hi-Res', sl_p_multi: 'Multicanal',
+    sl_p_favold: 'Favoris pas écoutés depuis 6 mois', sl_p_top: 'Les plus écoutés', sl_p_dr12: 'DR élevé (≥ 12)', sl_p_70s: 'Années 70', sl_p_none: 'Liste intelligente', err_bad_name: 'Le nom doit faire de 1 à 80 caractères.',
+    err_bad_rule: 'Une règle est incomplète ou invalide.', err_bad_match: 'Choisissez toutes les règles ou au moins une.', err_bad_sort: 'Ce tri est inconnu.', err_bad_limit: 'Cette limite n’est pas valide.',
+    err_too_many_rules: 'Trop de règles (12 au plus).', err_too_many_lists: 'Trop de listes (50 au plus).'
+  });
   Object.assign(I18N.en, { because_you: 'Because you listened to {0}', rediscover: 'Rediscover', home_hires: 'Hi-Res', appears_on: 'Appears on' });
   Object.assign(I18N.fr, { because_you: 'Parce que tu as écouté {0}', rediscover: 'À redécouvrir', home_hires: 'Hi-Res', appears_on: 'Apparaît sur' });
   var DSP_FS = 48000, DSP_SHELF = { lowpass: 1, highpass: 1, notch: 1 };

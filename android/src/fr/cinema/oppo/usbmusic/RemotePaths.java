@@ -13,7 +13,7 @@ final class RemotePaths {
     static final Pattern ID = Pattern.compile("^[0-9a-f]{12}$");
     static final Pattern KEY = Pattern.compile("^(?:f|d\\d{1,2}):\\d{1,3}$");
     private static final Pattern PAGE_GET = Pattern.compile("^(?:/|/index\\.html|/manifest\\.webmanifest|/icon\\.png|/fonts/[A-Za-z0-9_.-]+\\.woff2"
-            + "|/api/(?:library|tracks|favorites|later|history|folders|playlists|lyrics)|/api/album/[0-9a-f]{12}(?:/info)?"
+            + "|/api/(?:library|tracks|favorites|later|smart|history|folders|playlists|lyrics)|/api/album/[0-9a-f]{12}(?:/info)?"
             + "|/api/artist/[0-9a-f]{12}(?:/image|/appears-on)?|/api/cover/[0-9a-f]{12}"
             + "|/r/v1/size/[0-9a-f]{12}|/r/v1/radio/stations|/r/v1/radio/logo/[A-Za-z0-9_-]{1,64})$");
     private static final Pattern LONG_LIVED = Pattern.compile("^(?:/icon\\.png|/fonts/.+|/api/cover/[0-9a-f]{12}|/api/artist/[0-9a-f]{12}/image|/r/v1/radio/logo/.+)$");
@@ -54,9 +54,37 @@ final class RemotePaths {
     }
 
     /** The body of POST /r/v1/favorite. */
-    static String favoriteBody(String album, boolean on) {
-        if (!validId(album)) throw new IllegalArgumentException("bad_item");
-        return "{\"album\":\"" + album + "\",\"on\":" + on + "}";
+    static String favoriteBody(String album, boolean on) { return queueBody("album", album, on); }
+
+    /** The body of a queued choice: {"album"|"list": id, "on": bool} (the heart and Listen later name an album, "Show on the home page" a smart list). */
+    static String queueBody(String key, String id, boolean on) {
+        if (!validId(id) || !("album".equals(key) || "list".equals(key))) throw new IllegalArgumentException("bad_item");
+        return "{\"" + key + "\":\"" + id + "\",\"on\":" + on + "}";
+    }
+
+    /** The smart lists kept downloaded on this phone, "id,id" with `id` added or taken off (no duplicates, valid ids only, at most `max`, the newest kept). */
+    static String keptListsSet(String csv, String id, boolean on, int max) {
+        java.util.ArrayList<String> out = new java.util.ArrayList<>(keptLists(csv));
+        out.remove(id);
+        if (on && validId(id)) out.add(id);
+        while (out.size() > Math.max(1, max)) out.remove(0);
+        return String.join(",", out);
+    }
+
+    /** The valid list ids of a "id,id" string, in order, without duplicates. */
+    static java.util.List<String> keptLists(String csv) {
+        java.util.ArrayList<String> out = new java.util.ArrayList<>();
+        if (csv != null) for (String e : csv.split(",")) if (validId(e) && !out.contains(e)) out.add(e);
+        return out;
+    }
+
+    /** GET /r/v1/smart: the albums the phone should keep. `sources` as the server takes them ("favorite,recent,later,discovery,lists"), `lists` the kept smart lists. */
+    static String smartPath(long budget, String level, String sources, String lists, String skip) {
+        StringBuilder src = new StringBuilder(sources == null ? "" : sources);
+        java.util.List<String> kept = keptLists(lists);
+        if (!kept.isEmpty() && !java.util.Arrays.asList(src.toString().split(",")).contains("lists")) src.append(src.length() > 0 ? "," : "").append("lists");
+        return "/r/v1/smart?budget=" + budget + "&q=" + level + (src.length() > 0 ? "&sources=" + src : "") + (kept.isEmpty() ? "" : "&lists=" + String.join(",", kept))
+                + (skip == null || skip.isEmpty() ? "" : "&skip=" + skip);
     }
 
     /**

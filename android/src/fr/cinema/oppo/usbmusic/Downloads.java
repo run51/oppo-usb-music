@@ -83,8 +83,25 @@ final class Downloads {
     static void setSmart(Context c, boolean on, long smartLimit, boolean charging, boolean idle, String sources) {
         prefs(c).edit().putBoolean("smart", on).putLong("smartLimit", Math.max(0, smartLimit)).putBoolean("smartCharging", charging)
                 .putBoolean("smartIdle", idle).putString("smartSources", sources == null ? "" : sources).apply();
-        if (on) SmartDownloadJob.schedule(c); else SmartDownloadJob.cancel(c);
+        if (smartActive(c)) SmartDownloadJob.schedule(c); else SmartDownloadJob.cancel(c);
     }
+
+    /** The smart lists kept downloaded on this phone (their members are a source of the smart downloads), "Keep downloaded" on each list. */
+    static java.util.List<String> keptLists(Context c) { return RemotePaths.keptLists(prefs(c).getString("keptLists", "")); }
+
+    /** Keeps (or stops keeping) a smart list downloaded; the daily job (and one run now, in the background) fetches its albums. */
+    static boolean setKeptList(final Context c, String id, boolean on) {
+        if (!RemotePaths.validId(id)) return false;
+        synchronized (Downloads.class) {
+            prefs(c).edit().putString("keptLists", RemotePaths.keptListsSet(prefs(c).getString("keptLists", ""), id, on, 50)).apply();
+        }
+        if (smartActive(c)) SmartDownloadJob.schedule(c); else SmartDownloadJob.cancel(c);
+        if (on) new Thread(new Runnable() { public void run() { SmartDownloadJob.runNow(c); } }, "smart-kept-now").start();
+        return true;
+    }
+
+    /** Smart downloads run when they are on, or when a list is kept (then its members are the only source if the sources are off). */
+    static boolean smartActive(Context c) { return smartOn(c) || !keptLists(c).isEmpty(); }
 
     static boolean metered(Context c) {
         try {
@@ -236,7 +253,7 @@ final class Downloads {
         try {
             JSONObject o = new JSONObject(json == null ? "{}" : json);
             if (o.has("quality")) setQuality(c, o.optString("quality"));
-            if (o.has("wifiOnly")) { setWifiOnly(c, o.optBoolean("wifiOnly", true)); if (smartOn(c)) SmartDownloadJob.schedule(c); }
+            if (o.has("wifiOnly")) { setWifiOnly(c, o.optBoolean("wifiOnly", true)); if (smartActive(c)) SmartDownloadJob.schedule(c); }
             if (o.has("smart")) setSmart(c, o.optBoolean("smart"), smartLimit(c), smartCharging(c), smartIdle(c), smartSources(c));
         } catch (Exception e) { Diag.error("saveSettings", e); }
         return stateJson(c, album);

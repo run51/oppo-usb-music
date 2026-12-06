@@ -38,6 +38,7 @@ public class LogicTest {
         pairing();
         radioRelay();
         diagLog();
+        autoCar();
         levels();
         downloads();
         offlinePolicy();
@@ -46,8 +47,10 @@ public class LogicTest {
         radio();
         drain();
         upgrade();
+        startupStalls();
         refusals();
         loopback();
+        GaplessTests.run();
         System.out.println(ok + " checks passed, " + ko + " failed");
         System.exit(ko == 0 ? 0 : 1);
     }
@@ -103,6 +106,16 @@ public class LogicTest {
         long tdns = System.nanoTime();
         check(!Endpoints.resolvable("slow.duckdns.org:8099", 300, rp, h -> Thread.sleep(5000)) && (System.nanoTime() - tdns) < 2_000_000_000L, "a resolver that hangs is given up");
         check(RemotePaths.favoriteBody(A, true).equals("{\"album\":\"" + A + "\",\"on\":true}"), "favorite body");
+        check(RemotePaths.queueBody("list", A, false).equals("{\"list\":\"" + A + "\",\"on\":false}"), "smart home body names a list");
+        try { RemotePaths.queueBody("rules", A, true); check(false, "queue body refuses another key"); } catch (IllegalArgumentException e) { check(true, "queue body refuses another key"); }
+        // the smart lists kept downloaded on the phone, and the smart download request
+        check(RemotePaths.keptListsSet("", A, true, 3).equals(A) && RemotePaths.keptListsSet(A, A, true, 3).equals(A) && RemotePaths.keptListsSet(A + "," + B, A, false, 3).equals(B), "kept lists: add, no duplicate, remove");
+        check(RemotePaths.keptListsSet(A, "bad", true, 3).equals(A) && RemotePaths.keptLists("x,," + A + "," + A + ",zz," + B).size() == 2, "kept lists: only valid ids");
+        check(RemotePaths.keptListsSet(RemotePaths.keptListsSet(RemotePaths.keptListsSet("", A, true, 2), B, true, 2), "0123456789cc", true, 2).equals(B + ",0123456789cc"), "kept lists: capped, the newest stay");
+        check(RemotePaths.smartPath(500, "cd", "favorite,recent", "", "").equals("/r/v1/smart?budget=500&q=cd&sources=favorite,recent"), "smart path: no list, as before");
+        check(RemotePaths.smartPath(500, "cd", "favorite", A + "," + B, A).equals("/r/v1/smart?budget=500&q=cd&sources=favorite,lists&lists=" + A + "," + B + "&skip=" + A), "smart path: kept lists are a source");
+        check(RemotePaths.smartPath(500, "cd", "", A, "").equals("/r/v1/smart?budget=500&q=cd&sources=lists&lists=" + A), "smart path: kept lists alone");
+        check(RemotePaths.smartPath(500, "cd", "favorite,lists", A, "").equals("/r/v1/smart?budget=500&q=cd&sources=favorite,lists&lists=" + A), "smart path: lists named once");
         try { RemotePaths.favoriteBody("../x", true); check(false, "favorite body rejects a bad id"); } catch (IllegalArgumentException e) { check(true, "favorite body rejects a bad id"); }
         String q = RemotePaths.favoriteQueueAdd("", A, true, 3);
         q = RemotePaths.favoriteQueueAdd(q, B, true, 3);
@@ -218,9 +231,9 @@ public class LogicTest {
         try { RemotePaths.stream("0123456789AB", "f:1", 0); check(false, "id refused"); } catch (IllegalArgumentException e) { check(true, ""); }
         check(RemotePaths.startParam(12500).matches("^\\d{1,6}(\\.\\d{1,3})?$"), "t matches the server's regex");
         String[] yes = { "/", "/index.html", "/api/library", "/api/album/0123456789ab", "/api/album/0123456789ab/info", "/api/artist/0123456789ab/image",
-            "/api/cover/0123456789ab", "/fonts/inter.woff2", "/api/lyrics", "/manifest.webmanifest", "/api/folders", "/api/playlists", "/api/later", "/r/v1/size/0123456789ab" };
+            "/api/cover/0123456789ab", "/fonts/inter.woff2", "/api/lyrics", "/manifest.webmanifest", "/api/folders", "/api/playlists", "/api/later", "/api/smart", "/r/v1/size/0123456789ab" };
         String[] no = { "/api/status", "/api/settings", "/api/jobs", "/api/key", "/r/v1/hello", "/api/album/xyz", "/api/album/0123456789ab/cover", "/fonts/../x.woff2", "/api/remote",
-            "/api/updates", "/api/events", "/api/folders/x", "/api/playlists/1", "/api/later/x", "/r/v1/later", "/r/v1/size/xyz", "/r/v1/size/0123456789ab/x", "/r/v1/size" };
+            "/api/updates", "/api/events", "/api/folders/x", "/api/playlists/1", "/api/later/x", "/r/v1/later", "/api/smart/preview", "/api/smart/save", "/api/smart/0123456789ab", "/r/v1/lists", "/r/v1/size/xyz", "/r/v1/size/0123456789ab/x", "/r/v1/size" };
         for (String p : yes) check(RemotePaths.allowedGet(p), "allowed " + p);
         for (String p : no) check(!RemotePaths.allowedGet(p), "refused " + p);
         check(RemotePaths.artPath("/api/cover/0123456789ab?s=600") && !RemotePaths.artPath("/api/cover/0123456789ab?s=6&x=1"), "art path");
@@ -939,6 +952,90 @@ public class LogicTest {
         check(DiagLog.bytes(big) <= DiagLog.MAX_BYTES && big.startsWith("hdr"), "diagnostic report stays under the server's limit");
     }
 
+    // ---- the app never sits on a blank screen: dead addresses, slow servers, network changes
+
+    static void startupStalls() throws Exception {
+        // lanPossible: mobile data alone cannot reach the home address; unknown transports are tried
+        check(!Startup.lanPossible(true, false, false, false) && Startup.lanPossible(true, true, false, false) && Startup.lanPossible(true, false, true, false)
+                && Startup.lanPossible(true, false, false, true) && Startup.lanPossible(false, false, false, false), "lan is tried on Wi-Fi, Ethernet, VPN and when unknown, not on mobile data");
+        // the home decision on Wi-Fi: 4 s, one retry while there is time, back-off 30/60/120 s, only in front on remote with Wi-Fi
+        check(Startup.lanHelloBudget(0, 0) == 4000 && Startup.lanHelloBudget(1, 4100) == 4000 && Startup.lanHelloBudget(1, 6000) == 0 && Startup.lanHelloBudget(2, 0) == 0,
+                "lan hello: 4 s, always a second try when the first ended early, never a third");
+        check(Startup.lanRecheckDelayMs(0) == 30000 && Startup.lanRecheckDelayMs(1) == 60000 && Startup.lanRecheckDelayMs(2) == 120000 && Startup.lanRecheckDelayMs(9) == 120000,
+                "lan re-check: 30 s then 60 s then 120 s");
+        check(Startup.lanRecheckDue(true, "remote", true, false) && !Startup.lanRecheckDue(false, "remote", true, false) && !Startup.lanRecheckDue(true, "home", true, false)
+                && !Startup.lanRecheckDue(true, "remote", false, false) && !Startup.lanRecheckDue(true, "remote", true, true), "lan re-check only in front, remote, on Wi-Fi, no check running");
+        // the stall decision
+        String R = "remote", H = "home";
+        check(Startup.stall(0, 0, 99999, R, true, true, false) == Startup.STALL_NONE, "stall: nothing asked");
+        check(Startup.stall(1000, 2000, 99999, R, true, true, false) == Startup.STALL_NONE, "stall: a page on the screen");
+        check(Startup.stall(1000, 0, 5999, R, true, true, false) == Startup.STALL_NONE && Startup.stall(1000, 0, 6000, R, true, true, false) == Startup.STALL_OFFLINE,
+                "stall: both dead with a copy: the copy after 5 s, never the problem page");
+        check(Startup.stall(1000, 0, 7000, R, true, true, true) == Startup.STALL_NONE && Startup.stall(1000, 0, 21000, R, true, true, true) == Startup.STALL_PROBLEM,
+                "stall: the copy was asked for and still nothing at 20 s: the problem page");
+        check(Startup.stall(1000, 0, 7000, R, true, false, false) == Startup.STALL_NONE && Startup.stall(1000, 0, 21000, R, true, false, false) == Startup.STALL_PROBLEM,
+                "stall: both dead without a copy: the problem page at 20 s, not before");
+        check(Startup.stall(1000, 0, 21000, R, false, false, false) == Startup.STALL_PROBLEM && Startup.stall(1000, 0, 7000, R, false, true, false) == Startup.STALL_NONE,
+                "stall: not paired: a copy means nothing");
+        check(Startup.stall(1000, 0, 7000, H, true, true, false) == Startup.STALL_TO_REMOTE && Startup.stall(1000, 0, 6999, H, true, true, false) == Startup.STALL_NONE
+                && Startup.stall(1000, 0, 7000, H, false, true, false) == Startup.STALL_NONE, "stall: home page not coming at the edge of the Wi-Fi: remote mode after 6 s (paired only)");
+        check(!Startup.reloadDue(10000, 11000, 3000) && Startup.reloadDue(10000, 13000, 3000) && Startup.reloadDue(0, 1, 3000), "recovery reloads are spaced");
+
+        ExecutorService pool = Executors.newCachedThreadPool();
+        Endpoints e = new Endpoints("192.0.2.10:8101", "203.0.113.5:8101", null);
+
+        // dead LAN (a timeout, as from mobile data) + live WAN: WAN wins after the head start, nothing waits for the LAN timeout
+        final java.util.Map<String, String> seen = new java.util.concurrent.ConcurrentHashMap<>();
+        long t0 = System.nanoTime();
+        String w = Endpoints.race(e.order(null), 300, 5000, pool, ep -> {
+            if (ep.startsWith("192.")) { Thread.sleep(3000); throw new java.net.SocketTimeoutException("failed to connect"); }
+            Thread.sleep(80); return true;
+        }, (ep, ok, ms, err) -> seen.put(ep, (ok ? "ok " : "fail ") + ms + " " + err));
+        long ms = (System.nanoTime() - t0) / 1000000;
+        check("203.0.113.5:8101".equals(w) && ms >= 290 && ms < 1500, "dead LAN, live WAN: WAN wins in " + ms + " ms");
+        check(seen.get("203.0.113.5:8101") != null && seen.get("203.0.113.5:8101").startsWith("ok "), "the winner is reported with its time (" + seen.get("203.0.113.5:8101") + ")");
+        check(seen.get("192.0.2.10:8101") != null && seen.get("192.0.2.10:8101").contains("cancelled"), "the LAN probe cut short is reported (" + seen.get("192.0.2.10:8101") + ")");
+
+        // both dead: every address gets an error with a time; no winner within the limit
+        seen.clear();
+        t0 = System.nanoTime();
+        w = Endpoints.race(e.order(null), 100, 800, pool, ep -> { if (ep.startsWith("192.")) throw new java.net.SocketTimeoutException("connect timed out"); Thread.sleep(5000); return true; },
+                (ep, ok, m, err) -> seen.put(ep, (ok ? "ok " : "fail ") + m + " " + err));
+        ms = (System.nanoTime() - t0) / 1000000;
+        check(w == null && ms < 1500, "both dead: no winner in " + ms + " ms");
+        check(seen.size() == 2 && seen.get("192.0.2.10:8101").contains("SocketTimeoutException") && seen.get("203.0.113.5:8101").contains("cancelled"),
+                "both dead: an error per address (" + seen + ")");
+
+        // network change mid-race: the old network's winner is forgotten, the next choice races again and finds the other address
+        Endpoints.Chooser ch = new Endpoints.Chooser();
+        ch.set(e);
+        final AtomicBoolean wifi = new AtomicBoolean(true);
+        Endpoints.Prober p = ep -> { Thread.sleep(20); return wifi.get() ? ep.startsWith("192.") : ep.startsWith("203."); };
+        check("192.0.2.10:8101".equals(ch.choose(pool, p, 3000)) && "192.0.2.10:8101".equals(ch.current()), "on Wi-Fi the LAN wins");
+        wifi.set(false);
+        ch.networkChanged();
+        check(ch.current() == null && "203.0.113.5:8101".equals(ch.choose(pool, p, 3000)), "after the network change the WAN is found at once");
+
+        // Budget: the server answers in time -> its answer; slow -> timed out at the budget, the late answer triggers onLate (switch to connected)
+        final AtomicInteger timeouts = new AtomicInteger(), lates = new AtomicInteger();
+        Budget.Outcome<String> o = Budget.call(pool, () -> { Thread.sleep(50); return "live"; }, 1000, v -> true, timeouts::incrementAndGet, lates::incrementAndGet);
+        check(!o.timedOut && "live".equals(o.value) && timeouts.get() == 0, "budget: an answer in time is used");
+        final java.util.concurrent.CountDownLatch late = new java.util.concurrent.CountDownLatch(1);
+        t0 = System.nanoTime();
+        o = Budget.call(pool, () -> { Thread.sleep(700); return "live"; }, 150, v -> true, timeouts::incrementAndGet, () -> { lates.incrementAndGet(); late.countDown(); });
+        ms = (System.nanoTime() - t0) / 1000000;
+        check(o.timedOut && o.value == null && ms < 500 && timeouts.get() == 1 && lates.get() == 0, "budget: slow server: the copy is shown after the budget (" + ms + " ms)");
+        check(late.await(3, java.util.concurrent.TimeUnit.SECONDS) && lates.get() == 1, "budget: the server answers after the offline page: switch to connected, once");
+        // a late failure or a stale answer does not switch
+        lates.set(0);
+        o = Budget.call(pool, () -> { Thread.sleep(300); return null; }, 50, v -> true, null, lates::incrementAndGet);
+        Thread.sleep(600);
+        check(o.timedOut && lates.get() == 0, "budget: a late failure does not switch");
+        o = Budget.call(pool, () -> { throw new IOException("down"); }, 500, v -> true, timeouts::incrementAndGet, lates::incrementAndGet);
+        check(!o.timedOut && o.value == null, "budget: a failure within the budget is not a timeout");
+        pool.shutdownNow();
+    }
+
     static void refusals() {
         check("station_refused".equals(RadioQueue.errorOf("{\"error\": \"station_refused\", \"status\": 403}")) && RadioQueue.errorOf("<html>").isEmpty() && RadioQueue.errorOf(null).isEmpty(), "relay error id from a body");
         check("AAC 320".equals(RadioQueue.altOf("{\"error\":\"station_refused\",\"alt\":\"AAC 320\"}")) && RadioQueue.altOf("{}").isEmpty(), "lossy twin hint");
@@ -1121,5 +1218,141 @@ public class LogicTest {
         for (String op : new String[] { "remove", "move", "jump", "shuffle", "repeat" })
             check(app.contains("\"" + op + "\".equals(op)") && (page.contains("queueEdit('" + op + "'") || page.contains("edit('" + op + "'")), "queueEdit op " + op + " on both sides");
         check(app.contains("\"next\".equals(where)") && page.contains("rQueue('next'") && page.contains("rQueue('end'"), "queueAdd next / end on both sides");
+    }
+
+    static AutoTree.Album alb(String id, String artist, String title) { return new AutoTree.Album(id, title, artist); }
+
+    static void autoCar() {
+        // ids
+        check(AutoTree.parse("root").kind == AutoTree.Kind.LIST && AutoTree.parse("radio/featured").kind == AutoTree.Kind.LIST && AutoTree.parse("library/artists").kind == AutoTree.Kind.LIST && AutoTree.parse("recent").kind == AutoTree.Kind.LIST, "auto: list ids");
+        AutoTree.Node a = AutoTree.parse(AutoTree.album("0123456789ab"));
+        check(a.kind == AutoTree.Kind.ALBUM && "0123456789ab".equals(a.album), "auto: album id");
+        AutoTree.Node t = AutoTree.parse(AutoTree.track("0123456789ab", "d0:12"));
+        check(t.kind == AutoTree.Kind.TRACK && "d0:12".equals(t.key) && "0123456789ab".equals(t.album), "auto: track id");
+        check(AutoTree.parse("s/abc_DEF-1").kind == AutoTree.Kind.STATION && AutoTree.parse("s/abc_DEF-1").station.equals("abc_DEF-1"), "auto: station id");
+        check(AutoTree.parse(AutoTree.section("radioFrance")).section.equals("radioFrance"), "auto: section id");
+        check(AutoTree.parse("shuffle").kind == AutoTree.Kind.SHUFFLE && AutoTree.parse("notice").kind == AutoTree.Kind.NOTICE && AutoTree.parse("endless").kind == AutoTree.Kind.ENDLESS, "auto: shuffle, endless and notice");
+        check(AutoTree.parse(AutoTree.albumShuffle("0123456789ab")).kind == AutoTree.Kind.ALBUM_SHUFFLE && AutoTree.parse(AutoTree.albumRadio("0123456789ab")).album.equals("0123456789ab")
+                && AutoTree.parse(AutoTree.albumRadio("0123456789ab")).kind == AutoTree.Kind.ALBUM_RADIO, "auto: album shuffle and radio ids");
+        check(AutoTree.parse(AutoTree.artist("0123456789ab")).artist.equals("0123456789ab") && AutoTree.parse(AutoTree.genre("jazz-blues")).genre.equals("jazz-blues") && AutoTree.parse("g/\u30b8\u30e3\u30ba").kind == AutoTree.Kind.GENRE, "auto: artist and genre ids");
+        for (String bad : new String[] { null, "", "a/zz", "a/0123456789abc", "t/0123456789ab", "t/0123456789ab/x:1", "t/0123456789ab/f:1/x", "s/", "s/a b", "radio/featured/", "radio/featured/a/b", "../etc", "A/0123456789ab", "ar/zz", "g/", "g/Jazz", "g/a--b", "ash/zz", "arad/", "g/a/b" })
+            check(AutoTree.parse(bad).kind == AutoTree.Kind.BAD, "auto: bad id " + bad);
+        // the table: at most 4 tabs under the root, every folder parses, every parent exists, titles named
+        check(AutoTree.children(AutoTree.ROOT).size() == 4, "auto: four root tabs");
+        for (AutoTree.Def d : AutoTree.TABLE) {
+            check(AutoTree.parse(d.id).kind == AutoTree.Kind.LIST, "auto: folder parses " + d.id);
+            check(d.parent.equals(AutoTree.ROOT) || AutoTree.def(d.parent) != null, "auto: parent exists " + d.id);
+            check(d.titleKey.startsWith("auto_") && (d.style == AutoTree.LIST || d.style == AutoTree.GRID), "auto: def fields " + d.id);
+        }
+        check(AutoTree.groups(AutoTree.HOME).size() == 3 && AutoTree.groups(AutoTree.HOME).get(0).id.equals("recent") && AutoTree.groups(AutoTree.HOME).get(2).id.equals("fav")
+                && AutoTree.children(AutoTree.HOME).isEmpty(), "auto: home groups in order, no folder under Home");
+        check(AutoTree.children(AutoTree.LIBRARY).size() == 4 && AutoTree.children(AutoTree.LIBRARY).get(0).id.equals("library/albums") && AutoTree.children(AutoTree.LIBRARY).get(3).id.equals("library/smart") && AutoTree.children(AutoTree.RADIO).get(0).id.equals("radio/featured"), "auto: library folders, Smart lists last, no playlists yet");
+        check(AutoTree.def(AutoTree.LIB_SMART).titleKey.equals("auto_smart") && AutoTree.def(AutoTree.LIB_SMART).style == AutoTree.LIST, "auto: the Smart lists folder is a list titled auto_smart");
+        // smart lists: ids, rows, and the members for the car
+        check(AutoTree.parse(AutoTree.smartList("0123456789ab")).kind == AutoTree.Kind.SMART && AutoTree.parse("sl/0123456789ab").list.equals("0123456789ab") && AutoTree.parse("sl/xyz").kind == AutoTree.Kind.BAD && AutoTree.parse("sl/").kind == AutoTree.Kind.BAD, "auto: smart list ids");
+        AutoTree.SmartList sl = new AutoTree.SmartList("0123456789ab", "Hi-Res", Arrays.asList("000000000001", "000000000002", "000000000003"), false, false, new java.util.ArrayList<Boolean>());
+        AutoTree.Row slr = AutoTree.smartRow(sl, "3 albums", "000000000001");
+        check(slr.mediaId.equals("sl/0123456789ab") && slr.title.equals("Hi-Res") && slr.subtitle.equals("3 albums") && slr.icon.equals("cover/000000000001") && slr.browsable && !slr.playable, "auto: a smart list is a folder row with its first cover");
+        check(AutoTree.smartRow(new AutoTree.SmartList("0123456789ab", "", new java.util.ArrayList<String>(), false, false, new java.util.ArrayList<Boolean>()), "0 albums", "").icon.isEmpty(), "auto: an empty list has no cover");
+        java.util.Set<String> heldIds = new java.util.HashSet<>(Arrays.asList("000000000002"));
+        check(AutoTree.smartMembers(sl, heldIds, true).size() == 3, "auto: a list shows all its albums with the server");
+        List<String> offlineIds = AutoTree.smartMembers(sl, heldIds, false);
+        check(offlineIds.size() == 1 && offlineIds.get(0).equals("000000000002"), "auto: without the server only what the phone holds");
+        AutoTree.SmartList dlYes = new AutoTree.SmartList("0123456789ab", "On phone", sl.albums, true, false, Arrays.asList(true));
+        AutoTree.SmartList dlNo = new AutoTree.SmartList("0123456789ab", "Not on phone", sl.albums, true, false, Arrays.asList(false));
+        AutoTree.SmartList dlAny = new AutoTree.SmartList("0123456789ab", "Either", sl.albums, true, true, Arrays.asList(true));
+        check(AutoTree.smartMembers(dlYes, heldIds, true).equals(Arrays.asList("000000000002")) && AutoTree.smartMembers(dlNo, heldIds, true).equals(Arrays.asList("000000000001", "000000000003")) && AutoTree.smartMembers(dlAny, heldIds, true).size() == 3, "auto: a rule on what the phone holds is applied here (all), left alone for any");
+        check(AutoTree.page(sl.albums, -1, 0).size() == 3 && AutoTree.window(250, -1, 0)[1] == 100, "auto: a list is capped like the others");
+        check(AutoTree.GROUP_CAP == 20 && AutoTree.LIST_CAP == 100 && AutoTree.PAGE_CAP == 100, "auto: caps 20 per group, 100 per list");
+        // rows
+        AutoTree.Row r = AutoTree.albumRow(alb("0123456789ab", "Miles Davis", "Kind of Blue"));
+        check(r.browsable && r.playable && r.mediaId.equals("a/0123456789ab") && r.icon.equals("cover/0123456789ab") && r.subtitle.equals("Miles Davis"), "auto: album row");
+        AutoTree.Row sr = AutoTree.stationRow(new AutoTree.Station("fip", "FIP", "FLAC", ""));
+        check(!sr.browsable && sr.playable && sr.icon.isEmpty(), "auto: station row without logo");
+        check(AutoTree.stationRow(new AutoTree.Station("fip", "FIP", "", "/r/v1/radio/logo/fip")).icon.equals("logo/fip"), "auto: station logo icon");
+        check(AutoTree.trackRow("0123456789ab", "f:1", "", "x", 7).title.equals("7"), "auto: untitled track gets its number");
+        // paging and caps
+        check(java.util.Arrays.equals(AutoTree.window(250, -1, 0), new int[] { 0, 100 }), "auto: no paging = first 100");
+        check(java.util.Arrays.equals(AutoTree.window(30, -1, 0), new int[] { 0, 30 }), "auto: short list whole");
+        check(java.util.Arrays.equals(AutoTree.window(250, 1, 40), new int[] { 40, 80 }), "auto: page 1 of 40");
+        check(java.util.Arrays.equals(AutoTree.window(250, 2, 40), new int[] { 80, 100 }), "auto: last page cut at the 100 cap");
+        check(java.util.Arrays.equals(AutoTree.window(250, 0, 1000), new int[] { 0, 100 }), "auto: page size capped at 100");
+        check(java.util.Arrays.equals(AutoTree.window(1000, 0, 100), new int[] { 0, 100 }), "auto: first page of 100");
+        check(java.util.Arrays.equals(AutoTree.window(1000, 1, 100), new int[] { 100, 100 }), "auto: past the 100 cap is empty");
+        check(java.util.Arrays.equals(AutoTree.window(0, 0, 10), new int[] { 0, 0 }), "auto: empty list");
+        List<Integer> nums = new java.util.ArrayList<>();
+        for (int i = 0; i < 700; i++) nums.add(i);
+        check(AutoTree.page(nums, -1, 0).size() == 100 && AutoTree.page(nums, 0, 30).get(29) == 29 && AutoTree.page(nums, 6, 100).isEmpty(), "auto: page of a list");
+        // lists
+        List<AutoTree.Album> lib = Arrays.asList(alb("000000000001", "Zappa", "Hot Rats"), alb("000000000002", "abba", "Voyage"), alb("000000000003", "Abba", "Arrival"), alb("000000000004", "\u00c9dith Piaf", "La vie en rose"));
+        List<AutoTree.Album> s = AutoTree.sorted(lib);
+        check(s.get(0).title.equals("Arrival") && s.get(1).title.equals("Voyage") && s.get(2).artist.startsWith("\u00c9") && s.get(3).artist.equals("Zappa"), "auto: sorted by artist then title, accents folded");
+        check(AutoTree.held(lib, new java.util.HashSet<>(Arrays.asList("000000000002", "000000000009"))).size() == 1, "auto: held filter");
+        java.util.Map<String, AutoTree.Album> known = new java.util.HashMap<>();
+        for (AutoTree.Album x : lib) known.put(x.id, x);
+        List<AutoTree.Album> res = AutoTree.resolve(Arrays.asList("000000000003", "ffffffffffff", "000000000001", "000000000003"), known);
+        check(res.size() == 2 && res.get(0).id.equals("000000000003") && res.get(1).id.equals("000000000001"), "auto: resolve keeps order, drops unknown and repeats");
+        check(AutoTree.sectionKey("favorites").isEmpty() && AutoTree.sectionKey("genres").isEmpty() && AutoTree.sectionKey("hires").equals("hires") && AutoTree.sectionKey("a b").isEmpty(), "auto: radio section keys");
+        // artists, genres
+        List<AutoTree.Album> lg = Arrays.asList(new AutoTree.Album("000000000001", "Kind of Blue", "Miles Davis", "aaaaaaaaaaa1", "Jazz"), new AutoTree.Album("000000000002", "Sketches", "Miles Davis", "aaaaaaaaaaa1", "jazz"),
+                new AutoTree.Album("000000000003", "Legend", "Bob Marley", "aaaaaaaaaaa2", "Reggae"), new AutoTree.Album("000000000004", "Misc", "Nobody", "", ""), new AutoTree.Album("000000000005", "Blues & Soul", "Ray", "aaaaaaaaaaa3", "Blues & Soul"));
+        List<AutoTree.Artist> ars = AutoTree.artists(lg);
+        check(ars.size() == 3 && ars.get(0).name.equals("Bob Marley") && ars.get(1).albums == 2 && ars.get(1).coverAlbum.equals("000000000001"), "auto: artists A-Z with counts, none without an id");
+        List<AutoTree.Genre> gs = AutoTree.genres(lg);
+        check(gs.size() == 3 && gs.get(0).slug.equals("blues-soul") && gs.get(1).slug.equals("jazz") && gs.get(1).albums == 2, "auto: genres folded and counted");
+        check(AutoTree.slug("Jazz & Blues").equals("jazz-blues") && AutoTree.slug("").isEmpty() && AutoTree.slug("\u00c9lectro").equals("electro"), "auto: genre slug");
+        check(AutoTree.ofArtist(lg, "aaaaaaaaaaa1").size() == 2 && AutoTree.ofArtist(lg, "aaaaaaaaaaa1").get(0).title.equals("Kind of Blue") && AutoTree.ofGenre(lg, "jazz").size() == 2 && AutoTree.ofGenre(lg, "nope").isEmpty(), "auto: albums of an artist and of a genre");
+        check(AutoTree.artistRow(ars.get(0)).browsable && !AutoTree.artistRow(ars.get(0)).playable && AutoTree.genreRow(gs.get(0)).mediaId.equals("g/blues-soul"), "auto: artist and genre rows are folders");
+        // problems
+        check(AutoTree.problem(false, 0, true) == AutoTree.Problem.NOT_PAIRED, "auto: not paired, nothing held");
+        check(AutoTree.problem(false, 3, true) == AutoTree.Problem.NONE, "auto: not paired but downloads");
+        check(AutoTree.problem(true, 0, false) == AutoTree.Problem.UNREACHABLE, "auto: unreachable, nothing held");
+        check(AutoTree.problem(true, 0, true) == AutoTree.Problem.NONE && AutoTree.problem(true, 2, false) == AutoTree.Problem.NONE, "auto: no problem when reachable or held");
+        // callers
+        String own = "fr.cinema.oppo.usbmusic";
+        check(AutoCallers.allowed("com.google.android.projection.gearhead", 10150, new String[] { "com.google.android.projection.gearhead" }, own, 10200, 1000), "auto: Android Auto allowed");
+        check(AutoCallers.allowed("com.android.systemui", 10020, new String[] { "com.android.systemui" }, own, 10200, 1000), "auto: system UI allowed");
+        check(AutoCallers.allowed(own, 10200, new String[] { own }, own, 10200, 1000), "auto: the app itself allowed");
+        check(AutoCallers.allowed("anything", 1000, new String[] { "anything" }, own, 10200, 1000), "auto: the system uid allowed");
+        check(!AutoCallers.allowed("com.evil.app", 10300, new String[] { "com.evil.app" }, own, 10200, 1000), "auto: another app refused");
+        check(!AutoCallers.allowed("com.google.android.projection.gearhead", 10300, new String[] { "com.evil.app" }, own, 10200, 1000), "auto: a claimed name that is not the uid's refused");
+        check(!AutoCallers.allowed(own, 10300, new String[] { "com.evil.app" }, own, 10200, 1000), "auto: our name claimed by another uid refused");
+        check(!AutoCallers.allowed(null, 10300, null, own, 10200, 1000), "auto: no name refused");
+        check(AutoCallers.allowed("com.google.android.projection.gearhead", 10150, null, own, 10200, 1000), "auto: hidden uid packages left to the platform's check");
+        // search
+        List<AutoTree.Album> big = Arrays.asList(alb("000000000001", "Miles Davis", "Kind of Blue"), alb("000000000002", "Miles Davis", "Sketches of Spain"),
+                alb("000000000003", "John Coltrane", "Blue Train"), alb("000000000004", "Various", "Blue"), alb("000000000005", "B\u00e9atrice", "Caf\u00e9 Blue Miles"));
+        List<AutoTree.Album> h = AutoSearch.albums("kind of blue", big, null);
+        check(h.size() == 1 && h.get(0).id.equals("000000000001"), "auto search: all words needed");
+        h = AutoSearch.albums("blue", big, null);
+        check(h.size() == 4 && h.get(0).id.equals("000000000004"), "auto search: exact title first");
+        h = AutoSearch.albums("MILES  davis!", big, null);
+        check(h.size() == 2 && h.get(0).id.equals("000000000001"), "auto search: case, spaces and punctuation ignored");
+        check(AutoSearch.albums("beatrice cafe", big, null).size() == 1, "auto search: accents folded");
+        check(AutoSearch.albums("  ", big, null).isEmpty() && AutoSearch.albums("zzz", big, null).isEmpty(), "auto search: empty and no match");
+        h = AutoSearch.albums("blue", Arrays.asList(alb("000000000003", "John Coltrane", "Blue Train"), alb("000000000006", "Other", "Blue Train")), new java.util.HashSet<>(Arrays.asList("000000000006")));
+        check(h.get(0).id.equals("000000000006"), "auto search: downloaded ahead on a tie");
+        check(AutoSearch.artistGroup("miles davis", AutoSearch.albums("miles davis", big, null), 3).size() == 2, "auto search: artist group");
+        check(AutoSearch.artistGroup("kind of blue", AutoSearch.albums("kind of blue", big, null), 3).size() == 1, "auto search: one album when no artist named");
+        check(AutoSearch.artistGroup("miles", AutoSearch.albums("miles", big, null), 1).size() == 1, "auto search: group capped");
+        check(AutoSearch.text("", "Miles Davis", null, "So What").equals("Miles Davis So What") && AutoSearch.text(" jazz ", "x", "y", "z").equals("jazz") && AutoSearch.text(null, null, null, null).isEmpty(), "auto search: text from query or focus");
+        List<AutoTree.Station> sts = Arrays.asList(new AutoTree.Station("a", "FIP Jazz", "", ""), new AutoTree.Station("b", "FIP", "", ""), new AutoTree.Station("c", "France Inter", "", ""));
+        List<AutoTree.Station> sh = AutoSearch.stations("fip", sts);
+        check(sh.size() == 2 && sh.get(0).id.equals("b"), "auto search: station exact name first");
+        List<AutoTree.Album> many = new java.util.ArrayList<>();
+        for (int i = 0; i < 40; i++) many.add(alb(String.format("%012x", i), "Same", "Album " + i));
+        check(AutoSearch.albums("same", many, null).size() == AutoSearch.MAX_HITS, "auto search: hits capped");
+        // queue
+        List<AutoQueue.Track> tr = Arrays.asList(new AutoQueue.Track("d0:1", "SACD", "", 0, false), new AutoQueue.Track("f:1", "One", "", 60, true), new AutoQueue.Track("f:2", "Two", "", 61, true), new AutoQueue.Track("bad", "Bad", "", 1, true));
+        List<AutoQueue.Track> pl = AutoQueue.playable(tr);
+        check(pl.size() == 2 && pl.get(0).key.equals("f:1"), "auto queue: only playable tracks with a valid key");
+        check(AutoQueue.startIndex(pl, "f:2") == 1 && AutoQueue.startIndex(pl, "d0:1") == 0 && AutoQueue.startIndex(pl, null) == 0, "auto queue: start index");
+        check(AutoQueue.useOwnFilesOnly(10, 10) && !AutoQueue.useOwnFilesOnly(4, 10) && !AutoQueue.useOwnFilesOnly(0, 0), "auto queue: own files only when the whole album is held");
+        check(AutoQueue.emptyVoice(true, true, 5, true) == AutoQueue.Plan.RESUME_QUEUE, "auto voice: resume the queue");
+        check(AutoQueue.emptyVoice(false, true, 5, true) == AutoQueue.Plan.LAST_PLAYED_ALBUM, "auto voice: last played album");
+        check(AutoQueue.emptyVoice(false, false, 5, false) == AutoQueue.Plan.SHUFFLE_DOWNLOADED, "auto voice: downloaded shuffle");
+        check(AutoQueue.emptyVoice(false, false, 0, true) == AutoQueue.Plan.SERVER_HISTORY && AutoQueue.emptyVoice(false, false, 0, false) == AutoQueue.Plan.NOTHING, "auto voice: server history, then nothing");
+        check(java.util.Arrays.equals(AutoQueue.shown(0, 0), new int[] { 0, 0 }) && java.util.Arrays.equals(AutoQueue.shown(30, 0), new int[] { 0, 30 }), "auto queue: window of a short queue");
+        check(java.util.Arrays.equals(AutoQueue.shown(500, 100), new int[] { 95, 145 }) && java.util.Arrays.equals(AutoQueue.shown(500, 499), new int[] { 494, 500 }), "auto queue: window around the current track");
     }
 }

@@ -26,6 +26,9 @@ final class Playback {
 
     static boolean auto(Context c) { return prefs(c).getBoolean("auto", true); }
 
+    /** Gapless playback through the app's own engine. On; the page has no switch for it: a diagnostic flag only (save {"gapless": false}). */
+    static boolean gapless(Context c) { return prefs(c).getBoolean("gapless", true); }
+
     static String wifi(Context c) {
         String v = prefs(c).getString("wifi", PlaybackLevels.DEFAULT_WIFI);
         return PlaybackLevels.valid(v) ? v : PlaybackLevels.DEFAULT_WIFI;
@@ -89,6 +92,7 @@ final class Playback {
             JSONObject o = new JSONObject(body);
             SharedPreferences.Editor e = prefs(c).edit();
             if (o.has("auto")) e.putBoolean("auto", o.optBoolean("auto", true));
+            if (o.has("gapless")) e.putBoolean("gapless", o.optBoolean("gapless", true));
             if (PlaybackLevels.valid(o.optString("wifi", ""))) e.putString("wifi", o.optString("wifi"));
             if (PlaybackLevels.valid(o.optString("mobile", ""))) e.putString("mobile", o.optString("mobile"));
             e.apply();

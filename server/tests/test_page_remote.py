@@ -83,7 +83,7 @@ NEW_API = """queueAdd: function (j, where) { window.__calls.push(['queueAdd', wh
     playbackSettings: function () { return JSON.stringify(window.__pb); },
     setPlayback: function (j) { var o = JSON.parse(j); window.__calls.push(['setPlayback', o]); Object.assign(window.__pb, o); return JSON.stringify(window.__pb); },
     openDownloads: function () { window.__calls.push(['openDownloads']); },
-    appInfo: function () { return JSON.stringify({ name: '1.0.9-beta', code: 13 }); },
+    appInfo: function () { return JSON.stringify({ name: '1.0.13-beta', code: 17 }); },
     downloadedMap: function () { var d = window.__dl, keys = {}; Object.keys(d.tracks).forEach(function (a) { keys[a] = Object.keys(d.tracks[a]); }); return JSON.stringify({ albums: d.albums, keys: keys }); },
     deviceId: function () { return 'dddddddddddddddd'; },"""
 FAV_API = """favorite: function (a, on) { window.__fav.push([a, on]); return true; },
@@ -130,7 +130,7 @@ window.addEventListener('load', function () {
       location.hash = '#/library'; await wait(400);
       out.tabs = Array.prototype.map.call(document.querySelectorAll('[role=tab]'), function (b) { return b.firstChild.textContent; });
       var tabs = document.querySelectorAll('[role=tab]');
-      tabs[tabs.length - 2].click(); await wait(500);
+      tabs[tabs.length - 3].click(); await wait(500);
       out.rootFolders = Array.prototype.map.call(document.querySelectorAll('[data-folder-open]'), function (b) { return b.getAttribute('data-folder-open'); });
       out.rootAlbums = Array.prototype.map.call(document.querySelectorAll('.acard .t'), function (n) { return n.textContent; });
       click('[data-folder-open="Jazz"]'); await wait(200);
@@ -143,7 +143,7 @@ window.addEventListener('load', function () {
       out.backToRoot = Array.prototype.map.call(document.querySelectorAll('[data-folder-open]'), function (b) { return b.getAttribute('data-folder-open'); });
       // playlists
       tabs = document.querySelectorAll('[role=tab]');
-      tabs[tabs.length - 1].click(); await wait(400);
+      tabs[tabs.length - 2].click(); await wait(400);
       out.playlists = text('main');
       out.playlistsEmpty = !!q('[data-playlists-empty]');
 
@@ -607,8 +607,8 @@ class PageTests(unittest.TestCase):
 
     def test_folders_section(self):
         r = self.en
-        self.assertEqual(r["tabs"][-2:], ["Folders", "Playlists"])
-        self.assertEqual(self.fr["tabs"][-2:], ["Dossiers", "Listes de lecture"])
+        self.assertEqual(r["tabs"][-3:], ["Folders", "Playlists", "Smart lists"])
+        self.assertEqual(self.fr["tabs"][-3:], ["Dossiers", "Listes de lecture", "Listes intelligentes"])
         self.assertEqual(r["rootFolders"], ["Jazz"])
         self.assertEqual(r["rootAlbums"], ["Loose"])                  # an album at the root of the music folder
         self.assertEqual(r["leafFolders"], ["Jazz/Miles/Kind of Blue", "Jazz/Miles/Sketches"])
@@ -720,7 +720,7 @@ class PageTests(unittest.TestCase):
         r = self.en
         self.assertEqual(r["langButtons"], ["Automatic", "Français", "English"])
         self.assertEqual(self.fr["langButtons"][0], "Automatique")
-        self.assertEqual(r["appVersion"], "1.0.9-beta")
+        self.assertEqual(r["appVersion"], "1.0.13-beta")
         self.assertEqual(r["serverVersion"], "1.0.28-test")
         self.assertIn("used of", r["dlSummary"])
         self.assertEqual(r["openDl"], 2)                                                # (the smart downloads row, then the storage row)

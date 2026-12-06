@@ -19,6 +19,9 @@ import android.media.MediaMetadata;
 import android.media.MediaPlayer;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
+import android.media.MediaDescription;
+import android.net.Uri;
+import android.os.Bundle;
 import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Handler;
@@ -159,8 +162,14 @@ final class LocalPlayer {
         LiveLoopback loop;               // the loopback address a relayed station is played from
         boolean sounded;                 // playback began (the buffering watchdog stands down)
         String level = "orig";           // the playback level this segment's stream was asked at
+        PcmTrack pcm;                    // the gapless engine's decoder for this track (null: MediaPlayer plays it, or not opened yet)
+        boolean eng;                     // this track is played by the gapless engine
         Seg(int index, Item item, int gen) { this.index = index; this.item = item; this.gen = gen; }
     }
+
+    /** What the gapless engine could not play (per track and level) and whether it is off for the session. */
+    private static final EnginePlan.Memo MEMO = new EnginePlan.Memo();
+    private GaplessEngine engine;
 
     private final Context ctx;
     private final SharedPreferences prefs;
@@ -182,6 +191,10 @@ final class LocalPlayer {
     private long lastSave;
     private boolean ticking;
     private MediaSession session;
+    private String queueSig = "";               // what the car was last told about the queue
+    private static final long CAR_ACTIONS = PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE | PlaybackState.ACTION_PLAY_PAUSE | PlaybackState.ACTION_SKIP_TO_NEXT
+            | PlaybackState.ACTION_SKIP_TO_PREVIOUS | PlaybackState.ACTION_STOP | PlaybackState.ACTION_SEEK_TO | PlaybackState.ACTION_PLAY_FROM_MEDIA_ID
+            | PlaybackState.ACTION_PLAY_FROM_SEARCH | PlaybackState.ACTION_SKIP_TO_QUEUE_ITEM;
     private PlaybackService service;
     private boolean foreground;
     private PowerManager.WakeLock wake;
@@ -279,6 +292,7 @@ final class LocalPlayer {
     /** The queue changed after the playing item: what was prepared for "next" is stale. */
     private void dropNext() {
         if (cur != null && cur.mp != null && cur.chained) { try { cur.mp.setNextMediaPlayer(null); } catch (Exception ignored) { /* not chained */ } }
+        if (cur != null && cur.eng && engine != null) engine.setNext(null, null);
         if (cur != null) cur.chained = false;
         if (nxt != null) { release(nxt); nxt = null; }
         prefetchPolls = 0; prefetchAt = 0; prefetchLevel = null;
@@ -378,11 +392,7 @@ final class LocalPlayer {
         while (queue.size() > index + 1) queue.remove(queue.size() - 1);
         radioSeed = seed;
         radioFails = 0; radioAt = 0;
-        if (nxt != null) {
-            try { if (cur != null && cur.mp != null) cur.mp.setNextMediaPlayer(null); } catch (Exception ignored) { /* not chained */ }
-            release(nxt); nxt = null; if (cur != null) cur.chained = false;
-        }
-        prefetchPolls = 0; prefetchAt = 0;
+        dropNext();
         radioRefillIfDue();
         save();
         publish(true);
@@ -439,7 +449,7 @@ final class LocalPlayer {
         if (wantPlay && buffering && error.isEmpty()) return;        // already on its way
         wantPlay = true;
         MAIN.removeCallbacks(suspendRun);
-        if (cur == null || cur.suspended || cur.mp == null) { tries = 0; startItem(index, posMs, true); return; }
+        if (cur == null || cur.suspended || !hasPlayer(cur)) { tries = 0; startItem(index, posMs, true); return; }
         if (error.length() > 0) { tries = 0; startItem(index, position(), true); return; }
         if (cur.prepared && !buffering) beginPlayback(cur);
         publish(true);
@@ -449,14 +459,15 @@ final class LocalPlayer {
         wantPlay = false;
         resumeOnGain = false;
         MAIN.removeCallbacks(retryRun);
-        if (cur != null && cur.mp != null && cur.started) {
+        if (cur != null && hasPlayer(cur) && cur.started) {
             sample();
-            try { cur.mp.pause(); } catch (IllegalStateException ignored) { /* not playing */ }
+            if (cur.eng) engine().pause();
+            else try { cur.mp.pause(); } catch (IllegalStateException ignored) { /* not playing */ }
             if (cur.src != null && !cur.src.seekable()) {
                 MAIN.removeCallbacks(suspendRun);
                 MAIN.postDelayed(suspendRun, PAUSE_RELEASE_MS);
             }
-        }
+        } else if (cur != null && cur.eng && engine != null) engine.pause();
         releaseLocks();
         save();
         publish(true);
@@ -481,12 +492,13 @@ final class LocalPlayer {
         long dur = durationMs();
         ms = RemotePaths.clampSeek(ms, dur);
         posMs = ms; posAt = SystemClock.elapsedRealtime();
-        if (cur != null && cur.mp != null && cur.prepared && cur.src != null && cur.src.seekable() && !cur.suspended) {
+        if (cur != null && hasPlayer(cur) && cur.prepared && cur.src != null && cur.src.seekable() && !cur.suspended) {
             buffering = true;
             cur.pendingStart = false;
-            try { cur.mp.seekTo((int) ms); } catch (IllegalStateException e) { buffering = false; }
+            if (cur.eng) engine().seek(cur.pcm, ms);
+            else try { cur.mp.seekTo((int) ms); } catch (IllegalStateException e) { buffering = false; }
             publish(true);
-        } else if (cur == null || cur.suspended || !wantPlay && cur.mp == null) {
+        } else if (cur == null || cur.suspended || !wantPlay && !hasPlayer(cur)) {
             publish(true);                                     // loaded, not started (or a restored session): the place is kept
         } else {
             tries = 0;
@@ -504,14 +516,22 @@ final class LocalPlayer {
         MAIN.removeCallbacks(tick);
         ticking = false;
         releaseSegs();
+        if (engine != null) { engine.shutdown(); engine = null; }
         wantPlay = false; buffering = false; error = ""; errorNote = ""; tries = 0;
         releaseLocks();
         abandonFocus();
         unregisterNoisy();
         if (clear) { queue.clear(); index = 0; posMs = 0; radioSeed = ""; prefs.edit().clear().apply(); }
         active = false;
+        ON_AIR.clear();
         publish(false);
-        if (session != null) { session.setActive(false); session.release(); session = null; }
+        if (session != null) {                  // kept for the life of the process: the car's media service holds its token
+            try {
+                session.setQueue(null); session.setMetadata(null); queueSig = "";
+                session.setPlaybackState(new PlaybackState.Builder().setActions(CAR_ACTIONS).setState(PlaybackState.STATE_STOPPED, 0, 0f, SystemClock.elapsedRealtime()).build());
+                session.setActive(false);
+            } catch (RuntimeException e) { Diag.error("session stop", e); }
+        }
         if (service != null) { service.stopForeground(true); service.stopSelf(); service = null; foreground = false; }
         NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm != null) nm.cancel(NOTIFICATION_ID);
@@ -522,6 +542,7 @@ final class LocalPlayer {
     private void releaseSegs() {
         release(cur); release(nxt);
         cur = null; nxt = null;
+        if (engine != null) engine.silence();                      // what the engine had queued must not play on
     }
 
     /** Players being released: off the main thread (a release waits for the player's reader thread, which may be on the network). */
@@ -536,12 +557,18 @@ final class LocalPlayer {
         final MediaPlayer mp = s.mp;
         final StreamSource src = s.src;
         final LiveLoopback loop = s.loop;
+        final PcmTrack pcm = s.pcm;
         s.mp = null;
         s.src = null;
         s.loop = null;
+        s.pcm = null;
         s.prepared = false;
         if (loop != null) loop.close();
         if (src != null) src.close();
+        if (pcm != null) {
+            if (engine != null) engine.drop(pcm);
+            try { RELEASER.execute(pcm::dispose); } catch (Throwable e) { pcm.dispose(); }
+        }
         if (mp != null) {
             try { mp.setOnPreparedListener(null); mp.setOnCompletionListener(null); mp.setOnErrorListener(null); mp.setOnSeekCompleteListener(null); mp.setOnInfoListener(null); } catch (Throwable ignored) { /* released */ }
             try {
@@ -676,7 +703,15 @@ final class LocalPlayer {
         }
     }
 
+    /** A library track whose stream is open: the gapless engine takes it when it can, else MediaPlayer. */
     private void prepare(final Seg seg) {
+        String why = EnginePlan.refusal(Playback.gapless(ctx), seg.item.station(), MEMO.allow(memoKey(seg.item, seg.level)), Build.VERSION.SDK_INT);
+        if (why.isEmpty()) { prepareEngine(seg); return; }
+        if (why.equals("failed before")) Diag.record("gapless: " + memoKey(seg.item, seg.level) + " plays with MediaPlayer (the engine failed on it before)");
+        prepareMediaPlayer(seg);
+    }
+
+    private void prepareMediaPlayer(final Seg seg) {
         StreamSource src = seg.src;
         seg.offsetMs = src.offsetMs();
         seg.durationMs = src.durationMs() > 0 ? src.durationMs() : seg.item.durationMs;
@@ -748,11 +783,14 @@ final class LocalPlayer {
         if (seg.relay && seg.item != null && RadioQueue.LIVE_FLAC.equals(seg.item.live) && !RadioQueue.lossyLevel(seg.level)) liveSet("liveFlac", true);          // FLAC started: only its own memory is cleared
         buffering = false;
         error = ""; errorNote = "";
-        if (wantPlay && seg.mp != null) {
+        if (wantPlay && hasPlayer(seg)) {
             if (!requestFocus()) { wantPlay = false; publish(true); return; }
             try {
-                seg.mp.setVolume(ducked ? 0.3f : 1f, ducked ? 0.3f : 1f);
-                seg.mp.start();
+                if (seg.eng) { engine().setVolume(ducked ? 0.3f : 1f); engine().resume(); }
+                else {
+                    seg.mp.setVolume(ducked ? 0.3f : 1f, ducked ? 0.3f : 1f);
+                    seg.mp.start();
+                }
                 seg.started = true;
                 tries = 0;
                 acquireLocks();
@@ -773,6 +811,8 @@ final class LocalPlayer {
         final Item it = queue.get(index + 1);
         final String level = prefetchLevel != null ? prefetchLevel : cur.level;
         if (!isLocal(it) && !"ready".equals(prefetched.get(Prefetch.id(it.album, it.key, level)))) return;     // only what the server has ready: a conversion would hold a slot for nothing
+        final boolean viaEngine = cur.eng;                          // the engine chains its own kind only: a MediaPlayer track is chained by MediaPlayer
+        if (viaEngine && !MEMO.allow(memoKey(it, level))) return;
         final Seg seg = new Seg(index + 1, it, gen);
         seg.level = level;
         nxt = seg;
@@ -781,12 +821,32 @@ final class LocalPlayer {
         final int g = gen;
         IO.execute(() -> {
             boolean ok = true;
-            try { src.open(); if (!src.seekable()) ok = false; } catch (Throwable e) { ok = false; }
+            PcmTrack p = null;
+            String why = "";
+            boolean unsup = false;
+            try {
+                src.open();
+                if (viaEngine) p = PcmTrack.open(src, memoKey(it, level));
+                else if (!src.seekable()) ok = false;
+            } catch (PcmTrack.Unsupported e) { ok = false; unsup = true; why = e.getMessage(); }
+            catch (Throwable e) { ok = false; why = String.valueOf(e.getMessage()); }
             final boolean good = ok;
+            final PcmTrack track = p;
+            final String reason = why;
+            final boolean unsupported = unsup;
             MAIN.post(() -> guarded("next opened", () -> {
-                if (g != gen || nxt != seg) { src.close(); return; }
-                if (!good) { release(seg); nxt = null; return; }
-                prepareNextPlayer(seg);
+                if (g != gen || nxt != seg) { src.close(); if (track != null) RELEASER.execute(track::dispose); return; }
+                if (!good) {
+                    if (unsupported) MEMO.unsupported(memoKey(it, level));
+                    if (viaEngine) Diag.record("gapless: next track " + memoKey(it, level) + " not chained: " + reason);
+                    release(seg); nxt = null; return;
+                }
+                if (viaEngine) {
+                    if (cur == null || !cur.eng || engine == null) { release(seg); nxt = null; if (track != null) RELEASER.execute(track::dispose); return; }
+                    seg.pcm = track; seg.eng = true; seg.prepared = true;
+                    seg.durationMs = src.durationMs() > 0 ? src.durationMs() : it.durationMs;
+                    engine.setNext(track, seg);
+                } else prepareNextPlayer(seg);
             }));
         });
     }
@@ -864,6 +924,151 @@ final class LocalPlayer {
         } catch (Exception e) {
             // not chained: the next track starts when this one ends, with a small gap
         }
+    }
+
+    // ---------------------------------------------------------------- the gapless engine (tracks of the library; stations stay on MediaPlayer)
+
+    private boolean hasPlayer(Seg s) { return s != null && (s.mp != null || (s.eng && s.pcm != null)); }
+
+    private static String memoKey(Item it, String level) { return it.album + "/" + it.key + "/" + level; }
+
+    private GaplessEngine engine() {
+        if (engine == null) engine = new GaplessEngine(engineEvents);
+        return engine;
+    }
+
+    /** Ducking and gain: the volume of whatever plays. */
+    private void applyVolume(float v) {
+        if (cur == null) return;
+        if (cur.eng) { if (engine != null) engine.setVolume(v); }
+        else if (cur.mp != null) { try { cur.mp.setVolume(v, v); } catch (IllegalStateException ignored) { /* gone */ } }
+    }
+
+    /** A track whose stream is open: the engine opens it (headers, decoder) off the main thread; if it cannot, the same track goes to MediaPlayer from a fresh stream. */
+    private void prepareEngine(final Seg seg) {
+        final StreamSource src = seg.src;
+        seg.offsetMs = src.offsetMs();
+        seg.durationMs = src.durationMs() > 0 ? src.durationMs() : seg.item.durationMs;
+        final long at = src.seekable() ? seg.startMs : 0;           // an original is sought; a conversion was asked for at t and starts at 0
+        final String key = memoKey(seg.item, seg.level);
+        final int g = gen;
+        IO.execute(() -> {
+            PcmTrack p = null;
+            String why = "";
+            boolean network = false;
+            try { p = PcmTrack.open(src, key); }
+            catch (PcmTrack.SourceError e) { why = String.valueOf(e.getMessage()); network = true; }
+            catch (Throwable e) { why = String.valueOf(e.getMessage()); }
+            final PcmTrack track = p;
+            final String reason = why;
+            final boolean net = network;
+            MAIN.post(() -> guarded("engine opened", () -> {
+                if (g != gen || cur != seg || seg.src != src) { if (track != null) RELEASER.execute(track::dispose); return; }
+                if (track == null) {
+                    Diag.record("gapless: " + key + " not taken by the engine (" + reason + "): MediaPlayer plays it");
+                    if (net) { release(seg); cur = null; retryLater(0); return; }          // the network failed while the headers were read: the usual waits
+                    MEMO.unsupported(key);
+                    int keep = tries;
+                    startItem(index, Math.max(posMs, seg.startMs), wantPlay);       // a fresh stream: the one the extractor read from cannot always be read again
+                    tries = keep;
+                    return;
+                }
+                seg.pcm = track;
+                seg.eng = true;
+                engine().start(track, seg, at);
+            }));
+        });
+    }
+
+    private final GaplessEngine.Events engineEvents = new GaplessEngine.Events() {
+        @Override public void onReady(Object tag) { guarded("engine ready", () -> engineReady((Seg) tag)); }
+        @Override public void onSeeked(Object tag) { guarded("engine seeked", () -> engineSeeked((Seg) tag)); }
+        @Override public void onAdvance(Object tag) { guarded("engine advance", () -> engineAdvanced((Seg) tag)); }
+        @Override public void onEnded(Object tag) { guarded("engine ended", () -> engineEnded((Seg) tag)); }
+        @Override public void onFailed(Object tag, String why, boolean blame) { guarded("engine failed", () -> engineFailed((Seg) tag, why, blame)); }
+        @Override public void onBuffering(Object tag, boolean on) { guarded("engine buffering", () -> engineBuffering((Seg) tag, on)); }
+    };
+
+    private void engineReady(Seg seg) {
+        if (seg != cur || seg.gen != gen || !seg.eng || seg.pcm == null) return;
+        seg.prepared = true;
+        art(seg.item);
+        beginPlayback(seg);
+    }
+
+    private void engineSeeked(Seg seg) {
+        if (seg != cur || seg.gen != gen || !seg.eng) return;
+        buffering = false;
+        if (wantPlay) engine().resume();
+        sample();
+        publish(true);
+    }
+
+    /** What plays has moved on to the chained track: the same bookkeeping as a MediaPlayer chain's completion. */
+    private void engineAdvanced(Seg seg) {
+        if (seg.gen != gen || cur == null) return;
+        if (seg != nxt) {                                          // the queue changed after the engine had taken the chained track: go on from the queue
+            onCompletion(cur);
+            return;
+        }
+        Seg old = cur;
+        reportIfDue(old, true);
+        finished(old);
+        radioRefillIfDue();
+        MEMO.worked();
+        cur = seg; nxt = null;
+        prefetchPolls = 0; prefetchAt = 0;
+        cur.started = true;
+        cur.startMs = 0; cur.offsetMs = 0;
+        index = cur.index;
+        posMs = 0; posAt = SystemClock.elapsedRealtime();
+        art = null; artFor = "";
+        release(old);
+        art(cur.item);
+        final String played = cur.item.album;
+        IO.execute(() -> OfflineStore.markPlayed(ctx, played));
+        sample();
+        save();
+        publish(true);
+    }
+
+    private void engineEnded(Seg seg) {
+        if (seg != cur || seg.gen != gen) return;
+        MEMO.worked();
+        onCompletion(seg);
+    }
+
+    private void engineBuffering(Seg seg, boolean on) {
+        if (seg != cur || seg.gen != gen || !seg.started) return;
+        buffering = on;
+        sample();
+        publish(true);
+        if (on && seg.src != null && wantPlay && PlaybackLevels.measurable(seg.src.cache(), seg.src.dst(), seg.src.rate())) Playback.AUTO.underrun(seg.src.bps());
+    }
+
+    private void engineFailed(Seg seg, String why, boolean blame) {
+        if (seg.gen != gen) return;
+        String key = memoKey(seg.item, seg.level);
+        if (seg == nxt) {                                          // the chained track could not be decoded: no chain, it plays when its turn comes (with MediaPlayer if the engine is to blame)
+            MEMO.failed(key, blame);
+            release(nxt); nxt = null;
+            return;
+        }
+        if (seg != cur) return;
+        MEMO.failed(key, blame);
+        long at = position();
+        Diag.record("gapless: " + key + " leaves the engine at " + at / 1000 + " s: " + why);
+        if (why.startsWith("seek:")) {                             // a seek that found the engine on another track: start again at the place asked for
+            int keep = tries;
+            startItem(index, posMs, wantPlay);
+            tries = keep;
+            return;
+        }
+        release(seg);
+        cur = null;
+        posMs = at; posAt = SystemClock.elapsedRealtime();
+        if (blame) { int keep = tries; startItem(index, at, wantPlay); tries = keep; }       // MediaPlayer takes over at the same place (the memory sends this track there)
+        else retryLater(0);                                         // the network: the usual waits
     }
 
     // ---------------------------------------------------------------- track end, errors
@@ -1006,8 +1211,9 @@ final class LocalPlayer {
     }
 
     private long position() {
-        if (cur != null && cur.mp != null && cur.prepared && cur.started && wantPlay && !buffering) {
-            return RemotePaths.position(cur.offsetMs, playerPosition(), durationMs());
+        if (cur != null && cur.prepared && cur.started && wantPlay && !buffering) {
+            if (cur.eng) { long e = enginePosition(cur); if (e >= 0) return RemotePaths.position(cur.offsetMs, e, durationMs()); }
+            else if (cur.mp != null) return RemotePaths.position(cur.offsetMs, playerPosition(), durationMs());
         }
         return posMs + (wantPlay && !buffering && cur != null && cur.started ? SystemClock.elapsedRealtime() - posAt : 0);
     }
@@ -1019,9 +1225,19 @@ final class LocalPlayer {
         try { return m.getCurrentPosition(); } catch (RuntimeException e) { return 0; }
     }
 
+    /** Where the gapless engine is in this track (ms), -1 when it does not know yet; a track the output has left is at its end. */
+    private long enginePosition(Seg seg) {
+        GaplessEngine e = engine;
+        if (e == null || seg.pcm == null) return -1;
+        long p = e.positionMs(seg);
+        return p == Long.MAX_VALUE ? Math.max(0, durationMs()) : p;
+    }
+
     private void sample() {
-        if (cur != null && cur.mp != null && cur.prepared && !cur.pendingStart) {
-            long p = RemotePaths.position(cur.offsetMs, playerPosition(), durationMs());
+        if (cur != null && hasPlayer(cur) && cur.prepared && !cur.pendingStart) {
+            long pm = cur.eng ? enginePosition(cur) : playerPosition();
+            if (pm < 0) return;
+            long p = RemotePaths.position(cur.offsetMs, pm, durationMs());
             if (!buffering || p > 0) { posMs = p; posAt = SystemClock.elapsedRealtime(); }
         }
     }
@@ -1104,12 +1320,12 @@ final class LocalPlayer {
         switch (change) {
             case AudioManager.AUDIOFOCUS_GAIN:
                 ducked = false;
-                if (cur != null && cur.mp != null) { try { cur.mp.setVolume(1f, 1f); } catch (IllegalStateException ignored) { /* gone */ } }
+                applyVolume(1f);
                 if (resumeOnGain) { resumeOnGain = false; play(); }
                 break;
             case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK:
                 ducked = true;
-                if (cur != null && cur.mp != null) { try { cur.mp.setVolume(0.3f, 0.3f); } catch (IllegalStateException ignored) { /* gone */ } }
+                applyVolume(0.3f);
                 break;
             case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT:
                 if (wantPlay) { pause(); resumeOnGain = true; }
@@ -1228,6 +1444,8 @@ final class LocalPlayer {
                 if (!mix.isEmpty()) sig.put("mixRate", Integer.parseInt(mix));
                 String route = routeName(cur);
                 if (!route.isEmpty()) sig.put("route", route);
+                if (cur != null && cur.eng && engine != null) sig.put("engine", "gapless").put("out", engine.output());
+                else if (cur != null && !it.station()) sig.put("engine", "player");
                 o.put("signal", sig);
             }
             return o.toString();
@@ -1244,10 +1462,16 @@ final class LocalPlayer {
 
     /** Where the player's sound goes: speaker, wired, bluetooth, usb, other (API 28+), or "". */
     private String routeName(Seg seg) {
+        if (seg != null && seg.eng) {
+            try { return routeOf(engine == null ? null : engine.routedDevice()); } catch (Throwable e) { return ""; }
+        }
         if (Build.VERSION.SDK_INT < 28 || seg == null || seg.mp == null) return "";
+        try { return routeOf(seg.mp.getRoutedDevice()); } catch (Throwable e) { return ""; }
+    }
+
+    private static String routeOf(android.media.AudioDeviceInfo d) {
+        if (d == null) return "";
         try {
-            android.media.AudioDeviceInfo d = seg.mp.getRoutedDevice();
-            if (d == null) return "";
             switch (d.getType()) {
                 case android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER: return "speaker";
                 case android.media.AudioDeviceInfo.TYPE_BUILTIN_EARPIECE: return "earpiece";
@@ -1270,6 +1494,11 @@ final class LocalPlayer {
     // ---------------------------------------------------------------- the title on air (stations)
 
     private static final long ON_AIR_MS = 20000, ON_AIR_FIRST_MS = 3000;
+    private static final java.util.Map<String, String> ON_AIR = new java.util.concurrent.ConcurrentHashMap<>();    // station id -> the title on air now (the car's radio list shows it)
+
+    /** The title on air of a station the phone is playing now, else "". Any thread. */
+    static String onAirTitle(String stationId) { String t = ON_AIR.get(stationId); return t == null ? "" : t; }
+
     private String onAir = "", onAirFor = "";      // the title the station says is on air, and the station (id|address) it was read for
     private boolean onAirTicking;
 
@@ -1309,7 +1538,7 @@ final class LocalPlayer {
                 MAIN.post(() -> guarded("on air", () -> {
                     if (!key.equals(onAirFor)) { onAir = ""; onAirFor = key; }
                     Item now = onAirItem();
-                    if (now != null && key.equals(stationKey(now)) && !got.equals(onAir)) { onAir = got; publish(true); }
+                    if (now != null && key.equals(stationKey(now)) && !got.equals(onAir)) { onAir = got; ON_AIR.clear(); if (!got.isEmpty()) ON_AIR.put(now.sid, got); publish(true); }
                     if (onAirItem() != null) onAirTick(ON_AIR_MS); else onAirTicking = false;
                 }));
             });
@@ -1329,7 +1558,7 @@ final class LocalPlayer {
         artFor = it.cover;
         final String path = it.cover;
         IO.execute(() -> {
-            byte[] b = RemoteProxy.fetch(ctx, path);
+            byte[] b = AutoCovers.bytes(ctx, path);
             Bitmap bmp = b == null ? null : BitmapFactory.decodeByteArray(b, 0, b.length);
             final Bitmap result = bmp;
             MAIN.post(() -> {
@@ -1360,8 +1589,18 @@ final class LocalPlayer {
         session.setFlags(MediaSession.FLAG_HANDLES_MEDIA_BUTTONS | MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS);
         session.setSessionActivity(openApp());
         session.setCallback(new MediaSession.Callback() {
-            @Override public void onPlay() { play(); }
+            @Override public void onPlay() { if (queue.isEmpty()) AutoPlay.resume(ctx); else play(); }
             @Override public void onPause() { pause(); }
+            @Override public void onPlayFromMediaId(String mediaId, Bundle extras) { AutoPlay.fromMediaId(ctx, mediaId); }
+            @Override public void onPlayFromSearch(String query, Bundle extras) { AutoPlay.fromSearch(ctx, query, extras); }
+            @Override public void onSkipToQueueItem(long id) { queueJump((int) id); }
+            @Override public void onCustomAction(String action, Bundle extras) {
+                if ("radio".equals(action)) radioHere();
+                else if ("fav".equals(action) && !queue.isEmpty() && index < queue.size() && !queue.get(index).station()) {
+                    AutoLibrary.toggleFavorite(ctx, queue.get(index).album);
+                    updateSession();
+                }
+            }
             @Override public void onSkipToNext() { next(); }
             @Override public void onSkipToPrevious() { prev(); }
             @Override public void onStop() { stop(); }
@@ -1385,13 +1624,21 @@ final class LocalPlayer {
                 .putString(MediaMetadata.METADATA_KEY_ALBUM, it.albumTitle);
         long dur = durationMs();
         if (dur > 0) md.putLong(MediaMetadata.METADATA_KEY_DURATION, dur);
-        if (art != null) md.putBitmap(MediaMetadata.METADATA_KEY_ART, art);
+        if (art != null) { md.putBitmap(MediaMetadata.METADATA_KEY_ART, art); md.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, art); }
+        md.putString(MediaMetadata.METADATA_KEY_MEDIA_ID, mediaIdOf(it));
+        md.putString(MediaMetadata.METADATA_KEY_DISPLAY_DESCRIPTION, sourceLine(it));
         session.setMetadata(md.build());
+        updateCarQueue();
         int st = buffering ? PlaybackState.STATE_BUFFERING : wantPlay ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED;
-        session.setPlaybackState(new PlaybackState.Builder()
-                .setActions(PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE | PlaybackState.ACTION_PLAY_PAUSE | PlaybackState.ACTION_SKIP_TO_NEXT
-                        | PlaybackState.ACTION_SKIP_TO_PREVIOUS | PlaybackState.ACTION_STOP | PlaybackState.ACTION_SEEK_TO)
-                .setState(st, position(), wantPlay && !buffering ? 1f : 0f, SystemClock.elapsedRealtime()).build());
+        PlaybackState.Builder pb = new PlaybackState.Builder()
+                .setActions(CAR_ACTIONS).setActiveQueueItemId(index)
+                .setState(st, position(), wantPlay && !buffering ? 1f : 0f, SystemClock.elapsedRealtime());
+        if (!it.station()) {                                    // the car's two extra buttons: the heart of this album, and "radio from this track"
+            boolean fav = AutoLibrary.isFavorite(it.album);
+            pb.addCustomAction(new PlaybackState.CustomAction.Builder("fav", ctx.getString(fav ? R.string.auto_fav_remove : R.string.auto_fav_add), fav ? R.drawable.ic_auto_fav_on : R.drawable.ic_auto_fav).build());
+            pb.addCustomAction(new PlaybackState.CustomAction.Builder("radio", ctx.getString(R.string.auto_radio_track), R.drawable.ic_auto_radio).build());
+        }
+        session.setPlaybackState(pb.build());
         session.setActive(true);
         if (service != null) {
             Notification n = notification(it);
@@ -1401,6 +1648,57 @@ final class LocalPlayer {
                 try { if (nm != null) nm.notify(NOTIFICATION_ID, n); } catch (SecurityException ignored) { /* notifications refused */ }
             }
         }
+    }
+
+    private static String mediaIdOf(Item it) { return it.station() ? AutoTree.station(it.sid.isEmpty() ? "unknown" : it.sid) : AutoTree.track(it.album, it.key); }
+
+    /** Where the sound comes from and at what quality, for the car: "Downloaded · FLAC 16/44.1", "Remote · mobile data · Balanced", "Radio · FLAC". */
+    private String sourceLine(Item it) {
+        String sep = " \u00b7 ";
+        if (it.station()) return ctx.getString(R.string.auto_src_radio) + (it.codec.isEmpty() ? "" : sep + it.codec.toUpperCase(java.util.Locale.ROOT));
+        if (isLocal(it)) {
+            String fmt = it.format.isEmpty() ? "" : it.format + (it.bits > 0 && it.rate > 0 ? " " + it.bits + "/" + (it.rate % 1000 == 0 ? "" + it.rate / 1000 : String.format(java.util.Locale.ROOT, "%.1f", it.rate / 1000.0)) : "");
+            return ctx.getString(R.string.auto_src_downloaded) + (fmt.isEmpty() ? "" : sep + fmt);
+        }
+        String level = cur != null ? cur.level : "orig";
+        int res = ctx.getResources().getIdentifier("auto_lvl_" + level, "string", ctx.getPackageName());
+        return ctx.getString(R.string.auto_src_remote) + sep + ctx.getString(Playback.metered(ctx) ? R.string.auto_net_mobile : R.string.auto_net_wifi) + (res == 0 ? "" : sep + ctx.getString(res));
+    }
+
+    /** The part of the queue the car lists (a window around the current track), sent again only when it changes. */
+    private void updateCarQueue() {
+        int[] w = AutoQueue.shown(queue.size(), index);
+        String sig = qv + ":" + queue.size() + ":" + w[0];
+        if (sig.equals(queueSig)) return;
+        queueSig = sig;
+        List<MediaSession.QueueItem> out = new ArrayList<>();
+        for (int i = w[0]; i < w[1]; i++) {
+            Item q = queue.get(i);
+            MediaDescription.Builder d = new MediaDescription.Builder().setMediaId(mediaIdOf(q)).setTitle(q.title).setSubtitle(q.artist);
+            if (q.station()) { if (RadioQueue.validStationId(q.sid) && !q.cover.isEmpty()) d.setIconUri(Uri.parse("content://" + CoverProvider.AUTHORITY + "/logo/" + q.sid)); }
+            else d.setIconUri(Uri.parse("content://" + CoverProvider.AUTHORITY + "/cover/" + q.album));
+            out.add(new MediaSession.QueueItem(d.build(), i));      // the id is the position in the whole queue
+        }
+        session.setQueue(out);
+        session.setQueueTitle(ctx.getString(R.string.app_name));
+    }
+
+    /** The session's token for the car's media service (main thread). */
+    MediaSession.Token sessionToken() {
+        ensureSession();
+        return session.getSessionToken();
+    }
+
+    /** True when a queue is loaded (playing, paused or restored). Main thread. */
+    boolean hasQueue() { return !queue.isEmpty(); }
+
+    /** The car shows this and nothing plays: STATE_ERROR with a message, on the shared session. Ignored while something is loaded. Main thread. */
+    void carError(String message) {
+        if (!queue.isEmpty()) return;
+        ensureSession();
+        session.setPlaybackState(new PlaybackState.Builder().setActions(CAR_ACTIONS)
+                .setState(PlaybackState.STATE_ERROR, 0, 0f, SystemClock.elapsedRealtime()).setErrorMessage(message).build());
+        session.setActive(true);
     }
 
     @SuppressWarnings("deprecation")

@@ -81,7 +81,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.0.29-beta"
+VERSION = "1.0.30-beta"
 ENV = os.environ.get
 MUSIC_ROOT = os.path.abspath(ENV("MUSIC_ROOT", "/music"))
 PORT = int(ENV("PORT", "8098"))
@@ -1997,13 +1997,412 @@ def remember_played(album_id, at=None):
     with HISTORY_LOCK:
         if at is None:
             HISTORY.put([{"album": album_id, "at": int(time.time())}] + [h for h in HISTORY.get() if h.get("album") != album_id])
+            PLAYS.note(album_id)
             return True
         items = HISTORY.get()
         if any(h.get("album") == album_id and h.get("at", 0) >= at for h in items):
             return False
         items = [h for h in items if h.get("album") != album_id] + [{"album": album_id, "at": int(at)}]
         HISTORY.put(sorted(items, key=lambda h: -h.get("at", 0)))
+        PLAYS.note(album_id, at)
         return True
+
+
+# ------------------------------------------------------------------------------------ play counts, smart lists
+
+class PlayStats:
+    """How often and when each album was played (one household): {album id: [count, last played]} in plays.json. History
+    keeps 60 albums only, so the counts live here. A play is an album started after a gap of PLAY_GAP seconds since its
+    last one (a phone reports every track: ten tracks of an album are one play). First use: seeded from the history."""
+    PLAY_GAP = 1800
+    MAX = 20000
+
+    def __init__(self):
+        self.path, self.lock, self.items, self.rev = os.path.join(DATA_DIR, "plays.json"), threading.Lock(), None, 0
+
+    def _load(self):
+        if self.items is None:
+            try:
+                with open(self.path, encoding="utf-8") as f:
+                    data = json.load(f)
+                self.items = {k: [int(v[0]), int(v[1])] for k, v in data.items() if isinstance(v, list) and len(v) == 2} if isinstance(data, dict) else {}
+            except (OSError, ValueError, TypeError):
+                self.items = {}
+                if not os.path.exists(self.path):          # the history's albums count once each, at their time
+                    for h in HISTORY.get():
+                        if isinstance(h, dict) and isinstance(h.get("album"), str) and isinstance(h.get("at"), (int, float)):
+                            self.items.setdefault(h["album"], [1, int(h["at"])])
+        return self.items
+
+    def _save(self):
+        try:
+            os.makedirs(DATA_DIR, exist_ok=True)
+            tmp = self.path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(self.items, f)
+            os.replace(tmp, self.path)
+        except OSError as ex:
+            log("cannot save", self.path, repr(ex))
+
+    def note(self, album_id, at=None):
+        at = int(at if at is not None else time.time())
+        with self.lock:
+            items = self._load()
+            rec = items.get(album_id)
+            if rec is None:
+                if len(items) >= self.MAX:
+                    return
+                items[album_id] = [1, at]
+            else:
+                if abs(at - rec[1]) >= self.PLAY_GAP:
+                    rec[0] += 1
+                rec[1] = max(rec[1], at)
+            self.rev += 1
+            self._save()
+
+    def get(self):
+        with self.lock:
+            return {k: list(v) for k, v in self._load().items()}
+
+
+PLAYS = PlayStats()
+
+
+SMART_MAX_LISTS = 50
+SMART_MAX_RULES = 12
+SMART_NAME_MAX = 80
+SMART_TEXT_MAX = 80
+SMART_SORTS = ("added", "last", "lastold", "plays", "artist", "title", "year", "dr", "rand")
+SMART_NUM_OPS = ("ge", "le", "eq")
+# field -> (operators, kind of value)
+SMART_FIELDS = {
+    "genre": (("is", "not"), "text"), "artist": (("is", "has"), "text"), "decade": (("is",), "decade"), "year": (SMART_NUM_OPS, "num"),
+    "format": (("is", "not"), "text"), "hires": (("yes", "no"), "none"), "ch": (("is",), "ch"), "dr": (SMART_NUM_OPS, "num"),
+    "added": (("in", "out", "month"), "period"), "last": (("in", "out", "never"), "period"), "plays": (SMART_NUM_OPS, "num"),
+    "fav": (("yes", "no"), "none"), "later": (("yes", "no"), "none"), "dl": (("yes", "no"), "none")}
+SMART_NOVALUE = {"month", "never"}                  # operators that take no value
+SMART_PHONE_FIELDS = ("dl",)                        # decided on the phone (what it holds): the server leaves them to the page
+SMART_PRESETS = (
+    ("never", "all", [{"f": "last", "op": "never"}], "added", 0, True),
+    ("month", "all", [{"f": "added", "op": "month"}], "added", 0, True),
+    ("hires", "all", [{"f": "hires", "op": "yes"}], "artist", 0, False),
+    ("multi", "all", [{"f": "ch", "op": "is", "v": "multi"}], "artist", 0, False),
+    ("favold", "all", [{"f": "fav", "op": "yes"}, {"f": "last", "op": "out", "v": 182}], "lastold", 0, False),
+    ("top", "all", [{"f": "plays", "op": "ge", "v": 1}], "plays", 25, False),
+    ("dr12", "all", [{"f": "dr", "op": "ge", "v": 12}], "dr", 0, False),
+    ("70s", "all", [{"f": "decade", "op": "is", "v": 1970}], "year", 0, False))
+
+
+def smart_preset_id(key):
+    return hashlib.sha1(("smart-preset:" + key).encode()).hexdigest()[:12]
+
+
+def smart_presets():
+    """The ready-made lists. No name: a preset keeps its key and each client shows its name in its language until it is edited."""
+    return [{"id": smart_preset_id(k), "name": "", "preset": k, "match": m, "rules": json.loads(json.dumps(r)), "sort": s, "limit": lim, "home": h}
+            for k, m, r, s, lim, h in SMART_PRESETS]
+
+
+class SmartLists:
+    """The household's smart lists, in smart.json: {"seeded": true, "lists": [...]}. The ready-made lists are written on first
+    use only: one that is deleted stays deleted."""
+    def __init__(self):
+        self.path, self.lock, self.lists, self.rev = os.path.join(DATA_DIR, "smart.json"), threading.RLock(), None, 0
+
+    def _load(self):
+        if self.lists is None:
+            try:
+                with open(self.path, encoding="utf-8") as f:
+                    data = json.load(f)
+                self.lists = [x for x in data.get("lists") or [] if isinstance(x, dict)] if isinstance(data, dict) else []
+            except (OSError, ValueError, AttributeError):
+                fresh = not os.path.exists(self.path)
+                self.lists = smart_presets() if fresh else []
+                if fresh:
+                    self._save()
+        return self.lists
+
+    def _save(self):
+        try:
+            os.makedirs(DATA_DIR, exist_ok=True)
+            tmp = self.path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"seeded": True, "lists": self.lists}, f, ensure_ascii=False)
+            os.replace(tmp, self.path)
+        except OSError as ex:
+            log("cannot save", self.path, repr(ex))
+
+    def get(self):
+        with self.lock:
+            return json.loads(json.dumps(self._load()))
+
+    def put(self, lists):
+        with self.lock:
+            self._load()
+            self.lists = lists
+            self.rev += 1
+            self._save()
+
+
+SMART = SmartLists()
+
+
+def smart_clean(raw):
+    """Validates a list definition from a client: (clean list, None) or (None, error code). The id and the preset key are the
+    server's, the home flag the caller's."""
+    if not isinstance(raw, dict):
+        return None, "bad_request"
+    name = raw.get("name")
+    if not isinstance(name, str):
+        return None, "bad_name"
+    name = " ".join(name.split())
+    if not 1 <= len(name) <= SMART_NAME_MAX:
+        return None, "bad_name"
+    if raw.get("match") not in ("all", "any"):
+        return None, "bad_match"
+    rules = raw.get("rules")
+    if not isinstance(rules, list):
+        return None, "bad_rule"
+    if len(rules) > SMART_MAX_RULES:
+        return None, "too_many_rules"
+    clean_rules = []
+    for r in rules:
+        if not isinstance(r, dict) or not set(r) <= {"f", "op", "v"} or r.get("f") not in SMART_FIELDS:
+            return None, "bad_rule"
+        ops, kind = SMART_FIELDS[r["f"]]
+        if r.get("op") not in ops:
+            return None, "bad_rule"
+        out = {"f": r["f"], "op": r["op"]}
+        if kind != "none" and r["op"] not in SMART_NOVALUE:
+            v = r.get("v")
+            if kind == "text":
+                if not isinstance(v, str) or len(v) > SMART_TEXT_MAX or (r["f"] != "artist" and not v.strip()):
+                    return None, "bad_rule"
+                v = " ".join(v.split())
+            elif kind == "num":
+                if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= 100000:
+                    return None, "bad_rule"
+                v = int(v) if float(v).is_integer() else float(v)
+            elif kind == "decade":
+                if isinstance(v, bool) or not isinstance(v, (int, str)) or not re.match(r"^(19|20)\d0$", str(v)):
+                    return None, "bad_rule"
+                v = int(v)
+            elif kind == "period":
+                if isinstance(v, bool) or not isinstance(v, int) or not 1 <= v <= 3650:
+                    return None, "bad_rule"
+            elif kind == "ch":
+                if v not in ("multi", "stereo"):
+                    return None, "bad_rule"
+            out["v"] = v
+        clean_rules.append(out)
+    if raw.get("sort") not in SMART_SORTS:
+        return None, "bad_sort"
+    limit = raw.get("limit")
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 0 <= limit <= 500:
+        return None, "bad_limit"
+    return {"name": name, "match": raw["match"], "rules": clean_rules, "sort": raw["sort"], "limit": limit}, None
+
+
+def smart_is_multi(a):
+    return any(isinstance(x, str) and x[:1].isdigit() and int(x[:1]) >= 3 for x in a.get("layouts") or [])
+
+
+def smart_test(rule, a, ctx):
+    """Does the album satisfy the rule? ctx: now, month start, plays, favourites set, later set."""
+    f, op, v = rule["f"], rule["op"], rule.get("v")
+    if f == "genre":
+        return ((a.get("genre") or "").casefold() == str(v).casefold()) == (op == "is")
+    if f == "artist":
+        if not v:
+            return True
+        art, v = (a.get("artist") or "").casefold(), str(v).casefold()
+        return art == v if op == "is" else v in art
+    if f == "decade":
+        return bool(a.get("year")) and a["year"] // 10 * 10 == v
+    if f == "format":
+        return ((a.get("format") or "").upper() == str(v).upper()) == (op == "is")
+    if f == "hires":
+        return bool(a.get("hires")) == (op == "yes")
+    if f == "ch":
+        return smart_is_multi(a) == (v == "multi")
+    if f in ("year", "dr", "plays"):
+        x = a.get("year") if f == "year" else (a.get("dr") if f == "dr" else ctx["plays"].get(a["id"], (0, 0))[0])
+        if x is None or (f == "year" and not x):
+            return False
+        if f == "dr":
+            x = round(x)
+        return x >= v if op == "ge" else x <= v if op == "le" else x == v
+    if f == "added":
+        added = a.get("added") or 0
+        if op == "month":
+            return added >= ctx["month"]
+        return (added >= ctx["now"] - v * 86400) if op == "in" else (added < ctx["now"] - v * 86400)
+    if f == "last":
+        rec = ctx["plays"].get(a["id"])
+        if op == "never":
+            return rec is None
+        if op == "in":
+            return rec is not None and rec[1] >= ctx["now"] - v * 86400
+        return rec is None or rec[1] < ctx["now"] - v * 86400        # "more than N ago" keeps the albums never played
+    if f == "fav":
+        return (a["id"] in ctx["fav"]) == (op == "yes")
+    if f == "later":
+        return (a["id"] in ctx["later"]) == (op == "yes")
+    return True
+
+
+def smart_sorted(albums, sort, ctx):
+    """The albums in the list's order; ties by artist then title."""
+    plays = ctx["plays"]
+    tie = lambda a: ((a.get("artist") or "").casefold(), (a.get("title") or "").casefold())
+    if sort == "title":
+        return sorted(albums, key=lambda a: ((a.get("title") or "").casefold(), (a.get("artist") or "").casefold()))
+    if sort == "rand":
+        day = int(ctx["now"] // 86400)
+        return sorted(albums, key=lambda a: hashlib.sha1(("%s|%d" % (a["id"], day)).encode()).hexdigest())
+    last = lambda a: plays[a["id"]][1] if a["id"] in plays else -1          # never played: before every date
+    keys = {"added": lambda a: -(a.get("added") or 0), "last": lambda a: -last(a), "lastold": last,
+            "plays": lambda a: -plays.get(a["id"], (0, 0))[0],
+            "year": lambda a: -(a.get("year") or 0), "dr": lambda a: -(a.get("dr") or 0), "artist": lambda a: 0}
+    k = keys[sort]
+    return sorted(albums, key=lambda a: (k(a), tie(a)))
+
+
+def smart_context(now=None):
+    now = now or time.time()
+    lt = time.localtime(now)
+    month = time.mktime((lt.tm_year, lt.tm_mon, 1, 0, 0, 0, 0, 0, -1))
+    plays = {k: tuple(v) for k, v in PLAYS.get().items()}
+    return {"now": now, "month": month, "plays": plays, "fav": {i for i in FAVORITES.get() if isinstance(i, str)}, "later": set(later_ids())}
+
+
+def smart_evaluate(lst, albums, ctx, limit=True):
+    """The album ids of one list, in order. A rule on what the phone holds (dl) is the page's: with `all` it is left out here
+    (the page narrows the ids), with `any` it counts as not satisfied (the page adds what it holds); no limit is applied
+    then, so that the page can finish the job."""
+    rules = [r for r in lst["rules"] if r.get("f") in SMART_FIELDS]
+    phone = any(r["f"] in SMART_PHONE_FIELDS for r in rules)
+    own = [r for r in rules if r["f"] not in SMART_PHONE_FIELDS]
+    if not rules:
+        found = list(albums)
+    elif not own:
+        found = list(albums) if lst["match"] == "all" else []
+    elif lst["match"] == "any":
+        found = [a for a in albums if any(smart_test(r, a, ctx) for r in own)]
+    else:
+        found = [a for a in albums if all(smart_test(r, a, ctx) for r in own)]
+    found = smart_sorted(found, lst["sort"], ctx)
+    if limit and lst["limit"] and not phone:
+        found = found[:lst["limit"]]
+    return [a["id"] for a in found]
+
+
+SMART_CACHE = {"key": None, "body": None}
+SMART_CACHE_LOCK = threading.Lock()
+
+
+def smart_view():
+    """What GET /api/smart answers: every list with its members and the play facts. Kept for 30 s and until a write (the
+    lists, the plays, the favourites, Listen later or the library change)."""
+    with LIB.lock:
+        albums = list(LIB.albums.values())
+        scanned = LIB.scanned_at
+    fav, later = FAVORITES.get(), later_ids()
+    key = (SMART.rev, PLAYS.rev, len(albums), scanned, tuple(fav[:3]), len(fav), tuple(later[:3]), len(later), int(time.time() // 30))
+    with SMART_CACHE_LOCK:
+        if SMART_CACHE["key"] == key:
+            return SMART_CACHE["body"]
+    ctx = smart_context()
+    lists = []
+    for lst in SMART.get():
+        ids = smart_evaluate(lst, albums, ctx)
+        lists.append({"id": lst["id"], "name": lst.get("name", ""), "preset": lst.get("preset") or "", "match": lst["match"], "rules": lst["rules"],
+                      "sort": lst["sort"], "limit": lst["limit"], "home": bool(lst.get("home")), "count": len(ids), "ids": ids,
+                      "phone": any(r.get("f") in SMART_PHONE_FIELDS for r in lst["rules"])})
+    body = {"lists": lists, "plays": {k: list(v) for k, v in ctx["plays"].items()},
+            "limits": {"lists": SMART_MAX_LISTS, "rules": SMART_MAX_RULES, "name": SMART_NAME_MAX}}
+    with SMART_CACHE_LOCK:
+        SMART_CACHE.update(key=key, body=body)
+    return body
+
+
+def smart_preview(lst):
+    """Count and first covers of an unsaved list (the editor): {count, total (without the limit), of, ids (the first 12), phone}."""
+    with LIB.lock:
+        albums = list(LIB.albums.values())
+    ctx = smart_context()
+    ids = smart_evaluate(lst, albums, ctx)
+    total = len(smart_evaluate(lst, albums, ctx, limit=False)) if lst["limit"] else len(ids)
+    return {"count": len(ids), "total": total, "of": len(albums), "ids": ids[:12],
+            "phone": any(r["f"] in SMART_PHONE_FIELDS for r in lst["rules"])}
+
+
+def smart_save(raw, list_id=None):
+    """Creates (no id) or replaces a list. Returns (list, None) or (None, error code). A replaced list keeps its id and its home
+    flag (unless the body has one) and is no longer "a preset": it carries the name it was saved with."""
+    clean, err = smart_clean(raw)
+    if err:
+        return None, err
+    home = raw.get("home")
+    if home is not None and not isinstance(home, bool):
+        return None, "bad_request"
+    with SMART.lock:
+        lists = SMART.get()
+        if list_id is None:
+            if len(lists) >= SMART_MAX_LISTS:
+                return None, "too_many_lists"
+            lst = dict(clean, id=secrets.token_hex(6), home=bool(home))
+            lists.append(lst)
+        else:
+            lst = next((x for x in lists if x["id"] == list_id), None)
+            if not lst:
+                return None, "not_found"
+            lst.pop("preset", None)
+            lst.update(clean, home=bool(lst.get("home")) if home is None else home)
+        SMART.put(lists)
+    return lst, None
+
+
+def smart_delete(list_id):
+    with SMART.lock:
+        lists = SMART.get()
+        rest = [x for x in lists if x["id"] != list_id]
+        if len(rest) == len(lists):
+            return False
+        SMART.put(rest)
+    return True
+
+
+def smart_set_home(list_id, on):
+    """Shows the list on the home page (the household's choice) or not. Idempotent; returns (found, changed)."""
+    with SMART.lock:
+        lists = SMART.get()
+        lst = next((x for x in lists if x["id"] == list_id), None)
+        if not lst:
+            return False, False
+        if bool(lst.get("home")) == on:
+            return True, False
+        lst["home"] = on
+        SMART.put(lists)
+    return True, True
+
+
+def smart_phone_lists():
+    """Ids of the lists with a rule on what a phone holds: the server cannot say which albums they hold."""
+    return {x["id"] for x in SMART.get() if any(r.get("f") in SMART_PHONE_FIELDS for r in x["rules"])}
+
+
+def smart_members(list_ids):
+    """The album ids of the given lists, in the lists' order, no duplicates (smart downloads: the lists kept on a phone)."""
+    wanted = {i for i in list_ids if isinstance(i, str)}
+    out, seen = [], set()
+    for lst in smart_view()["lists"]:
+        if lst["id"] in wanted:
+            for a in lst["ids"]:
+                if a not in seen:
+                    seen.add(a)
+                    out.append(a)
+    return out
 
 
 # ------------------------------------------------------------------------------------ covers found online
@@ -2121,7 +2520,7 @@ class TvImages:
         Thumbs.ready.wait(5)
         if not Thumbs.PIL:
             return None
-        size = max(48, min(600, int(size)))
+        size = max(48, min(640, int(size)))
         src = cls.source(key, size)
         if not src or not os.path.isfile(src):
             return None
@@ -3177,6 +3576,51 @@ class TvScene:
         threading.Thread(target=run, daemon=True).start()
 
     reopen_at = exit_at = setup_at = 0
+    own = threading.local()          # set in an act_play thread: that one handles the reopening itself
+    scene_polled_at = 0              # last GET /api/tv/scene: the page polls it every second while it is open
+    reopen_polled_at = 0             # last GET /api/tv/reopen: a player patch 1.5.7+ with OMUSIC on polls it while closed
+
+    @classmethod
+    def page_open(cls):
+        return time.time() - cls.scene_polled_at < 4
+
+    @classmethod
+    def reopen_before_switch(cls, before):
+        """Phone/web playback, player on another input: make the "reopen" pending BEFORE the player is switched to its
+        USB input (player patch 1.5.9 opens the page by itself, no SETUP key, and hides the USB screen's banners when it
+        sees the flag first; with the page open, its own switch handling comes back and the flag is skipped). Always
+        without the SETUP key: it would show Setup's menu over the page (seen live). True when done (the caller waits a
+        moment, then switches)."""
+        if not (PI and CONFIGURED) or before is None or before == PI.USB_INPUT or getattr(cls.own, "active", False):
+            return False
+        cls.reopen_at = time.time()
+        log("tv: playback started elsewhere: the page opens by itself (no SETUP key) as the player switches to USB")
+        return True
+
+    @classmethod
+    def reopen_after_switch(cls, before, idle=False):
+        """Shared hook: a playback has just switched the player from input `before` to its USB input (which shows its own
+        OPPO screen), or `idle`: the player was already on it but nothing played (Home on screen, the page may be closed).
+        From anywhere but the TV page (phone, web UI), do what act_play does: the scene's "reopen" line, then
+        SETUP (4 s later: a closed page's helper reads GET /api/tv/reopen within a second, player patch 1.5.7), so the
+        player patch opens the OPPO Music page. Background thread, once per switch."""
+        if not (PI and CONFIGURED) or before is None or (before == PI.USB_INPUT and not idle) or getattr(cls.own, "active", False):
+            return False
+        if idle and (time.time() - cls.reopen_at < 30          # a switch just made it pending (chain runs twice per start)
+                     or time.time() - cls.reopen_polled_at > 3  # no player patch with OMUSIC listening: a SETUP key would
+                     or cls.page_open()):                       # open Setup's real menu; page open: it would cover it
+            return False
+
+        def run():
+            try:
+                cls.reopen_at = time.time()
+                time.sleep(2.5)                  # the helper reads /api/tv/reopen within ~0.5 s (player patch 1.5.9)
+                OPPO.remote_key("SET")           # and needs a moment to set its flag before the SETUP key arrives
+                log("tv: playback started elsewhere switched the player to its USB input: SETUP, and the page opens")
+            except Exception as ex:              # noqa: BLE001
+                log("tv: reopen after switch failed:", repr(ex))
+        threading.Thread(target=run, daemon=True).start()
+        return True
 
     @classmethod
     def act_play(cls, what, fn, *args):
@@ -3184,6 +3628,7 @@ class TvScene:
         own screen closed the page: the SETUP key (HOME there would leave the USB input and stop the sound) and the
         scene's "reopen" line for 30 s (player patch 1.5: Setup then opens the page instead of its menu)."""
         def run():
+            cls.own.active = True
             try:
                 src = OPPO.source(fresh=True) if CONFIGURED else None
                 before = src.get("id") if isinstance(src, dict) else None
@@ -3462,6 +3907,122 @@ class TvScene:
         with cls.lock:
             text, version = cls.build(lang)
         return None if have and have == version else text
+
+
+class TvNowPlaying:
+    """The data of the player's own music page (player patch "stock now-playing", off by default there) while this server
+    plays to the player's USB DAC: GET /api/tv/nowplaying (every second) and the keys of that page (POST /api/tv/key
+    with the section "stock-nowplaying", no scene). What the USB player (MPD, or a renderer on the Pi) plays is read from
+    its own status: nothing is asked of the OPPO, and a cover is made once, in the background."""
+    COVER = 636                              # the page fits the picture into 636 x 636
+    SEEK = 10                                # s, the left and right keys
+    lock = threading.Lock()
+    covers = {}                              # (picture key, shape) -> [file name or None, made at, working]
+
+    @staticmethod
+    def text(value):
+        """One line: no CR, LF, tab or double space."""
+        return " ".join(str(value or "").split())
+
+    @classmethod
+    def here(cls):
+        """The USB player's status when the server plays (or pauses) to the OPPO's USB DAC, else None. Another output
+        (DLNA to the OPPO, another renderer, the phone) is not the USB player's: it is not MPD's state. The OPPO's last
+        known input (never asked here) must be the USB DAC's when it is known."""
+        if not PI:
+            return None
+        st = PI.status(oppo=False)
+        if st.get("state") not in ("PLAY", "PAUSE"):
+            return None
+        seen = OPPO.status if CONFIGURED and OPPO.status and time.time() - OPPO.status_at < 30 else None
+        src = (seen or {}).get("source")
+        if isinstance(src, dict) and src.get("id") is not None and src["id"] != PI.USB_INPUT:
+            return None
+        return st
+
+    @classmethod
+    def cover(cls, key, shape):
+        """(file name, url) of the cover, None while it is not made (the answer then has no cover line: the version
+        changes when it is there). The name follows the content: TvImages names its files after the picture."""
+        if not key or not re.fullmatch(r"[A-Za-z0-9_-]{1,48}", key):
+            return None
+        k, now = (key, shape), time.time()
+        with cls.lock:
+            e = cls.covers.setdefault(k, [None, 0.0, False])
+            if not e[2] and now - e[1] > (300 if e[0] else 30):
+                e[2] = True
+                threading.Thread(target=cls._make, args=(k,), daemon=True).start()
+            name = e[0]
+            if len(cls.covers) > 64:
+                for old in sorted(cls.covers, key=lambda x: cls.covers[x][1])[:32]:
+                    if not cls.covers[old][2] and old != k:
+                        del cls.covers[old]
+        if not name:
+            return None
+        return name, "/api/tv/img/cover/%s.jpg?s=%d%s" % (key, cls.COVER, "&f=" + shape if shape else "")
+
+    @classmethod
+    def _make(cls, k):
+        name = None
+        try:
+            path = TvImages.cover(k[0], cls.COVER, k[1])
+            name = os.path.basename(path) if path else None
+        except Exception as ex:                  # noqa: BLE001 - no cover this time
+            log("tv: now-playing cover failed:", repr(ex))
+        with cls.lock:
+            if k in cls.covers:
+                cls.covers[k][:] = [name, time.time(), False]
+
+    @classmethod
+    def page(cls):
+        """The answer's text, or None (204)."""
+        st = cls.here()
+        if st is None:
+            return None
+        info, now = st.get("info") or {}, st.get("now") or {}
+        album = LIB.album((st.get("album") or {}).get("id") or "")
+        if now.get("kind") == "radio":           # the title on air (else the station), by the station
+            station = cls.text((now.get("station") or {}).get("name"))
+            on_air = " - ".join(x for x in (cls.text(now.get("artist")), cls.text(now.get("title"))) if x)
+            title, artist, album_name = on_air or station, station, ""
+        else:
+            title = cls.text(st.get("title") or info.get("title"))
+            artist = cls.text((album or {}).get("artist") or info.get("artist"))
+            album_name = cls.text((album or {}).get("title") or info.get("album"))
+        if not (title or artist or album_name):
+            title = "OPPO Music"
+        duration = 0 if now.get("kind") in ("radio", "renderer") else int(st.get("duration") or 0)
+        elapsed = max(0, int(st.get("position") or st.get("elapsed") or 0))
+        if duration:
+            elapsed = min(elapsed, duration)
+        got = cls.cover(*TvScene.now_key(st, album))
+        body = [("title", title), ("artist", artist), ("album", album_name)]
+        version = hashlib.md5("\n".join([title, artist, album_name, got[0] if got else ""]).encode("utf-8")).hexdigest()[:16]
+        lines = ["np " + version, "time %d %d %d" % (elapsed, duration, 1 if st.get("state") == "PLAY" else 0)]
+        lines += ["%s %s" % (k, v) for k, v in body if v]
+        if got:
+            lines.append("cover %s %s" % got)
+        return "\n".join(lines) + "\n"
+
+    @classmethod
+    def key(cls, key):
+        """left / right seek by SEEK s where the source has a duration; toggle, next and prev drive the transport (the
+        TV page's own keys, same functions); the others do nothing yet."""
+        if key in ("toggle", "next", "prev"):
+            if PI:
+                TvScene.act("key", PI.key, key)
+        elif key in ("left", "right") and PI:
+            TvScene.act("seek", cls.seek, -cls.SEEK if key == "left" else cls.SEEK)
+
+    @classmethod
+    def seek(cls, delta):
+        st = cls.here()
+        now = (st or {}).get("now") or {}
+        duration = float((st or {}).get("duration") or 0)
+        if not st or not duration or now.get("kind") in ("radio", "renderer"):
+            return                                 # nothing to seek in (a stream, a renderer, an unknown length)
+        position = float(st.get("position") or st.get("elapsed") or 0)
+        PI.seek(min(max(0.0, position + delta), max(0.0, duration - 1)))
 
 
 class Covers:
@@ -6857,7 +7418,7 @@ class PiPlayer:
         """A phone plays through a renderer: the OPPO on, on its USB input; the Denon on, on its stereo input."""
         try:
             with self.chain_lock:
-                self.oppo_on_usb()
+                self.oppo_on_usb(reopen=True)
                 self.denon_on()
             self.denon_follow_renderer()
         except (RuntimeError, ValueError, OSError) as ex:
@@ -7156,7 +7717,7 @@ class PiPlayer:
         return None
 
     # ------------------------------------------------------------------ the chain: Pi → USB → OPPO → Denon
-    def oppo_on_usb(self):
+    def oppo_on_usb(self, reopen=False):
         if not CONFIGURED:
             raise RuntimeError("oppo_not_configured")
         if not OPPO.powered():
@@ -7167,6 +7728,7 @@ class PiPlayer:
                 if time.time() > deadline:
                     raise RuntimeError("oppo_unreachable")
                 time.sleep(1.5)
+        idle = (self.st or {}).get("state") == "stop"     # a paused queue resuming is not a start
         src, deadline = None, time.time() + 20
         while True:
             src = OPPO.source(fresh=True, on=True)
@@ -7174,8 +7736,22 @@ class PiPlayer:
                 break
             time.sleep(1.5)
         if not src or src["id"] != self.USB_INPUT:
-            OPPO.set_source(self.USB_INPUT)
+            early = False
+            if src and reopen:               # only for a playback (phone, renderer), not power-on or DAC flashing
+                early = TvScene.reopen_before_switch(src["id"])   # page closed: the patch opens it by itself
+                if early:
+                    time.sleep(0.6)          # the helper sees the flag first: the USB screen shows without its banners
+            try:
+                OPPO.set_source(self.USB_INPUT)
+            except Exception:
+                if early:
+                    TvScene.reopen_at = 0    # not switched: nothing to reopen
+                raise
+            if src and reopen and not early:
+                TvScene.reopen_after_switch(src["id"])      # (no-op for a real switch: reopen_before_switch took it)
             time.sleep(1.0)                   # the XMOS comes back on the USB bus
+        elif src and reopen and idle:        # already on USB, nothing played: the page may be closed (Home on screen)
+            TvScene.reopen_after_switch(src["id"], idle=True)
 
     def denon_on(self):
         if not DENON or not DENON.state.get("connected"):
@@ -7189,7 +7765,7 @@ class PiPlayer:
     def ensure_chain(self):
         self.release()
         with self.chain_lock:
-            self.oppo_on_usb()
+            self.oppo_on_usb(reopen=True)
             self.denon_on()
 
     def follow_denon(self):
@@ -7537,6 +8113,8 @@ class PiPlayer:
         if body.get("tidal"):
             return self.add_tidal(body)
         local = body.get("local") or {}
+        if "albums" in local:
+            return self.add_albums(body, local)
         album = LIB.album(str(local.get("album", "")))
         if not album:
             raise QueueError("not_found", 404)
@@ -7566,6 +8144,48 @@ class PiPlayer:
             n = int(self.fresh(0)[0].get("playlistlength") or 0)
             self.mpd.command("play", max(0, n - len(uris)))
         return self._answer()
+
+    QUEUE_ALBUMS_MAX = 100
+
+    def add_albums(self, body, local):
+        """queue/add {where, replace?, local: {albums: [ids]}}: whole albums in the given order (a smart list). `replace`: the queue
+        is cleared first and plays from its start. Albums the library no longer has are skipped; the first one counts as played."""
+        ids = local.get("albums")
+        if (not isinstance(ids, list) or not 0 < len(ids) <= self.QUEUE_ALBUMS_MAX or not all(isinstance(i, str) for i in ids)
+                or not isinstance(body.get("replace", False), bool)):
+            raise QueueError("bad_request", 400)
+        uris, first = [], None
+        for i in ids:
+            album = LIB.album(i)
+            if not album:
+                continue
+            try:
+                got, _ = self.album_uris(album)
+            except RuntimeError:
+                continue
+            first = first or album
+            uris += got
+        if not uris:
+            raise QueueError("not_found", 404)
+        st, _, _ = self.fresh(0)
+        replace = bool(body.get("replace"))
+        playing = not replace and st.get("state") in ("play", "pause") and st.get("song", "").isdigit()
+        if replace:
+            self.ensure_chain()
+            self.mpd.commands([("clear",)] + [("add", u) for u in uris])
+            self.mpd.command("play", 0)
+            remember_played(first["id"])
+        elif body.get("where") == "next" and playing:
+            at = int(st["song"]) + 1
+            self.mpd.commands([("add", u, at + i) for i, u in enumerate(uris)])
+        else:
+            self.mpd.commands([("add", u) for u in uris])
+            if not playing:
+                self.ensure_chain()
+                n = int(self.fresh(0)[0].get("playlistlength") or 0)
+                self.mpd.command("play", max(0, n - len(uris)))
+                remember_played(first["id"])
+        return dict(self._answer(), added=len(uris))
 
     def add_tidal(self, body):
         td = body.get("tidal") or {}
@@ -7922,7 +8542,9 @@ class PiPlayer:
         time.sleep(60)
         return False
 
-    def status(self):
+    def status(self, oppo=True):
+        """The page's status. oppo=False: nothing is asked of the OPPO (no IP control, no volume, Denon or Pure Audio: the
+        stock now-playing page's endpoint is called every second)."""
         st, song, ok = self.fresh()
         state = self.STATES.get(st.get("state")) if ok else None
         out = {"reachable": ok, "state": state, "track": None, "tracks": None, "elapsed": None, "remaining": None,
@@ -8021,14 +8643,15 @@ class PiPlayer:
             out["signal"] = self.signal(st, song, loc)
             out["chain"] = self.chain(st, song)
         # the OPPO itself (the page's source screen, the player's power): as the page knows it without the Pi
-        oppo = OPPO.get_status() if CONFIGURED else {}
+        known = OPPO.get_status() if CONFIGURED and oppo else {}
         out["pi"] = {"reachable": ok}
-        out["reachable"], out["source"] = bool(oppo.get("reachable")), oppo.get("source")
+        out["reachable"], out["source"] = bool(known.get("reachable")), known.get("source")
         if not out["reachable"] and state in ("PLAY", "PAUSE"):
             out["reachable"] = True              # MPD plays: the page shows it even if the OPPO did not answer just now
-        out["denon"] = DENON.view() if DENON else None
-        out["volume"] = volume_view()
-        out["pure"] = OPPO.pure if out.get("reachable") else None
+        if oppo:
+            out["denon"] = DENON.view() if DENON else None
+            out["volume"] = volume_view()
+            out["pure"] = OPPO.pure if out.get("reachable") else None
         if state == "PLAY" and out.get("position") is not None:
             # MPD's position as of now: its status may be up to a second old (kept 0.8 s, then the OPPO's query above)
             pos = out["position"] + max(0.0, time.time() - self.at)
@@ -13846,6 +14469,8 @@ REMOTE_SMART_WINDOW = 30 * 86400         # "recently played"
 REMOTE_SMART_NEW = 60 * 86400            # "recently added"
 REMOTE_SMART_DISCOVERY = 0.2             # at most this share of the budget goes to discoveries
 REMOTE_SMART_SOURCES = ("favorite", "recent", "later", "discovery")
+REMOTE_SMART_LIST_SOURCES = REMOTE_SMART_SOURCES + ("lists",)      # "lists": the smart lists the phone keeps (never part of the default)
+REMOTE_SMART_MAX_LISTS = 50
 REMOTE_SMART_MAX_ALBUMS = 400
 REMOTE_SMART_FLOOR = 64 << 10           # below this much room left nothing is worth sizing (sizing an album can cost a TOC read per disc)
 REMOTE_SMART_CANDIDATES = 200            # discovery candidates looked at, per kind
@@ -13854,9 +14479,10 @@ REMOTE_SIZE_MEMO = {}                    # (album id, level) -> (time, sizes): e
 REMOTE_SIZE_MEMO_TTL = 600
 
 
-def remote_smart(budget, level, sources=None, skip=(), now=None, cache=None, ffmpeg=None, seconds=None):
+def remote_smart(budget, level, sources=None, skip=(), now=None, cache=None, ffmpeg=None, seconds=None, lists=()):
     """The albums a phone should keep, in order, that fit in `budget` bytes at `level`:
     1. favourites (most recent first), 2. played in the last 30 days (most recent first), 3. listen later (newest first),
+    3b. when "lists" is a source: the members of `lists` (smart list ids the phone keeps downloaded), each list in its own order,
     4. discoveries, at most 20 % of the budget: albums added in the last 60 days and never played, then library albums of
     artists like the favourites' and the recent plays' (SimGraph, library only), never played.
     Each: {"album", "title", "artist", "reason", "bytes", "tracks": [{"key", "bytes"}]}. An album that does not fit is
@@ -13864,6 +14490,7 @@ def remote_smart(budget, level, sources=None, skip=(), now=None, cache=None, ffm
     now = now or time.time()
     sources = set(sources) if sources else set(REMOTE_SMART_SOURCES)
     skip = set(skip)
+    lists = list(lists)[:REMOTE_SMART_MAX_LISTS]
     with LIB.lock:
         albums = dict(LIB.albums)
         artists = list(LIB.artists)
@@ -13918,6 +14545,9 @@ def remote_smart(budget, level, sources=None, skip=(), now=None, cache=None, ffm
     if "later" in sources:
         for a in later_ids():
             add(a, "later", budget)
+    if "lists" in sources:
+        for a in smart_members([x for x in lists if x not in smart_phone_lists()]):
+            add(a, "list", budget)
     if "discovery" in sources:
         room = min(budget, used + int(budget * REMOTE_SMART_DISCOVERY))
         fresh = sorted((a for a in albums.values() if a.get("added", 0) >= now - REMOTE_SMART_NEW and a["id"] not in played),
@@ -15939,6 +16569,7 @@ class RemoteHandler(BaseHTTPRequestHandler):
     ID = "([0-9a-f]{12})"
     ROUTES = {("GET", "/r/v1/hello"): "hello", ("GET", "/r/v1/now"): "now", ("POST", "/r/v1/played"): "played", ("POST", "/r/v1/favorite"): "favorite",
               ("POST", "/r/v1/later"): "later", ("GET", "/api/later"): "api_later",
+              ("POST", "/r/v1/lists"): "lists", ("GET", "/api/smart"): "api_smart",
               ("POST", "/r/v1/diag"): "diag", ("POST", "/r/v1/prepare"): "prepare", ("GET", "/r/v1/smart"): "smart",
               ("GET", "/r/v1/radio/next"): "radio_next", ("GET", "/r/v1/radio/stations"): "radio_stations", ("GET", "/r/v1/radio/title"): "radio_title",
               ("GET", "/api/library"): "api_library", ("GET", "/api/tracks"): "api_tracks",
@@ -16047,7 +16678,7 @@ class RemoteHandler(BaseHTTPRequestHandler):
                                    "prepareItems": 4},
                         "features": {"browse": True, "stream": True, "convert": convert,
                                      "sacd": bool(convert and caps.get("dsd")), "prepare": True, "now": True,
-                                     "played": True, "favorite": True, "later": True, "download": True, "smart": True, "radio": True, "radioRelay": True,
+                                     "played": True, "favorite": True, "later": True, "smartLists": True, "download": True, "smart": True, "radio": True, "radioRelay": True,
                                      "radioRelayFormats": remote_relay_formats(caps) if convert else [],
                                      "folders": True, "playlists": True, "diag": True}})
 
@@ -16363,6 +16994,33 @@ class RemoteHandler(BaseHTTPRequestHandler):
 
     def api_later(self):
         self.send_json(later_ids(), etag=True)
+
+    def api_smart(self):
+        """GET /api/smart: the smart lists with their members (the page's and Android Auto's one view, evaluated here)."""
+        self.send_json(smart_view(), etag=True)
+
+    LISTS_KEYS = {"list", "on"}
+
+    def lists(self):
+        """POST /r/v1/lists {list, on}: "Show on the home page" for a smart list, from the phone (the household's choice, same checks
+        and write rate limit as /r/v1/later). Lists are created, changed and deleted at home only: no other body is accepted."""
+        if not str(self.headers.get("Content-Type") or "").lower().startswith("application/json"):
+            return self.send_json({"error": "bad_content_type"}, 400)
+        try:
+            body = json.loads(self.body)
+        except ValueError:
+            body = None
+        if (not isinstance(body, dict) or set(body) != self.LISTS_KEYS or not isinstance(body["list"], str)
+                or not re.match(r"^[0-9a-f]{12}$", body["list"]) or not isinstance(body["on"], bool)):
+            return self.send_json({"error": "bad_request"}, 400)
+        if not self.server.write_limiter.take(self.device["id"]):
+            return self.send_json({"error": "rate_limited"}, 429, extra=[("Retry-After", "10")])
+        found, changed = smart_set_home(body["list"], body["on"])
+        if not found:
+            return self.send_json({"error": "not_found"}, 404)
+        if changed:
+            log("remote: smart list %s on the home page by device %s: %s" % ("shown" if body["on"] else "hidden", self.device["id"], body["list"]))
+        self.send_json({"ok": True, "home": body["on"], "changed": changed})
 
     DIAG_KEYS = {"kind", "text"}
     DIAG_MAX = 16 * 1024
@@ -16889,7 +17547,7 @@ class RemoteHandler(BaseHTTPRequestHandler):
         self.send_json(dict(out, album=album_id, level=level))
 
     def smart(self):
-        """GET /r/v1/smart?budget=<bytes>&q=<level>[&sources=favorite,recent,later,discovery][&skip=<album ids>]: the albums
+        """GET /r/v1/smart?budget=<bytes>&q=<level>[&sources=favorite,recent,later,discovery][&lists=<smart list ids, with sources=...,lists>][&skip=<album ids>]: the albums
         the phone should keep within the budget (remote_smart)."""
         try:
             budget = int((self.query.get("budget") or [""])[0])
@@ -16898,15 +17556,17 @@ class RemoteHandler(BaseHTTPRequestHandler):
         level = remote_level((self.query.get("q") or ["cd"])[0])
         sources = [x for x in (self.query.get("sources") or [""])[0].split(",") if x]
         skip = [x for x in (self.query.get("skip") or [""])[0].split(",") if x]
-        if (level is None or not 0 <= budget <= 10 ** 13 or any(x not in REMOTE_SMART_SOURCES for x in sources)
-                or len(skip) > 1000 or any(not re.match(r"^[0-9a-f]{12}$", x) for x in skip)):
+        kept = [x for x in (self.query.get("lists") or [""])[0].split(",") if x]
+        if (level is None or not 0 <= budget <= 10 ** 13 or any(x not in REMOTE_SMART_LIST_SOURCES for x in sources)
+                or len(skip) > 1000 or any(not re.match(r"^[0-9a-f]{12}$", x) for x in skip)
+                or len(kept) > REMOTE_SMART_MAX_LISTS or any(not re.match(r"^[0-9a-f]{12}$", x) for x in kept)):
             return self.send_json({"error": "bad_request"}, 400)
         if not self.server.prepare_limiter.take(self.device["id"]):
             return self.send_json({"error": "rate_limited"}, 429, extra=[("Retry-After", "5")])
         caps = RemoteCaps.get(DR.ffmpeg) if DR.ffmpeg else {}
         if level in REMOTE_OPUS_BITRATE and DR.ffmpeg and not caps.get("libopus"):
             return self.send_json({"error": "level_unavailable"}, 400)
-        self.send_json(remote_smart(budget, level, sources, skip, cache=self.server.cache, ffmpeg=DR.ffmpeg))
+        self.send_json(remote_smart(budget, level, sources, skip, cache=self.server.cache, ffmpeg=DR.ffmpeg, lists=kept))
 
     PREPARE_KEYS = {"album", "key", "q"}
 
@@ -18934,9 +19594,28 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(info)
         if url.path.startswith(("/api/tidal/", "/api/cover/t")):
             return self.tidal_get(url, q)
+        if url.path == "/api/tv/reopen":                   # polled every second by the player while the page is closed
+            if not PI:
+                return self.send_json({"error": "not_configured"}, 409)
+            TvScene.reopen_polled_at = time.time()
+            at = TvScene.reopen_at
+            if time.time() - at < 30:
+                data = ("reopen %d" % int(at)).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            self.send_response(204)
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            return
         if url.path == "/api/tv/scene":                    # the player's TV page (player patch 1.4+)
             if not PI:
                 return self.send_json({"error": "not_configured"}, 409)
+            TvScene.scene_polled_at = time.time()
             try:
                 text = TvScene.scene((q.get("lang") or ["fr"])[0], (q.get("scene") or [""])[0])
             except Exception as ex:                      # noqa: BLE001 - the page keeps its last scene
@@ -18944,6 +19623,25 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"error": "scene_failed"}, 500)
             if text is None:
                 self.send_response(204)
+                self.end_headers()
+                return
+            data = text.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        if url.path == "/api/tv/nowplaying":               # the player's own music page (stock now-playing)
+            try:
+                text = TvNowPlaying.page()
+            except Exception as ex:                      # noqa: BLE001 - the helper tries again in a second
+                log("tv now-playing failed:", repr(ex))
+                return self.send_json({"error": "nowplaying_failed"}, 500)
+            if text is None:
+                self.send_response(204)
+                self.send_header("Cache-Control", "no-store")
                 self.end_headers()
                 return
             data = text.encode("utf-8")
@@ -19120,6 +19818,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(FAVORITES.get())
         if url.path == "/api/later":
             return self.send_json(later_ids())
+        if url.path == "/api/smart":
+            return self.send_json(smart_view())
         if url.path == "/api/folders":
             return self.send_json(library_folders())
         if url.path == "/api/playlists":
@@ -19261,7 +19961,10 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if url.path == "/api/tv/key":                 # a key of the player's TV page
                 try:
-                    TvScene.key(str(body.get("key") or ""), str(body.get("item") or ""))
+                    if body.get("section") == "stock-nowplaying":      # the player's own music page: no scene
+                        TvNowPlaying.key(str(body.get("key") or ""))
+                    else:
+                        TvScene.key(str(body.get("key") or ""), str(body.get("item") or ""))
                 except Exception as ex:                  # noqa: BLE001 - the page carries on with its scene
                     log("tv key failed:", body.get("key"), body.get("item"), repr(ex))
                 return self.send_json({"ok": True})
@@ -19438,6 +20141,29 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json({"error": "not_found"}, 404)
                 later_set(album_id, on)
                 return self.send_json({"ok": True, "later": later_ids()})
+            if url.path == "/api/smart/preview":
+                raw = body.get("list")
+                clean, err = smart_clean(dict(raw, name=raw.get("name") or "-") if isinstance(raw, dict) else None)       # an unsaved list may have no name yet
+                return self.send_json({"error": err}, 400) if err else self.send_json(smart_preview(clean))
+            if url.path == "/api/smart/save":
+                list_id = body.get("id")
+                if list_id is not None and not (isinstance(list_id, str) and re.match(r"^[0-9a-f]{12}$", list_id)):
+                    return self.send_json({"error": "bad_request"}, 400)
+                lst, err = smart_save(body.get("list"), list_id)
+                if err:
+                    return self.send_json({"error": err}, 404 if err == "not_found" else 400)
+                return self.send_json({"ok": True, "id": lst["id"]})
+            if url.path == "/api/smart/delete":
+                list_id = body.get("id")
+                if not (isinstance(list_id, str) and re.match(r"^[0-9a-f]{12}$", list_id)):
+                    return self.send_json({"error": "bad_request"}, 400)
+                return self.send_json({"ok": True}) if smart_delete(list_id) else self.send_json({"error": "not_found"}, 404)
+            if url.path == "/api/smart/home":
+                list_id, on = body.get("id"), body.get("on")
+                if not (isinstance(list_id, str) and re.match(r"^[0-9a-f]{12}$", list_id)) or not isinstance(on, bool):
+                    return self.send_json({"error": "bad_request"}, 400)
+                found, changed = smart_set_home(list_id, on)
+                return self.send_json({"ok": True, "home": on, "changed": changed}) if found else self.send_json({"error": "not_found"}, 404)
             if url.path == "/api/dr":
                 return self.send_json({"ok": True, "started": DR.start(), "dr": DR.state()})
             if url.path == "/api/covers":

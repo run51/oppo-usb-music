@@ -304,6 +304,35 @@ final class StreamSource extends MediaDataSource {
         return local != null ? localSize : blocks != null ? blocks.size() : -1;
     }
 
+    /** The first n bytes of a track, from the start (a seekable source: the block already in hand), fewer at its end. Blocking. */
+    byte[] head(int n) throws IOException {
+        byte[] b = new byte[n];
+        int got = 0;
+        while (got < n) {
+            int r = readAt(got, b, got, n - got);
+            if (r <= 0) break;
+            got += r;
+        }
+        return got == n ? b : java.util.Arrays.copyOf(b, got);
+    }
+
+    /** The last n bytes of a seekable source, by a small request of their own (not a whole block); null when the source cannot do that. Blocking. */
+    byte[] tail(int n) throws IOException {
+        if (closed) throw new IOException("closed");
+        if (local != null) {
+            synchronized (local) {
+                int len = (int) Math.min(n, localSize);
+                byte[] b = new byte[len];
+                local.seek(localSize - len);
+                local.readFully(b);
+                return b;
+            }
+        }
+        if (blocks == null) return null;
+        int len = (int) Math.min(n, blocks.size());
+        return len <= 0 ? null : fetch(blocks.size() - len, len);
+    }
+
     /** Bytes held in advance by a converted stream (a hint of how long the network can fail). */
     long buffered() { return seq != null ? seq.buffered() : 0; }
 

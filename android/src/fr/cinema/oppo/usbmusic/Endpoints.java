@@ -101,7 +101,21 @@ final class Endpoints {
      * The probes still running are cancelled (interrupted).
      */
     static String race(List<String> candidates, final long headStartMs, long timeoutMs, ExecutorService pool, final Prober prober) {
+        return race(candidates, headStartMs, timeoutMs, pool, prober, null);
+    }
+
+    /** What happened at one address: ok, how long the attempt took, and why it failed ("cancelled" when the race ended before it answered). */
+    interface Observer { void done(String endpoint, boolean ok, long ms, String error); }
+
+    static String describe(Throwable e) {
+        return e.getMessage() == null ? e.getClass().getSimpleName() : e.getClass().getSimpleName() + ": " + e.getMessage();
+    }
+
+    /** As race, and the observer hears of every address that was tried: its outcome and duration, or "cancelled" (no answer when the race ended). */
+    static String race(List<String> candidates, final long headStartMs, long timeoutMs, ExecutorService pool, final Prober prober, final Observer observer) {
         if (candidates.isEmpty()) return null;
+        final java.util.Set<String> reported = java.util.Collections.synchronizedSet(new java.util.HashSet<String>());
+        final long[] startedAt = new long[candidates.size()];
         CompletionService<String> done = new ExecutorCompletionService<>(pool);
         List<Future<String>> started = new ArrayList<>();
         long begin = System.nanoTime(), deadline = begin + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
@@ -112,9 +126,19 @@ final class Endpoints {
                 long now = System.nanoTime();
                 if (now >= deadline) return null;
                 if (started.size() < candidates.size() && (now >= nextStart || finished >= started.size())) {
-                    final String ep = candidates.get(started.size());
+                    final int idx = started.size();
+                    final String ep = candidates.get(idx);
+                    startedAt[idx] = System.nanoTime();
                     started.add(done.submit(() -> {
-                        try { return prober.probe(ep) ? ep : null; } catch (Exception e) { return null; }
+                        long t0 = System.nanoTime();
+                        try {
+                            boolean ok = prober.probe(ep);
+                            if (observer != null) { reported.add(ep); observer.done(ep, ok, (System.nanoTime() - t0) / 1000000, ok ? null : "refused"); }
+                            return ok ? ep : null;
+                        } catch (Exception e) {
+                            if (observer != null && !(e instanceof InterruptedException)) { reported.add(ep); observer.done(ep, false, (System.nanoTime() - t0) / 1000000, describe(e)); }       // an interrupt is the race ending: reported as cancelled
+                            return null;
+                        }
                     }));
                     nextStart = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(headStartMs);
                     continue;
@@ -131,7 +155,12 @@ final class Endpoints {
             Thread.currentThread().interrupt();
             return null;
         } finally {
-            for (Future<String> f : started) f.cancel(true);
+            long end = System.nanoTime();
+            for (int i = 0; i < started.size(); i++) {
+                started.get(i).cancel(true);
+                String ep = candidates.get(i);
+                if (observer != null && reported.add(ep)) observer.done(ep, false, (end - startedAt[i]) / 1000000, "cancelled: no answer");
+            }
         }
     }
 
@@ -157,13 +186,15 @@ final class Endpoints {
         synchronized void won(String ep) { winner = ep; }
 
         /** The winner, or a new race (blocking; null when nothing answered). */
-        String choose(ExecutorService pool, Prober prober, long timeoutMs) {
+        String choose(ExecutorService pool, Prober prober, long timeoutMs) { return choose(pool, prober, timeoutMs, null); }
+
+        String choose(ExecutorService pool, Prober prober, long timeoutMs, Observer observer) {
             List<String> order;
             synchronized (this) {
                 if (winner != null) return winner;
                 order = set.order(null);
             }
-            String w = race(order, HEAD_START_MS, timeoutMs, pool, prober);
+            String w = race(order, HEAD_START_MS, timeoutMs, pool, prober, observer);
             synchronized (this) {
                 if (w != null && set.all().contains(w)) winner = w;
                 return w;

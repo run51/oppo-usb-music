@@ -17,7 +17,7 @@ import javax.net.ssl.HttpsURLConnection;
 
 /**
  * Smart downloads: once a day, on an unmetered network (by default also charging and idle), asks the server what the phone
- * should keep (GET /r/v1/smart: favourites, recently played, discoveries, sized at the download quality for the budget left after the
+ * should keep (GET /r/v1/smart: favourites, recently played, discoveries and the members of the smart lists kept downloaded, sized at the download quality for the budget left after the
  * manual downloads), evicts the smart albums that left the list (oldest first, never one played this week, never a manual download)
  * and downloads what is missing. The rules are OfflinePolicy's.
  */
@@ -94,8 +94,10 @@ public class SmartDownloadJob extends JobService {
 
     /** One planning pass: evicts, queues. Returns a short outcome ("ok:<albums to fetch>:<evicted>", "off", "not_paired", "network"). */
     static String run(Context c, Downloads.Stop stop) throws IOException {
-        if (!Downloads.smartOn(c)) return "off";
-        if (Downloads.smartSources(c).isEmpty()) return "no_sources";
+        if (!Downloads.smartActive(c)) return "off";
+        String sources = Downloads.smartOn(c) ? Downloads.smartSources(c) : "";            // lists kept alone: their members only
+        String kept = String.join(",", Downloads.keptLists(c));
+        if (sources.isEmpty() && kept.isEmpty()) return "no_sources";
         if (!RemoteClient.paired(c)) return "not_paired";
         long limit = Downloads.limit(c);
         List<OfflineStore.Entry> held = OfflineStore.all(c);
@@ -104,8 +106,7 @@ public class SmartDownloadJob extends JobService {
         StringBuilder skip = new StringBuilder();
         java.util.HashSet<String> manual = new java.util.HashSet<>();
         for (OfflinePolicy.Track t : tracks) if (!t.smart() && manual.add(t.album) && manual.size() <= 200) skip.append(skip.length() > 0 ? "," : "").append(t.album);
-        String path = "/r/v1/smart?budget=" + budget + "&q=" + Downloads.quality(c) + (Downloads.smartSources(c).isEmpty() ? "" : "&sources=" + Downloads.smartSources(c))
-                + (skip.length() > 0 ? "&skip=" + skip : "");
+        String path = RemotePaths.smartPath(budget, Downloads.quality(c), sources, kept, skip.toString());
         HttpsURLConnection h = RemoteClient.request(c, "GET", path, null, null, 8000, 60000);
         int code = h.getResponseCode();
         byte[] body = RemoteClient.body(h, 8 << 20);

@@ -10,28 +10,31 @@ import java.util.concurrent.Executors;
 import javax.net.ssl.HttpsURLConnection;
 
 /**
- * The heart on an album, or "Listen later" (the same call and queue, another path and queue): POST /r/v1/favorite or
- * /r/v1/later {album, on}. The choice is kept in the preferences until the
+ * The heart on an album, "Listen later", or a smart list on the home page (the same call and queue, another path and queue): POST
+ * /r/v1/favorite or /r/v1/later {album, on}, /r/v1/lists {list, on}. The choice is kept in the preferences until the
  * server has taken it (a phone with no network sends it later: at the next choice, when the app starts, on a timer), one entry
  * per album (the last choice wins; the call is idempotent). A refusal that asking again cannot change (400, 404) drops the entry;
  * 429 and network errors keep it. The queue logic is in RemotePaths (plain JVM tests).
  */
 final class FavoriteLog {
     /** The hearts, and the Listen later list. */
-    static final FavoriteLog FAVORITES = new FavoriteLog("remote_favorites", "/r/v1/favorite");
-    static final FavoriteLog LATER = new FavoriteLog("remote_later", "/r/v1/later");
+    static final FavoriteLog FAVORITES = new FavoriteLog("remote_favorites", "/r/v1/favorite", "album");
+    static final FavoriteLog LATER = new FavoriteLog("remote_later", "/r/v1/later", "album");
+    /** "Show on the home page" of a smart list: POST /r/v1/lists {list, on} (the id queued is the list's). */
+    static final FavoriteLog SMART_HOME = new FavoriteLog("remote_smart_home", "/r/v1/lists", "list");
 
     private static final String KEY = "queue";
     private static final int MAX = 200;
     private static final ExecutorService IO = Executors.newSingleThreadExecutor();
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
-    private final String prefsName, path;
+    private final String prefsName, path, key;
     private boolean flushing, scheduled;
     private int failures;
 
-    private FavoriteLog(String prefsName, String path) {
+    private FavoriteLog(String prefsName, String path, String key) {
         this.prefsName = prefsName;
         this.path = path;
+        this.key = key;
     }
 
     private SharedPreferences prefs(Context c) {
@@ -96,7 +99,7 @@ final class FavoriteLog {
 
     private int send(Context c, String album, boolean on) {
         try {
-            HttpsURLConnection h = RemoteClient.request(c, "POST", path, null, RemotePaths.favoriteBody(album, on).getBytes("UTF-8"), 6000, 10000);
+            HttpsURLConnection h = RemoteClient.request(c, "POST", path, null, RemotePaths.queueBody(key, album, on).getBytes("UTF-8"), 6000, 10000);
             int code = h.getResponseCode();
             RemoteClient.body(h, 4096);
             return code;
