@@ -3746,6 +3746,21 @@ class TvScene:
         log("tv: playback started elsewhere: the page opens by itself (no SETUP key) as the player switches to USB")
         return True
 
+    SAVER_QUIET = 6                  # s without a scene poll: the page is closed or paused (the player's screen saver is on)
+
+    @classmethod
+    def wake_saver(cls):
+        """A playback START with the player already on its USB input: when the page has not been polled for SAVER_QUIET s
+        (closed, or paused under the player's screen saver, patch 1.5.12) make `reopen <new token>` pending (30 s, GET
+        /api/tv/reopen and the scene's "reopen" line): the patched player resumes OMUSIC over the saver. No SETUP key. A page
+        that polls normally is where the owner is looking: nothing to wake. True when flagged."""
+        now = time.time()
+        if now - cls.scene_polled_at < cls.SAVER_QUIET or now - cls.reopen_at < 3:   # (3 s: the chain runs twice per start)
+            return False
+        cls.reopen_at = now
+        log("tv: playback started while the page is not shown: reopen pending (the saver wakes, no key)")
+        return True
+
     @classmethod
     def reopen_after_switch(cls, before, idle=False):
         """Shared hook: a playback has just switched the player from input `before` to its USB input (which shows its own
@@ -7576,7 +7591,7 @@ class PiPlayer:
         """A phone plays through a renderer: the OPPO on, on its USB input; the Denon on, on its stereo input."""
         try:
             with self.chain_lock:
-                self.oppo_on_usb(reopen=True)
+                self.oppo_on_usb(reopen=True, wake=True)
                 self.denon_on()
             self.denon_follow_renderer()
         except (RuntimeError, ValueError, OSError) as ex:
@@ -7875,7 +7890,8 @@ class PiPlayer:
         return None
 
     # ------------------------------------------------------------------ the chain: Pi → USB → OPPO → Denon
-    def oppo_on_usb(self, reopen=False):
+    def oppo_on_usb(self, reopen=False, wake=False):
+        """wake: a playback START (not a resume, next or previous): see TvScene.wake_saver."""
         if not CONFIGURED:
             raise RuntimeError("oppo_not_configured")
         if not OPPO.powered():
@@ -7908,8 +7924,10 @@ class PiPlayer:
             if src and reopen and not early:
                 TvScene.reopen_after_switch(src["id"])      # (no-op for a real switch: reopen_before_switch took it)
             time.sleep(1.0)                   # the XMOS comes back on the USB bus
-        elif src and reopen and idle:        # already on USB, nothing played: the page may be closed (Home on screen)
-            TvScene.reopen_after_switch(src["id"], idle=True)
+        elif src and reopen:                 # already on USB
+            keyed = idle and TvScene.reopen_after_switch(src["id"], idle=True)   # nothing played: page may be closed (Home on screen)
+            if wake and not keyed:
+                TvScene.wake_saver()         # or the screen saver is over the page: reopen, without the SETUP key
 
     def denon_on(self):
         if not DENON or not DENON.state.get("connected"):
@@ -7920,10 +7938,11 @@ class PiPlayer:
             DENON.refresh()
             time.sleep(0.5)
 
-    def ensure_chain(self):
+    def ensure_chain(self, wake=True):
+        """wake False: not a playback start (resume from the transport keys, the channel test)."""
         self.release()
         with self.chain_lock:
-            self.oppo_on_usb(reopen=True)
+            self.oppo_on_usb(reopen=True, wake=wake)
             self.denon_on()
 
     def follow_denon(self):
@@ -7976,7 +7995,7 @@ class PiPlayer:
         if cmds is None:
             raise ValueError("bad_key")
         if name in ("toggle", "play") and state != "play":
-            self.ensure_chain()
+            self.ensure_chain(wake=state == "stop")   # a resume from pause is no new playback; play from stop is
         self.mpd.commands(cmds)
         self.refresh()
         return "OK"
@@ -13278,7 +13297,7 @@ def dac_channel_test(channel):
         raise RuntimeError("no_player")
     if playing_now():
         raise RuntimeError("playing")
-    PI.ensure_chain()
+    PI.ensure_chain(wake=False)
     if DENON and DENON.state.get("connected"):
         try:
             DENON.set_output("multich")
