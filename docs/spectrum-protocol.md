@@ -74,13 +74,16 @@ start of each run).
 | `SPECTRUM` | `0` | `1` turns the feature on (as does the file `spectrum.on`) |
 | `SPECTRUM_DELAY` / `delay` | `0.4` | seconds the frames are held back to match the sound (0..5; calibrate with a click track) |
 | `SPECTRUM_IDLE` / `idle` | `5` | seconds without a scene poll on the full-screen page before it stops (1..600) |
+| `dsd` (conf only) | `0` | `64`: also analyse plain DSD64 files; `0`: never (DSD128+, SACD images and every other DSD are never analysed). Looked at every 30 s and at each run start, so `dsd=0` is an easy off switch |
 
 ## 4. What plays what
 
 | source | spectrum |
 |---|---|
 | MPD, PCM (files, casts through upmpdcli, Tidal/radio through MPD) | yes |
-| MPD, DSD / SACD images | no (the fifo output is not enabled: no DSD-to-PCM conversion cost); datagrams with bit0 = 0 |
+| MPD, DSD64 plain files (`.dsf` / `.dff`) | only with `dsd=64` in `spectrum.conf` (default `0`): MPD converts the DSD to 44.1 kHz PCM for the fifo output (some CPU on the Pi), the USB output stays native DSD; otherwise as the next row |
+| MPD, other DSD (DSD128 and more, SACD images `.iso`: sacdiso, zones, DST) and DSD with `dsd=0` | no (the fifo output is not enabled: no conversion cost); datagrams with bit0 = 0; the scene drops its `spectrum` line (and the G centre line) and shows a sentence in the bars' area: "DSD : pas d'analyse du spectre" / "DSD: no spectrum analysis" |
+| Analysis unavailable (forwarder or output failed) | the scene shows "Analyse du spectre indisponible" / "Spectrum analysis unavailable" instead of the bars until the next successful start; feature off: no `spectrum` line, nothing drawn |
 | AirPlay, Roon, Spotify, Tidal Connect | no (they open the DAC directly); no datagrams, the box stays hidden |
 
 MPD's channel handling for the fifo (44100:16:8): MPD converts every source to the output's format; a source with fewer

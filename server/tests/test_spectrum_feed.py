@@ -481,6 +481,107 @@ class Feed(unittest.TestCase):
         self.assertFalse(self.mpd.spectrum_on())
         self.assertEqual([c for c in self.mpd.log if c[0] == "disableoutput"], [("disableoutput", "1")])
 
+    def conf(self, text):
+        import tempfile
+        d = tempfile.mkdtemp()
+        with open(os.path.join(d, "spectrum.conf"), "w") as fh:
+            fh.write(text)
+        return d
+
+    def test_dsd_setting_default_is_off_like_before(self):
+        f = self.make(data_dir=self.conf(""))
+        self.st = {"state": "play", "audio": "dsd64:2", "file": "Album/track.dsf"}
+        f.step(self.at(0.1))
+        self.assertFalse(f.on)
+        self.assertEqual(f.dsd, 0)
+        self.assertEqual(f.scene_state(True), "dsd")
+        self.assertNotIn(("enableoutput", "1"), self.mpd.log)
+
+    def test_dsd64_plain_file_is_analysed_when_dsd_is_64(self):
+        logs = []
+        old, S.log = S.log, lambda *a: logs.append(a)
+        try:
+            f = self.make(data_dir=self.conf("dsd=64\n"))
+            self.st = {"state": "play", "audio": "dsd64:2", "file": "Album/Track 01.DSF"}
+            f.step(self.at(0.1))
+        finally:
+            S.log = old
+        self.assertTrue(f.on and self.mpd.spectrum_on())
+        self.assertEqual(f.scene_state(True), "bars")
+        self.assertTrue(any("DSD64 analysis on" in " ".join(map(str, a)) for a in logs))
+        f.feed_bytes(HEAD, self.t)
+        self.assertEqual(f.analyzer.mix, 2)                  # a stereo DSD file in the 8-channel stream
+        self.assertFalse(self.mpd.touched_usb())             # the USB output is never touched
+
+    def test_everything_else_in_dsd_stays_unanalysed(self):
+        for audio, name in (("dsd128:2", "a/x.dsf"), ("dsd256:2", "a/x.dsf"), ("dsd64:2", "Disc.iso/2C_AUDIO__TRACK001.iso"),
+                            ("dsd64:6", "Disc.iso/MC_AUDIO__TRACK002.iso"), ("dsd64:2", "a/x.iso"), ("dsd64:2", ""), ("dsd64:2", "a/x.flac"),
+                            ("dsd64:10", "a/x.dsf")):
+            f = self.make(data_dir=self.conf("dsd=64"))
+            self.st = {"state": "play", "audio": audio, "file": name}
+            f.step(self.at(0.1))
+            self.assertFalse(f.on or self.mpd.spectrum_on(), (audio, name))
+            self.assertEqual(f.scene_state(True), "dsd", (audio, name))
+
+    def test_dsd_off_switch_is_read_within_30_s_and_stops_at_once(self):
+        d = self.conf("dsd=64")
+        f = self.make(data_dir=d)
+        self.st = {"state": "play", "audio": "dsd64:2", "file": "a/x.dsf"}
+        f.step(self.at(0.1))
+        self.assertTrue(f.on)
+        with open(os.path.join(d, "spectrum.conf"), "w") as fh:
+            fh.write("dsd=0\n")
+        self.scene = self.at(31)
+        f.step(self.t)                                       # the 30 s look finds dsd=0; the stream is no longer analysable
+        self.assertEqual(f.dsd, 0)
+        self.scene = self.at(0.25)
+        f.step(self.t)
+        self.assertFalse(f.on or self.mpd.spectrum_on())
+
+    def test_dsd_conf_values(self):
+        for text, want in (("dsd=64", 64), ("dsd = 0", 0), ("dsd=128", 0), ("dsd=abc", 0), ("", 0)):
+            f = self.make(data_dir=self.conf(text))
+            logs = []
+            old, S.log = S.log, lambda *a: logs.append(a)
+            try:
+                f.read_conf(timing=False)
+            finally:
+                S.log = old
+            self.assertEqual(f.dsd, want, text)
+        f = self.make(data_dir=self.conf("delay=0.9\ndsd=64"))
+        f.read_conf(timing=False)
+        self.assertEqual(f.delay, 0.4)                       # a mid-run look never changes the delay
+
+    def test_scene_state_per_case(self):
+        f = self.make()
+        self.assertEqual(f.scene_state(False), "bars")
+        self.assertEqual(f.scene_state(True), "dsd")
+        f.down = True
+        self.assertEqual(f.scene_state(False), "down")
+        self.assertEqual(f.scene_state(True), "dsd")         # the more specific sentence
+        off = self.make(enabled=False)
+        self.assertEqual(off.scene_state(False), "off")
+        self.assertEqual(off.scene_state(True), "off")
+
+    def test_down_is_set_when_the_forwarder_or_output_fails_and_cleared_after(self):
+        f = self.make()
+        self.connect_error = ConnectionRefusedError("x")
+        f.step(self.at(0.1))
+        self.assertEqual(f.scene_state(False), "down")
+        self.connect_error = None
+        self.scene = self.at(11)
+        f.step(self.t)
+        self.assertEqual(f.scene_state(False), "bars")
+        g = self.make()
+        self.mpd.outs.pop("spectrum")
+        g.step(self.at(0.1))
+        self.assertEqual(g.scene_state(False), "down")
+
+    def test_the_tv_page_uses_the_feed_state(self):
+        self.assertTrue(callable(S.TvScene.spectrum_state))
+        if S.SPECTRUM:
+            self.assertEqual(S.TvScene.spectrum_state(False), S.SPECTRUM.scene_state(False))
+
     def test_scene_stamps_when_player_page_is_built(self):
         S.TvScene.player_page_at = 0
         self.assertEqual(S.TvScene.player_page_at, 0)

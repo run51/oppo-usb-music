@@ -27,6 +27,7 @@ class Looks(unittest.TestCase):
         for p in (mock.patch.object(S, "PI", self.pi), mock.patch.object(S, "LIB", F.Lib()),
                   mock.patch.object(S.TvScene, "act", lambda what, fn, *a: fn(*a)),
                   mock.patch.object(S.TvScene, "settle", lambda force=False: None),
+                  mock.patch.object(S.TvScene, "spectrum_state", staticmethod(lambda dsd: "dsd" if dsd else "bars")),   # the live feed is not part of these tests
                   mock.patch.object(S.TvScene, "pixel_shift", staticmethod(lambda now: (0, 0))),
                   mock.patch.object(S.TvImages, "accent", staticmethod(lambda key: self.accent))):
             p.start()

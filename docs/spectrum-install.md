@@ -22,7 +22,10 @@ USB player is configured and idles while the feature is off; it looks for the fi
 says `spectrum: enabled`. `SPECTRUM=1` in the environment does the same (and the file is then not needed). Optional
 `spectrum.conf` in the data folder, lines `KEY=VALUE` (`delay=0.4` seconds the frames are held back, `idle=5` seconds without
 a scene poll before it stops; decimal comma accepted, `#` comments), read each time a run starts: edit it between songs
-while calibrating the delay, no restart. Without the player patch that receives UDP port 47281, nothing visible happens;
+while calibrating the delay, no restart. `dsd=64` (default `0`) also analyses plain DSD64 files (`.dsf` / `.dff`): MPD converts them to PCM for the fifo output, so
+the Pi spends some CPU (measure it during the bench test: `top` on mpd while a DSD64 file plays); SACD images, DSD128 and
+more stay un-analysed (the page then says "DSD : pas d'analyse du spectre"). The log says `spectrum: DSD64 analysis on`;
+set `dsd=0` to switch it off (looked at every 30 s, the analysis of a DSD stream stops at once). Without the player patch that receives UDP port 47281, nothing visible happens;
 the datagrams are dropped by the player.
 
 ## Rollback
@@ -42,7 +45,8 @@ the datagrams are dropped by the player.
 2. Open the TV page, go to the full-screen player. Within a second the server log shows `spectrum: on`. Listen: any
    click, drop-out or silence when the fifo output is enabled mid-song is a failure: roll back, report. Then leave the
    page: `spectrum: off ...` and the output is disabled (`outputenabled: 0`); again nothing audible.
-3. Repeat with a 24/96 and a 24/192 FLAC (MPD resamples for the fifo: note mpd's CPU), a 5.1 or 7.1 source (levels
+3. With `dsd=64`: play a DSD64 `.dsf` file (spectrum shows; the USB output must stay native DSD: check the player's display; note mpd's CPU), then DSD128 and a SACD image (the sentence, no spectrum).
+   Repeat with a 24/96 and a 24/192 FLAC (MPD resamples for the fifo: note mpd's CPU), a 5.1 or 7.1 source (levels
    should look like a stereo source's, not 4 times lower) and a DSD64/DSD256 or SACD track (no spectrum, output stays
    off, mpd's CPU unchanged).
 4. CPU: `top -H` of `spectrum-forward.py` (expect about 1 % or less), the server container (`docker stats`) while the page

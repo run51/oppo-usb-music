@@ -9126,6 +9126,7 @@ class SpectrumFeed:
         self.warned = set()
         self.audio_s = self.cpu_s = 0.0  # seconds of audio analysed / CPU spent (logged at each stop)
         self.sock = None
+        self.dsd, self.dsd_ok, self.down = 0, False, False      # spectrum.conf dsd=; the DSD stream is analysed; a failure to start
         self.consumer = False            # the last gate() result (step() asks MPD, pump() must not)
         self.exit_hooked = False
 
@@ -9136,8 +9137,24 @@ class SpectrumFeed:
             log("spectrum:", *msg)
 
     # -------------------------------------------------------------------------- what is wanted
+    DSD64_HZ = 64 * 44100
+
+    def classify(self, st):
+        """(analyse, is_dsd) of an MPD status. PCM of 1..8 channels is analysed. DSD only when the setting dsd=64 is on, for
+        DSD64 of a plain .dsf / .dff file (MPD converts it for the fifo output; the USB output stays native): DSD128 and
+        more, SACD images (.iso: sacdiso, zones, DST) and files MPD did not name are not."""
+        fmt = PiPlayer.audio_format(st)
+        if not fmt:
+            return False, False
+        if not 1 <= fmt[3] <= 8:
+            return False, bool(fmt[0])
+        if not fmt[0]:
+            return True, False
+        name = str(st.get("file") or "").lower()
+        return (self.dsd == 64 and fmt[1] == self.DSD64_HZ and name.endswith((".dsf", ".dff"))), True
+
     def gate(self, now):
-        """(consumer, analyse): someone looks at the full-screen player and MPD plays / the stream is PCM."""
+        """(consumer, analyse): someone looks at the full-screen player and MPD plays / the stream can be analysed."""
         if not (self.enabled and spectrum and self.dest()):
             return False, False
         if now - self.scene_at() >= self.idle:
@@ -9145,14 +9162,24 @@ class SpectrumFeed:
         st, ok = self.status()
         if not ok or st.get("state") != "play":
             return False, False
-        fmt = PiPlayer.audio_format(st)
-        analyse = bool(fmt) and not fmt[0] and 1 <= fmt[3] <= 8
+        analyse, is_dsd = self.classify(st)
+        if is_dsd:
+            self.dsd_ok = analyse                  # what the scene says: bars, or "DSD: no analysis"
         return True, analyse
+
+    def scene_state(self, dsd):
+        """What the full-screen page shows in the spectrum's area (TvScene.spectrum_state): "bars", "dsd" (a DSD stream
+        that is not analysed), "down" (the forwarder, the output or MPD failed) or "off" (the feature is not on)."""
+        if not (self.enabled and spectrum):
+            return "off"
+        if dsd and not self.dsd_ok:
+            return "dsd"
+        return "down" if self.down else "bars"
 
     def channels_of(self):
         st, ok = self.status()
         fmt = PiPlayer.audio_format(st) if ok else None
-        return fmt[3] if fmt and not fmt[0] else None
+        return fmt[3] if fmt else None
 
     # -------------------------------------------------------------------------- MPD's output
     def _outputs(self):
@@ -9188,18 +9215,18 @@ class SpectrumFeed:
         if on != self.enabled:
             log("spectrum: %s (%s)" % ("enabled" if on else "disabled", "SPECTRUM=1" if self.env_on else "spectrum.on in the data folder"))
             self.enabled = on
+        if self.enabled:
+            self.read_conf(timing=False)         # dsd= is looked at every 30 s too: an easy off switch
 
-    def read_conf(self):
+    def read_conf(self, timing=True):
         """DATA_DIR/spectrum.conf, lines KEY=VALUE (delay, idle; a decimal comma is fine), read when a run starts. A bad
         line is logged once and ignored; a missing file means the environment's values."""
-        self.delay, self.idle = self.base_delay, self.base_idle
-        if not self.data_dir:
-            return
+        delay, idle, dsd = self.base_delay, self.base_idle, 0
         try:
             with open(os.path.join(self.data_dir, "spectrum.conf"), encoding="utf-8") as f:
                 lines = f.read().splitlines()
-        except OSError:
-            return
+        except (OSError, TypeError):
+            lines = []
         for ln in lines:
             ln = ln.split("#", 1)[0].strip()
             if not ln:
@@ -9208,13 +9235,24 @@ class SpectrumFeed:
             k = k.strip().lower()
             try:
                 if k == "delay":
-                    self.delay = max(0.0, min(5.0, float(v.strip().replace(",", "."))))
+                    delay = max(0.0, min(5.0, float(v.strip().replace(",", "."))))
                 elif k == "idle":
-                    self.idle = max(1.0, min(600.0, float(v.strip().replace(",", "."))))
+                    idle = max(1.0, min(600.0, float(v.strip().replace(",", "."))))
+                elif k == "dsd":
+                    dsd = int(v.strip())
+                    if dsd not in (0, 64):
+                        raise ValueError(k)
                 else:
                     raise ValueError(k)
             except ValueError:
+                dsd = 0 if k == "dsd" else dsd
                 self.warn("conf:" + ln, "spectrum.conf: ignored line %r" % ln)
+        if timing:
+            self.delay, self.idle = delay, idle
+        if dsd != self.dsd:
+            self.dsd = dsd
+            log("spectrum: DSD64 analysis %s (MPD converts plain DSD64 files for the fifo output: some CPU on the Pi; dsd=0 in spectrum.conf switches it off)"
+                % ("on" if dsd == 64 else "off"))
 
     def step(self, now=None):
         now = self.clock() if now is None else now
@@ -9244,6 +9282,7 @@ class SpectrumFeed:
             elif self.on and self.conn_dead:
                 self._stop(now, "forwarder connection lost")
                 self.retry_at = now + 5
+                self.down = True
             elif self.on:
                 self.off_at = 0.0
                 ch = self.channels_of()
@@ -9262,10 +9301,12 @@ class SpectrumFeed:
         except Exception as ex:          # noqa: BLE001
             self.warn("forwarder", "the Pi's forwarder is not reachable (%r): no spectrum" % (ex,))
             self.retry_at = now + 10
+            self.down = True
             return
         self.dirty = True                # a disable is owed from here on
         done = self._set_output(True)
         if not done:
+            self.down = True
             self._close(conn)
             self.retry_at = now + (60 if done is False else 10)
             self._disable(now)
@@ -9274,6 +9315,7 @@ class SpectrumFeed:
         self.ring = spectrum.FrameRing(self.BANDS, self.FPS)
         self.last_seq = 0
         self.on = True
+        self.down = False
         self.warned.discard("forwarder")
         log("spectrum: on (output %r enabled, forwarder connected)" % SPECTRUM_OUTPUT)
         if self.threaded:
@@ -9467,8 +9509,8 @@ def _spectrum_connect():
 def _spectrum_status():
     if not PI:
         return {}, False
-    st, _song, ok = PI.fresh(0.5)       # the format decides whether the output stays enabled: keep it fresh
-    return st, ok
+    st, song, ok = PI.fresh(0.5)        # the format decides whether the output stays enabled: keep it fresh
+    return dict(st, file=(song or {}).get("file")), ok
 
 
 def _env_float(name, default):
@@ -9490,6 +9532,8 @@ SPECTRUM = SpectrumFeed(
     connect=_spectrum_connect, udp=lambda sock, data, addr: sock.sendto(data, addr),
     delay=_env_float("SPECTRUM_DELAY", 0.4), idle=_env_float("SPECTRUM_IDLE", 5.0),
     enabled=ENV("SPECTRUM", "0") == "1" and PI is not None, data_dir=DATA_DIR) if spectrum else None
+if SPECTRUM:
+    TvScene.spectrum_state = staticmethod(SPECTRUM.scene_state)      # the TV page says what the spectrum area shows
 
 
 # ------------------------------------------------------------------------------------ Roon (extension of the Core)
