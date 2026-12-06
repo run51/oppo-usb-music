@@ -154,6 +154,14 @@ On a phone:
 | ![Home](docs/screenshots/phone-home.jpg) | ![Now playing](docs/screenshots/phone-now-playing.jpg) | ![Signal path](docs/screenshots/phone-signal-chain.jpg) | ![SACD album](docs/screenshots/phone-album-sacd.jpg) |
 | ![Library](docs/screenshots/phone-library.jpg) | ![Radio](docs/screenshots/phone-radio.jpg) | ![Remote](docs/screenshots/phone-remote.jpg) | ![Equalizer](docs/screenshots/phone-equalizer.jpg) |
 
+Away from home (remote access, here on mobile data: the player page with its four-box signal chain and *Converted* badge, the
+queue button, the radio with genres and *Explore*, and the mini-player whose cover is a disc that turns while the music plays;
+simulated data):
+
+| | | |
+|---|---|---|
+| ![Away from home: now playing, signal chain, Remote 4G pill](docs/screenshots/phone-remote-now.jpg) | ![Away from home: radio with genres and Explore](docs/screenshots/phone-remote-radio.jpg) | ![Album page with the mini-player disc](docs/screenshots/phone-mini-disc.jpg) |
+
 On the TV, the OPPO's own page (player patch 1.5: the *OPPO Music* tile of the player's Home menu; renderings of the
 scenes the player draws):
 
@@ -165,6 +173,13 @@ scenes the player draws):
 While music plays, OK on the *Now playing* card opens a full-screen player (it also opens by itself after two minutes
 without a key), in three looks on the yellow key. With player patch 1.5.22, a Raspberry Pi playing through MPD and the
 [spectrum install](docs/spectrum-install.md), live level bars follow the music (off by default).
+
+The three looks (D, C and G) with the spectrum frozen in the picture (renderings of the scene the player draws, made-up
+levels, a generated cover; the live bars need player patch 1.5.22 and MPD on the Raspberry Pi):
+
+| | | |
+|---|---|---|
+| ![Full-screen player, look D](docs/screenshots/tv-fullscreen-d.jpg) | ![Full-screen player, look C](docs/screenshots/tv-fullscreen-c.jpg) | ![Full-screen player, look G](docs/screenshots/tv-fullscreen-g.jpg) |
 
 The first setup: the assistant, the OPPO's player patch installed from the app, its USB DAC firmware written through
 the Pi, the test of the 8 channels:
