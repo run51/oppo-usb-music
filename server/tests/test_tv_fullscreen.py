@@ -96,6 +96,11 @@ class FullScreen(unittest.TestCase):
         self.assertNotIn("now-card", text)
         self.assertIn("focus fs", text)
 
+    def test_amp_off_says_so(self):
+        self.pi.st["volume"] = {"control": "denon", "available": False, "volume": None}
+        self.open()
+        self.assertIn("Denon Off", self.txts())
+
     def test_flac_stereo_scene(self):
         self.open()
         txts = self.txts()

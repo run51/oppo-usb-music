@@ -2809,7 +2809,7 @@ class TvScene:
                 "recent": "Écoutés récemment", "added": "Ajoutés récemment", "mch": "Multicanal 5.1 / 7.1", "sacd": "SACD",
                 "hires": "Hi-res", "again": "Redécouvrir", "mixes": "Tidal · mes mixes", "now": "EN COURS", "track": "PISTE",
                 "next": "À suivre", "nothing": "Rien en cours", "start": "Choisis un album à gauche", "play": "Lecture",
-                "pause": "Pause", "source": "SOURCE", "usb": "LECTEUR USB", "dac_usb": "USB DAC", "dac": "DAC", "amp": "AMPLI",
+                "pause": "Pause", "source": "SOURCE", "usb": "LECTEUR USB", "dac_usb": "USB DAC", "dac": "DAC", "amp": "AMPLI", "amp_off": "Éteint", "h_full": "OK : plein écran",
                 "native": "● NATIF", "converted": "● CONVERTI", "btn_play": "Lire", "btn_shuffle": "Aléatoire", "area_mch": "Multicanal %s", "area_st": "Stéréo 2.0",
                 "btn_queue": "+ À la file", "btn_all": "Tout lire", "btn_radio": "Radio de l'artiste", "btn_top": "Titres populaires",
                 "tracks": "pistes", "titles": "titres", "albums": "albums", "album": "album", "all": "Tout", "multi": "Multicanal",
@@ -2832,7 +2832,7 @@ class TvScene:
                 "recent": "Recently played", "added": "Recently added", "mch": "Multichannel 5.1 / 7.1", "sacd": "SACD",
                 "hires": "Hi-res", "again": "Rediscover", "mixes": "Tidal · my mixes", "now": "NOW PLAYING", "track": "TRACK",
                 "next": "Up next", "nothing": "Nothing playing", "start": "Pick an album on the left", "play": "Playing",
-                "pause": "Paused", "source": "SOURCE", "usb": "USB PLAYER", "dac_usb": "USB DAC", "dac": "DAC", "amp": "AMP",
+                "pause": "Paused", "source": "SOURCE", "usb": "USB PLAYER", "dac_usb": "USB DAC", "dac": "DAC", "amp": "AMP", "amp_off": "Off", "h_full": "OK: full screen",
                 "native": "● NATIVE", "converted": "● CONVERTED", "btn_play": "Play", "btn_shuffle": "Shuffle", "area_mch": "Multichannel %s", "area_st": "Stereo 2.0",
                 "btn_queue": "+ Queue", "btn_all": "Play all", "btn_radio": "Artist radio", "btn_top": "Top tracks",
                 "tracks": "tracks", "titles": "tracks", "albums": "albums", "album": "album", "all": "All", "multi": "Multichannel",
@@ -3513,6 +3513,7 @@ class TvScene:
         cv.txt(1610, 322, 250, 36, "s1", "a0ffffff", (album or {}).get("title") or info.get("album") or "")
         cv.txt(1610, 366, 250, 36, "s1", "ffcfe6f5", st.get("signal") or "")
         cv.txt(1610, 404, 250, 40, "d1", "ffffffff", t["play"] if st.get("state") == "PLAY" else t["pause"])
+        cv.text(1850, 424, t["h_full"], 18, (255, 255, 255, 120), 600, anchor="rm")   # hint: OK opens the full screen
         cv.item(1356, 168, 508, 360, "now-card", "f")      # OK: the full-screen player
         if st.get("duration"):
             cv.rr(1370, 469, 480, 10, 5, (255, 255, 255, 56))        # the track, its moving part with round ends
@@ -3567,7 +3568,12 @@ class TvScene:
         if dmode and chs:                               # the receiver reports no channel count: the stream's own
             dmode += " " + chs
         vol = st.get("volume") or {}
-        amp = ("Denon %s dB" % ("%g" % vol["volume"]).replace("-", "−")) if vol.get("control") == "denon" and vol.get("volume") is not None else ""
+        amp = ""
+        if vol.get("control") == "denon":
+            if vol.get("available", True) and vol.get("volume") is not None:
+                amp = "Denon %s dB" % ("%g" % vol["volume"]).replace("-", "−")
+            else:                                       # the unit answers nothing in standby (or is off): say so, not a blank
+                amp = "Denon " + t["amp_off"]
         chips = [(t["source"], src), (t["usb"], usb), (t["dac_usb"], dmode or "3.40"), (t["dac"], "ES9038PRO 7.1"), (t["amp"], amp)]
         return chips, ch.get("verdict")
 
