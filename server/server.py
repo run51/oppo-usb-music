@@ -3779,7 +3779,8 @@ class TvScene:
         mode = cls.spectrum_state(dsd)
         if mode == "bars":
             colour = TvImages.accent(key) or cls.ACCENT
-            cv.lines.append("spectrum %d %d %d %d %d %s %d" % (bx, by, bw, bh, n, colour, sty))
+            cv.lines.append("spectrum %d %d %d %d %d %s %d %d" % (bx, by, bw, bh, n, colour, sty,
+                                                                   cls.LOOK_PITCH[cls.look if cls.look in cls.LAYOUTS else "D"]))
             if sty == 3:    # mirrored bars: the patch leaves the axis' gap but draws no line; 3 px, translucent, the bars' colour
                 cv.box(bx, by + bh // 2 - 1, bw, 3, "4d" + colour)
         elif mode in ("dsd", "down"):     # no line, no empty box: a plain sentence where the bars would be ("off": nothing)
@@ -3844,6 +3845,10 @@ class TvScene:
     # The cost follows bars x rows: D and G 48 x 14 rows of 20 px, C 40 x 27 rows of 20 px (measured on the player: the
     # 40-bar D / G took 10 ms a frame on average).
     LOOK_BARS = {"D": 48, "C": 40, "G": 48}
+    # The segment pitch in px (one slice + its gap), sent as the spectrum line's last argument (patch >= 1.5.22; an older
+    # patch ignores it and draws its own thicker rule). Gap = round(2/7 x pitch), at least 2; rows = box height // pitch:
+    # D and G 280 high -> 35 rows (slice 6, gap 2), C 540 high -> 54 rows (slice 7, gap 3).
+    LOOK_PITCH = {"D": 8, "G": 8, "C": 10}
     LAYOUTS = {
         "D": {"cover": (80, 60, 460, 24), "x": 580, "w": 1240, "kicker": 66, "title": 108, "title_h": 76, "aa": 194, "row": 282,
               "spec": (80, 540, 1760, 280), "spec_style": 2},
