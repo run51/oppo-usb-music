@@ -104,15 +104,15 @@ class Feed(unittest.TestCase):
         return self.t
 
     def test_wire_round_trip(self):
-        blob = spectrum.encode_udp(0xFFFFFFFF + 5, bytes(range(40)), True)
+        blob = spectrum.encode_udp(0xFFFFFFFF + 5, bytes(range(48)), True)
         self.assertEqual(blob[:4], b"OMSP")
-        self.assertEqual(len(blob), 50)
+        self.assertEqual(len(blob), 58)
         seq, audio, levels = spectrum.decode_udp(blob)
-        self.assertEqual((seq, audio, levels), (4, True, bytes(range(40))))
+        self.assertEqual((seq, audio, levels), (4, True, bytes(range(48))))
         self.assertEqual(struct.unpack(">I", blob[4:8])[0], 4)
-        self.assertEqual(blob[8], 40)
+        self.assertEqual(blob[8], 48)
         self.assertEqual(blob[9], 1)
-        self.assertEqual(spectrum.decode_udp(spectrum.encode_udp(1, bytes(40), False))[1], False)
+        self.assertEqual(spectrum.decode_udp(spectrum.encode_udp(1, bytes(48), False))[1], False)
         with self.assertRaises(ValueError):
             spectrum.encode_udp(1, bytes(49))          # 10 + 49 > 58
         for bad in (b"", b"OMSP", blob[:-1], b"XXXX" + blob[4:]):
@@ -176,7 +176,7 @@ class Feed(unittest.TestCase):
         frames = [spectrum.decode_udp(d) for d, _ in self.sent]
         audio = [x for x in frames if x[1]]
         self.assertEqual(len(audio), total)
-        self.assertTrue(all(len(x[2]) == 40 for x in frames))
+        self.assertTrue(all(len(x[2]) == 48 for x in frames))
         self.assertTrue(max(audio[-1][2]) > 150)        # the 1 kHz tone shows
         seqs = [x[0] for x in frames]
         self.assertEqual(seqs, sorted(seqs))
@@ -234,7 +234,7 @@ class Feed(unittest.TestCase):
         self.assertEqual(self.conns, [])
         decoded = [spectrum.decode_udp(d) for d, _ in self.sent]
         self.assertTrue(decoded and all(not a for _, a, _ in decoded))
-        self.assertTrue(all(lv == bytes(40) for _, _, lv in decoded))
+        self.assertTrue(all(lv == bytes(48) for _, _, lv in decoded))
 
     def test_dsd_after_pcm_stops_the_output_at_once(self):
         f = self.make()
@@ -497,6 +497,16 @@ class Feed(unittest.TestCase):
         with open(os.path.join(d, "spectrum.conf"), "w") as fh:
             fh.write(text)
         return d
+
+    def test_the_feed_sends_48_bands_one_per_bar_of_the_widest_looks(self):
+        self.assertEqual(S.SpectrumFeed.BANDS, 48)
+        self.assertLessEqual(10 + S.SpectrumFeed.BANDS, spectrum.UDP_MAX)         # n <= 48 fits the 58-byte datagram
+        self.assertEqual(max(S.TvScene.LOOK_BARS.values()), S.SpectrumFeed.BANDS)  # D / G 1:1, C 40 bars over 48 bands
+        f = self.make()
+        f.step(self.at(0.1))
+        f.feed_bytes(HEAD + pcm(1000, 0.5), self.t)
+        self.assertEqual(len(f.ring.frames[-1][2]), 48)
+        self.assertEqual(len(f.analyzer.edges) - 1, 48)
 
     def test_dsd_setting_default_is_off_like_before(self):
         f = self.make(data_dir=self.conf(""))

@@ -12,17 +12,17 @@ server  --UDP datagrams, 25/s, port 47281-->  the player's patch (draws the bars
 
 * Destination: the player's address (the server's `oppo_host` setting), UDP port **47281** (fixed). The patch binds it
   with a non-blocking socket and drains it each tick (keep only the newest datagram; older ones are obsolete).
-* One datagram per frame, 25 per second while audio is analysed. All integers big endian. At most 58 bytes (the patch takes 14..58, so up to 48 bands; the server sends 40 today and the patch spreads them over the scene's bars: a bar shows the loudest of its bands when there are more bands than bars).
+* One datagram per frame, 25 per second while audio is analysed. All integers big endian. At most 58 bytes (the patch takes 14..58, so up to 48 bands; the server sends 48 and the patch spreads them over the scene's bars: a bar shows the loudest of its bands when there are more bands than bars).
 
 | offset | size | field |
 |---|---|---|
 | 0 | 4 | magic, ASCII `OMSP` |
 | 4 | 4 | `seq` (u32), +1 for every datagram sent (frames and heartbeats alike), wraps at 2^32 |
-| 8 | 1 | `n`, number of bands (40 today; any 1..48 fits the size limit) |
+| 8 | 1 | `n`, number of bands (48 today; 4..48 fits the size limit) |
 | 9 | 1 | `flags`: bit0 = audio flowing; other bits 0 (ignore unknown bits) |
 | 10 | n | levels, one byte per band, low to high frequency (40 Hz .. 16 kHz, log spaced), 0..255 |
 
-Total length is exactly `10 + n`; drop anything else (wrong magic or length). Total for 40 bands: 50 bytes.
+Total length is exactly `10 + n`; drop anything else (wrong magic or length). Total for 48 bands: 58 bytes.
 
 Meaning of the flag:
 
@@ -34,10 +34,12 @@ Meaning of the flag:
 When the server sends nothing at all (page not on the full-screen player, MPD paused or stopped, a renderer (AirPlay,
 Roon, Spotify, Tidal) playing, feature off), the datagrams simply stop.
 
-Bands and bars: the server always sends 40 bands; the scene's `spectrum` line asks for `LOOK_BARS` bars (D 40, G 40, C 30,
-patch 1.5.21 or newer: styles 1..3 take 4..48 bars). The patch spreads the bands over the bars: D and G one band per bar,
-C the loudest of one or two bands per bar (a bar shows the loudest of its bands when there are more bands than bars, one band
-covers several bars when there are fewer). **Deploy this server build only together with patch 1.5.21**: an older patch (1.5.20
+Bands and bars: the server sends 48 bands (40 Hz to 16 kHz, log spaced); the scene's `spectrum` line asks for `LOOK_BARS` bars
+(D 48, G 48, C 40; patch 1.5.21 or newer: styles 1..3 take 4..48 bars). The patch spreads the bands over the bars: D and G one
+band per bar, C the loudest of one or two bands per bar (a bar shows the loudest of its bands when there are more bands than
+bars, one band covers several bars when there are fewer). The lowest bands (below about 250 Hz) lie between the same few FFT
+bins (21.5 Hz each at the 2048-point FFT), so neighbouring low bars are interpolated and look alike without being identical; a
+4096-point FFT would separate them better at about twice the analysis CPU (not done). **Deploy this server build only together with patch 1.5.21**: an older patch (1.5.20
 and before) accepts at most 24 bars in the segmented styles and, given more, does not draw the spectrum at all (the line is
 ignored; in look G the centre-line box would still be drawn alone).
 

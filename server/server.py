@@ -9099,7 +9099,7 @@ class SpectrumFeed:
     playback and the scene never wait for it. Off unless SPECTRUM=1.
 
     Tests drive step(), pump() and feed_bytes() directly (`threaded` False): the I/O is injected."""
-    FPS, BANDS = 25, 40
+    FPS, BANDS = 25, 48
     HEARTBEAT = 0.2                  # s between "no audio" datagrams while nothing is analysed
 
     def __init__(self, status, mpd, scene_at, dest, connect, udp, clock=time.time, delay=0.4, idle=5.0,
