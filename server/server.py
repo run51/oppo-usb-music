@@ -3837,10 +3837,12 @@ class TvScene:
         return "dsd" if dsd else "bars"
     LOOKS = ("D", "C", "G")
     # No banner on the page: content starts at y 60 (the shift of up to 4 px stays inside). The patch draws rows of
-    # pitch = h / 14 clamped to 8..20 px, bars in slots of w / bars less a gap of 3/20 of the slot, and accepts 4..24 bars
-    # for its segmented styles (2, 3): the bar count of each look is this one constant, to tune after a try on the TV.
-    # The cost follows bars x rows: D and G 22 x 14 rows of 20 px, C 20 x 27 rows of 20 px (540 cells).
-    LOOK_BARS = {"D": 22, "C": 20, "G": 22}
+    # pitch = h / 14 clamped to 8..20 px, bars in slots of w / bars less a gap of 3/20 of the slot (2..12 px), and accepts
+    # 4..48 bars for its segmented styles (2, 3) from patch 1.5.21 (an older patch caps them at 24 and then draws NO spectrum
+    # for a larger count): the bar count of each look is this one constant, to tune after a try on the TV. The feed sends
+    # 40 bands, the patch spreads them over the bars (D and G 1:1, C the loudest of one or two bands per bar).
+    # The cost follows bars x rows: D and G 40 x 14 rows of 20 px, C 30 x 27 rows of 20 px.
+    LOOK_BARS = {"D": 40, "C": 30, "G": 40}
     LAYOUTS = {
         "D": {"cover": (80, 60, 460, 24), "x": 580, "w": 1240, "kicker": 66, "title": 108, "title_h": 76, "aa": 194, "row": 282,
               "spec": (80, 540, 1760, 280), "spec_style": 2},
