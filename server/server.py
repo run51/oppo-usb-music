@@ -2503,6 +2503,70 @@ class TvImages:
         with cls.lock:
             return int(cls.font(size, weight, mono).getlength(text))
 
+    accents = {}                                # picture key -> "rrggbb" or "" (grey / unreadable), set by a background thread
+    accent_lock = threading.Lock()
+
+    @staticmethod
+    def accent_from_pixels(pixels):
+        """The bars' colour from a small picture's (r, g, b) pixels, as the mock-up does: the average weighted by the square
+        of each pixel's saturation, then at least 0.65 saturation and 0.7 lightness (it reads on the dark page). None for a
+        grey or black picture (the default colour then)."""
+        R = G = B = W = 0.0
+        for r, g, b in pixels:
+            mx, mn = max(r, g, b), min(r, g, b)
+            sat = (mx - mn) / float(mx or 1)
+            w = sat * sat + .01
+            R, G, B, W = R + r * w, G + g * w, B + b * w, W + w
+        if not W:
+            return None
+        R, G, B = R / W, G / W, B / W
+        mx, mn = max(R, G, B), min(R, G, B)
+        light = (mx + mn) / 510.0
+        sat = 0.0 if mx == mn else (mx - mn) / ((510 - mx - mn) if light > .5 else (mx + mn))
+        if sat < 0.08 or mx < 30:
+            return None
+        d = mx - mn
+        h = ((G - B) / d + (6 if G < B else 0)) if mx == R else ((B - R) / d + 2) if mx == G else ((R - G) / d + 4)
+        h /= 6.0
+        sat, light = max(sat, .65), .7
+        q = light * (1 + sat) if light < .5 else light + sat - light * sat
+        p = 2 * light - q
+
+        def chan(t):
+            t = (t + 1) % 1
+            return round(255 * (p + (q - p) * 6 * t if t < 1 / 6 else q if t < .5 else p + (q - p) * (2 / 3 - t) * 6 if t < 2 / 3 else p))
+        return "%02x%02x%02x" % (chan(h + 1 / 3), chan(h), chan(h - 1 / 3))
+
+    @classmethod
+    def accent(cls, key):
+        """The cover's accent colour for the spectrum, "rrggbb", or None while it is not known (or the cover is grey / absent):
+        computed once per picture in a background thread, never in the scene build."""
+        if not key:
+            return None
+        with cls.accent_lock:
+            if key in cls.accents:
+                return cls.accents[key] or None
+            cls.accents[key] = ""                  # being worked on: the default meanwhile
+            if len(cls.accents) > 500:
+                for k in list(cls.accents)[:200]:
+                    cls.accents.pop(k, None)
+
+        def work():
+            colour = None
+            try:
+                Thumbs.ready.wait(5)
+                src = cls.source(key) if Thumbs.PIL else None
+                if src and os.path.isfile(src):
+                    with Thumbs.PIL.open(src) as im:
+                        small = im.convert("RGB").resize((24, 24))
+                        colour = cls.accent_from_pixels(list(small.getdata()))
+            except Exception as ex:                # noqa: BLE001 - the default colour stays
+                log("tv: accent colour failed:", key, repr(ex))
+            with cls.accent_lock:
+                cls.accents[key] = colour or ""
+        threading.Thread(target=work, daemon=True).start()
+        return None
+
     @classmethod
     def _badge(cls, im, text, size):
         """The format badge in the cover's bottom left corner (dark label, mono letters)."""
@@ -2834,7 +2898,7 @@ class TvScene:
                 "albums_t": "Albums sur Tidal", "keys": "Lecture/pause, morceau suivant/précédent : partout",
                 "quit_playing": "Accueil : quitter (arrête la musique)", "oppo_setup": "Réglages de l'OPPO",
                 "h_rows": "OK : ouvrir", "h_library": "OK : ouvrir · en fin de rangée, flèche droite : lettres A–Z",
-                "h_album": "OK : lire · Retour : revenir", "player": "Lecture", "spectrum": "Spectre", "h_player": "Gauche/droite : piste précédente/suivante · Jaune : style du spectre · Retour : revenir", "h_artist": "OK : lire, ouvrir · Retour : revenir",
+                "h_album": "OK : lire · Retour : revenir", "player": "Lecture", "spectrum": "Look", "h_player": "Gauche/droite : piste précédente/suivante · Jaune : look · Retour : revenir", "h_artist": "OK : lire, ouvrir · Retour : revenir",
                 "h_radios": "OK : écouter", "h_search": "OK : taper · flèche droite : résultats"},
          "en": {"home": "Home", "library": "Library", "tidal": "Tidal", "radios": "Radios", "search": "Search",
                 "recent": "Recently played", "added": "Recently added", "mch": "Multichannel 5.1 / 7.1", "sacd": "SACD",
@@ -2857,7 +2921,7 @@ class TvScene:
                 "albums_t": "Albums on Tidal", "keys": "Play/pause, next/previous track: anywhere",
                 "quit_playing": "Home: leave (stops the music)", "oppo_setup": "OPPO settings",
                 "h_rows": "OK: open", "h_library": "OK: open · at the end of a row, right: letters A–Z",
-                "h_album": "OK: play · Return: back", "player": "Player", "spectrum": "Spectrum", "h_player": "Left/right: previous/next track · Yellow: spectrum style · Return: back", "h_artist": "OK: play, open · Return: back",
+                "h_album": "OK: play · Return: back", "player": "Player", "spectrum": "Look", "h_player": "Left/right: previous/next track · Yellow: look · Return: back", "h_artist": "OK: play, open · Return: back",
                 "h_radios": "OK: listen", "h_search": "OK: type · right: results"}}
     KEYS = list("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") + ["␣", "⌫"]
     AZ = list("#ABCDEFGHIJKLMNOPQRSTUVWXYZ")
@@ -3179,8 +3243,8 @@ class TvScene:
         sec = s["section"]
         if page and page["t"] == "player":
             cls.player_page_at = time.time()           # the live spectrum (SpectrumFeed) runs while this is polled
-            if cls.spectrum_style is None:
-                cls.load_style()
+            if cls.look not in cls.LOOKS:
+                cls.load_look()
             bg = cls.player_page(cv, st, now_album, t)
             dx, dy = cls.pixel_shift(now)
             cls.shift(cv, dx, dy)
@@ -3653,17 +3717,34 @@ class TvScene:
         w = 48 + TvImages.measure(t["player"], 32)
         cv.rr(x, 52, w, 56, 28, (255, 255, 255, 40))
         cv.text(x + w // 2, 80, t["player"], 32, cls.WHITE, 700, anchor="mm")
-        # the cover, large and rounded (a plain box when the track has none)
+        # the look: where the cover, the texts and the spectrum go (the mock-up's layouts D, C and G)
+        lk = cls.LAYOUTS.get(cls.look) or cls.LAYOUTS["D"]
+        cx, cy, csize, cr = lk["cover"]
+        # the cover, rounded, baked into the background (a plain box when the track has none)
         if key:
-            cv.shapes.append(("pic", 80, 190, 560, 26))
+            cv.shapes.append(("pic", cx, cy, csize, cr))
         else:
-            cv.rr(80, 190, 560, 560, 26, (255, 255, 255, 38))
-        # the track
-        kicker = t["now"] + (" · %s %s / %s" % (t["track"], st["track"], st["tracks"]) if st.get("track") and st.get("tracks") else "")
-        cv.txt(720, 176, 1130, 40, "s2", "ff9ccaff", kicker)
-        cv.txt(720, 222, 1130, 90, "b2", "ffffffff", st.get("title") or info.get("title") or "")
-        cv.txt(720, 318, 1130, 56, "d1", "f0ffffff", album.get("artist") or info.get("artist") or "")
-        cv.txt(720, 378, 1130, 46, "s2", "a8ffffff", album.get("title") or info.get("album") or "")
+            cv.rr(cx, cy, csize, csize, cr, (255, 255, 255, 38))
+        tx, tw = lk["x"], lk["w"]
+        title = st.get("title") or info.get("title") or ""
+        if lk.get("kicker"):
+            kicker = t["now"] + (" · %s %s / %s" % (t["track"], st["track"], st["tracks"]) if st.get("track") and st.get("tracks") else "")
+            cv.txt(tx, lk["kicker"], tw, 40, "s1", "ff9ccaff", kicker)
+        font, shown = cls.fit(title, tw, (("b2", 66), ("b1", 50), ("b0", 41)))
+        cv.txt(tx, lk["title"], tw, lk["title_h"], font, "ffffffff", shown)
+        # artist · album on one line
+        artist = album.get("artist") or info.get("artist") or ""
+        albname = album.get("title") or info.get("album") or ""
+        _, artist = cls.fit(artist, tw * 55 // 100, (("s2", 33),))
+        aw = TvImages.measure(artist, 33) if artist else 0
+        if artist:
+            cv.txt(tx, lk["aa"], aw + 12, 46, "s2", "f0ffffff", artist)
+        if albname:
+            ax = tx + (aw + 36 if artist else 0)
+            if artist:
+                cv.text(tx + aw + 18, lk["aa"] + 23, "·", 33, (255, 255, 255, 170), 600, anchor="mm")
+            _, albname = cls.fit(albname, tx + tw - ax, (("s2", 33),))
+            cv.txt(ax, lk["aa"], tx + tw - ax, 46, "s2", "a8ffffff", albname)
         # the format's tags
         dsd = (pi.get("codec") or "").upper() == "DSD"
         fmt = album.get("format") if album.get("format") in ("SACD", "DSD") else (pi.get("file") or album.get("format") or "")
@@ -3682,9 +3763,11 @@ class TvScene:
             tags.append(("HI-RES", "hr"))
         if album.get("dr"):
             tags.append(("DR %s" % album["dr"], ""))
+        # the tags and the mode on one row (the mode: both areas of a hybrid disc, the one that plays lit, else the layout)
+        row = lk["row"]
+        x = tx
         if tags:
-            cv.pills(720, 448, [x for x in tags if x[0]], 22, 48)
-        # the mode: both areas of a hybrid disc (the one that plays lit), else the stream's own layout
+            x = cv.pills(tx, row - 22, [q for q in tags if q[0]], 22, 44) + 14
         areas = cls.sacd_areas({"kind": "lib", "id": album["id"]}) if album.get("id") and album.get("discs") else None
         if areas:
             modes = [(t["area_mch"] % areas["mch"], areas["now"] == "mch"), (t["area_st"], areas["now"] != "mch")]
@@ -3692,18 +3775,16 @@ class TvScene:
             modes = [((t["area_st"] if chs in ("2.0", "mono") else t["area_mch"] % chs), True)]
         else:
             modes = []
-        x = 720
         for label, on in modes:
-            w = 52 + TvImages.measure(label, 28, 600)
+            w = 44 + TvImages.measure(label, 26, 600)
             if on:
-                cv.rr(x, 520, w, 56, 28, (255, 255, 255, 38))
-            cv.text(x + w // 2, 548, label, 28, cls.WHITE if on else (255, 255, 255, 150), 600, anchor="mm")
+                cv.rr(x, row - 26, w, 52, 26, (255, 255, 255, 38))
+            cv.text(x + w // 2, row, label, 26, cls.WHITE if on else (255, 255, 255, 150), 600, anchor="mm")
             x += w + 12
-        # the spectrum's box (test: a patched player with its flag file draws fake level bars; others ignore the line)
-        if cls.spectrum_style == 1:     # Zidoo look: the same box, 20 segmented bars (patch style 2: no unlit track)
-            cv.lines.append("spectrum %d %d %d %d %d %s 2" % cls.SPECTRUM_LINE1)
-        else:
-            cv.lines.append("spectrum 720 600 1120 216 40 9ccaff")
+        # the spectrum's box: bars of the cover's accent colour (the default until it is known)
+        n, sty = lk["bars"], lk["spec_style"]
+        bx, by, bw, bh = lk["spec"]
+        cv.lines.append("spectrum %d %d %d %d %d %s %d" % (bx, by, bw, bh, n, TvImages.accent(key) or cls.ACCENT, sty))
         # the progress (the player moves the bar and the two times itself: scene line "time")
         if st.get("duration"):
             cv.rr(80, 836, 1760, 10, 5, (255, 255, 255, 56))
@@ -3729,7 +3810,7 @@ class TvScene:
             cv.rr(x, 934, wb, 56, 28, line + (36,), line + (170,), 2)
             cv.shapes.append(("dot", x + 28, 962, 6, line + (255,)))
             cv.text(x + 46, 963, label, 20, colour + (255,), mono=True)
-        cv.item(80, 190, 560, 560, "fs", "n")                   # the page's only item: it takes the focus, shows nothing
+        cv.item(cx, cy, csize, csize, "fs", "n")                # the page's only item: it takes the focus, shows nothing
         cls.hints(cv, t, t["h_player"], "spectrum")
         return key or ""
 
@@ -3745,38 +3826,60 @@ class TvScene:
         cv.text(x + 12, 1058, t["keys"] + "   ·   " + hint, 18, cls.GREY, 600)
 
     # ---- keys -------------------------------------------------------------------------------------------------
-    # The spectrum's look on the full-screen page: 0 thin bars right of the cover (the first version), 1 the Zidoo look.
-    SPECTRUM_STYLES = 2
-    SPECTRUM_LINE1 = (720, 600, 1120, 216, 20, "9ccaff")    # style 1 (Zidoo, segmented): x, y, w, h, bars, colour
-    spectrum_style = None                     # loaded from DATA_DIR/tv-spectrum-style on first use
+    # The full-screen page's looks (maquette-analyseur-styles: layouts D, C, G), the yellow key cycles them in this order.
+    # cover (x, y, size, radius); texts x / width; y of the kicker, title (+ height), artist line; y of the tags / mode row's
+    # centre; spectrum box and bars; the patch's style (2 segmented, 3 mirrored segmented).
+    ACCENT = "9ccaff"
+    LOOKS = ("D", "C", "G")
+    LAYOUTS = {
+        "D": {"cover": (80, 150, 400, 22), "x": 520, "w": 1300, "kicker": 156, "title": 200, "title_h": 76, "aa": 286, "row": 374,
+              "spec": (80, 560, 1760, 260), "bars": 22, "spec_style": 2},
+        "C": {"cover": (60, 170, 640, 26), "x": 760, "w": 1080, "kicker": 0, "title": 148, "title_h": 70, "aa": 224, "row": 296,
+              "spec": (760, 340, 1080, 460), "bars": 24, "spec_style": 2},
+    }
+    LAYOUTS["G"] = dict(LAYOUTS["D"], spec_style=3)          # D with the bars mirrored around a centre line
+    look = None                               # loaded from DATA_DIR/tv-spectrum-style on first use
 
     @classmethod
     def _style_file(cls):
         return os.path.join(DATA_DIR, "tv-spectrum-style")
 
     @classmethod
-    def load_style(cls):
+    def load_look(cls):
         try:
             with open(cls._style_file(), encoding="utf-8") as f:
-                n = int(f.read().strip())
-            cls.spectrum_style = n if 0 <= n < cls.SPECTRUM_STYLES else 1
-        except (OSError, ValueError):
-            cls.spectrum_style = 1                # the owner's choice: the Zidoo look is the default
-        return cls.spectrum_style
+                v = f.read().strip().upper()
+        except OSError:
+            v = ""
+        cls.look = v if v in cls.LOOKS else "D"     # a value of the older two-style versions (0, 1): the default
+        return cls.look
 
     @classmethod
-    def cycle_style(cls):
-        n = ((cls.spectrum_style if cls.spectrum_style is not None else cls.load_style()) + 1) % cls.SPECTRUM_STYLES
-        cls.spectrum_style = n
+    def cycle_look(cls):
+        cur = cls.look if cls.look in cls.LOOKS else cls.load_look()
+        cls.look = cls.LOOKS[(cls.LOOKS.index(cur) + 1) % len(cls.LOOKS)]
         try:
             os.makedirs(DATA_DIR, exist_ok=True)
             tmp = cls._style_file() + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
-                f.write(str(n))
+                f.write(cls.look)
             os.replace(tmp, cls._style_file())
         except OSError as ex:                     # kept in memory only
-            log("tv: cannot save the spectrum style:", repr(ex))
-        return n
+            log("tv: cannot save the look:", repr(ex))
+        return cls.look
+
+    @staticmethod
+    def fit(text, width, fonts):
+        """(font name, text) of the largest of `fonts` ((name, px), biggest first) that holds the text in `width`; the
+        smallest one with the text cut and an ellipsis when none does (the page cuts a text at its box, harshly)."""
+        text = text or ""
+        for name, px in fonts:
+            if TvImages.measure(text, px) * 1.06 <= width:
+                return name, text
+        name, px = fonts[-1]
+        while text and TvImages.measure(text + "…", px) * 1.06 > width:
+            text = text[:-1]
+        return name, text.rstrip() + "…" if text else ""
 
     SHIFT = ((0, 0), (4, 0), (4, 4), (0, 4), (-4, 4), (-4, 0), (-4, -4), (0, -4), (4, -4))
 
@@ -3976,7 +4079,7 @@ class TvScene:
                 cls.act("key", PI.key, key)
             return
         if key == "yellow" and s["stack"] and s["stack"][-1]["t"] == "player":
-            cls.cycle_style()                        # on the full-screen player, yellow changes the spectrum's look
+            cls.cycle_look()                         # on the full-screen player, yellow changes the look
             return
         colours = {"red": "home", "green": "library", "yellow": "tidal", "blue": "radios"}
         if key in colours:

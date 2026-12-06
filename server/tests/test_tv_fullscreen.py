@@ -67,8 +67,11 @@ class FullScreen(unittest.TestCase):
                   mock.patch.object(S.TvScene, "sacd_areas", staticmethod(lambda page: {"mch": "5.1", "now": "mch"} if page["id"] == "a2" else None))):
             p.start()
             self.addCleanup(p.stop)
-        self.addCleanup(setattr, S.TvScene, "spectrum_style", S.TvScene.spectrum_style)
-        S.TvScene.spectrum_style = 0                  # the first look (the style tests are in test_tv_spectrum_style)
+        self.addCleanup(setattr, S.TvScene, "look", S.TvScene.look)
+        S.TvScene.look = "D"                          # the default look (the look tests are in test_tv_spectrum_style)
+        pa = mock.patch.object(S.TvImages, "accent", staticmethod(lambda key: None))
+        pa.start()
+        self.addCleanup(pa.stop)
         self.saved = copy.deepcopy(S.TvScene.state)
         S.TvScene.state.update(section="home", focus="now-card", stack=[], rows={}, q="")
         self.addCleanup(S.TvScene.state.update, self.saved)
@@ -95,7 +98,7 @@ class FullScreen(unittest.TestCase):
         self.open()
         self.assertEqual(S.TvScene.state["stack"][-1]["t"], "player")
         text = self.scene()
-        self.assertIn("item 80 190 560 560 fs n", text)
+        self.assertIn("item 80 150 400 400 fs n", text)
         self.assertNotIn("now-card", text)
         self.assertIn("focus fs", text)
 

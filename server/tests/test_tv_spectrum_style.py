@@ -1,5 +1,6 @@
-"""The full-screen page's spectrum styles: yellow cycles them (kept in the data folder), the scene's spectrum line carries the
-style, style 1 sends the cover as its own image over the bars. Run: python3 -I server/tests/test_tv_spectrum_style.py"""
+"""The full-screen page's three looks (mock-up layouts D, C, G): yellow cycles them (kept in the data folder), the spectrum line
+and the geometry of each, the cover never on the bars, long titles fitted, the bars' accent colour from the cover.
+Run: python3 -I server/tests/test_tv_spectrum_style.py"""
 import copy
 import os
 import sys
@@ -11,44 +12,63 @@ sys.path.insert(0, HERE)
 import test_tv_fullscreen as F    # noqa: E402
 
 S = F.S
+ORIG_ACCENT = S.TvImages.__dict__["accent"]
 
 
-class Style(unittest.TestCase):
+def inter(a, b):
+    """Do two (x, y, w, h) rectangles overlap?"""
+    return a[0] < b[0] + b[2] and b[0] < a[0] + a[2] and a[1] < b[1] + b[3] and b[1] < a[1] + a[3]
+
+
+class Looks(unittest.TestCase):
     def setUp(self):
         self.pi = F.FakePi()
+        self.accent = None
         for p in (mock.patch.object(S, "PI", self.pi), mock.patch.object(S, "LIB", F.Lib()),
                   mock.patch.object(S.TvScene, "act", lambda what, fn, *a: fn(*a)),
                   mock.patch.object(S.TvScene, "settle", lambda force=False: None),
-                  mock.patch.object(S.TvScene, "pixel_shift", staticmethod(lambda now: (0, 0)))):
+                  mock.patch.object(S.TvScene, "pixel_shift", staticmethod(lambda now: (0, 0))),
+                  mock.patch.object(S.TvImages, "accent", staticmethod(lambda key: self.accent))):
             p.start()
             self.addCleanup(p.stop)
         self.saved = copy.deepcopy(S.TvScene.state)
         S.TvScene.state.update(section="home", focus="now-card", stack=[], rows={}, q="")
         self.addCleanup(S.TvScene.state.update, self.saved)
-        self.addCleanup(setattr, S.TvScene, "spectrum_style", S.TvScene.spectrum_style)
+        self.addCleanup(setattr, S.TvScene, "look", S.TvScene.look)
         try:
             os.remove(S.TvScene._style_file())
         except OSError:
             pass
-        S.TvScene.spectrum_style = None
+        S.TvScene.look = None
         S.TvScene.key("ok", "now-card")
 
     def scene(self):
         return S.TvScene.build("en")[0]
 
-    def spectrum_lines(self):
-        return [l for l in self.scene().splitlines() if l.startswith("spectrum ")]
+    def lines(self, prefix):
+        return [l for l in self.scene().splitlines() if l.startswith(prefix)]
 
-    def test_default_is_the_zidoo_look(self):
-        self.assertEqual(self.spectrum_lines(), ["spectrum 720 600 1120 216 20 9ccaff 2"])
+    def go(self, look):
+        S.TvScene.look = look
+        return self.scene()
 
-    def test_yellow_cycles_and_style_0_is_the_old_line(self):
-        S.TvScene.key("yellow", "fs")
-        self.assertEqual(S.TvScene.spectrum_style, 0)
-        self.assertEqual(self.spectrum_lines(), ["spectrum 720 600 1120 216 40 9ccaff"])
-        S.TvScene.key("yellow", "fs")
-        self.assertEqual(S.TvScene.spectrum_style, 1)
-        self.assertEqual(S.TvScene.state["stack"][-1]["t"], "player")      # the page stays: yellow is not a section there
+    def geometry(self, look):
+        """Rectangles of the cover, the spectrum box and every text / the item of the scene of that look."""
+        text = self.go(look)
+        spec = [int(v) for v in [l for l in text.splitlines() if l.startswith("spectrum ")][0].split()[1:5]]
+        item = [int(v) for v in [l for l in text.splitlines() if l.startswith("item ")][0].split()[1:5]]
+        txts = [(int(l.split()[2]), int(l.split()[3]), int(l.split()[4]), int(l.split()[5]), l) for l in text.splitlines() if l.startswith("txt ")]
+        return text, spec, item, txts
+
+    def test_default_is_D_and_the_cycle_is_D_C_G(self):
+        self.assertEqual(self.lines("spectrum "), ["spectrum 80 560 1760 260 22 9ccaff 2"])
+        self.assertEqual(S.TvScene.look, "D")
+        seen = []
+        for _ in range(4):
+            S.TvScene.key("yellow", "fs")
+            seen.append(S.TvScene.look)
+        self.assertEqual(seen, ["C", "G", "D", "C"])
+        self.assertEqual(S.TvScene.state["stack"][-1]["t"], "player")      # yellow is no section on that page
         self.assertEqual(S.TvScene.state["section"], "home")
 
     def test_yellow_elsewhere_is_still_the_tidal_section(self):
@@ -56,39 +76,142 @@ class Style(unittest.TestCase):
         S.TvScene.key("yellow", "")
         self.assertEqual(S.TvScene.state["section"], "tidal")
 
-    def test_style_is_kept_in_the_data_folder(self):
+    def test_persistence_and_migration(self):
         S.TvScene.key("yellow", "fs")
         with open(S.TvScene._style_file()) as f:
-            self.assertEqual(f.read(), "0")
-        S.TvScene.spectrum_style = None
-        self.assertEqual(S.TvScene.load_style(), 0)
-        with open(S.TvScene._style_file(), "w") as f:
-            f.write("junk")
-        self.assertEqual(S.TvScene.load_style(), 1)
+            self.assertEqual(f.read(), "C")
+        S.TvScene.look = None
+        self.assertEqual(S.TvScene.load_look(), "C")
+        for old in ("0", "1", "junk", "", "x"):
+            with open(S.TvScene._style_file(), "w") as f:
+                f.write(old)
+            self.assertEqual(S.TvScene.load_look(), "D", old)         # the two-style versions' values: the default
+        os.remove(S.TvScene._style_file())
+        self.assertEqual(S.TvScene.load_look(), "D")
+
+    def test_spectrum_line_of_each_look(self):
+        self.assertIn("spectrum 80 560 1760 260 22 9ccaff 2", self.go("D"))
+        self.assertIn("spectrum 760 340 1080 460 24 9ccaff 2", self.go("C"))
+        self.assertIn("spectrum 80 560 1760 260 22 9ccaff 3", self.go("G"))     # mirrored segmented
+
+    def test_geometry_table(self):
+        for look, cover, box in (("D", (80, 150, 400, 400), (80, 560, 1760, 260)), ("C", (60, 170, 640, 640), (760, 340, 1080, 460)),
+                                 ("G", (80, 150, 400, 400), (80, 560, 1760, 260))):
+            text, spec, item, txts = self.geometry(look)
+            self.assertEqual(tuple(item), cover, look)
+            self.assertEqual(tuple(spec), box, look)
+
+    def test_cover_never_overlaps_the_bars_nor_the_texts_the_bars(self):
+        for look in S.TvScene.LOOKS:
+            text, spec, item, txts = self.geometry(look)
+            self.assertFalse(inter(item, spec), look)
+            for x, y, w, h, line in txts:
+                if "{e}" in line or "{r}" in line:
+                    continue                                              # the times, under the progress bar
+                self.assertFalse(inter((x, y, w, h), spec), (look, line))
+                self.assertFalse(inter((x, y, w, h), item), (look, line))
+            self.assertLessEqual(spec[1] + spec[3], 836)                  # above the progress bar (y 836)
+            self.assertLessEqual(item[1] + item[3], 836)
+            self.assertIn("bar 0 80 836 1760 10 ffffffff 5", text)         # the progress line stays
+
+    def test_pills_and_mode_stay_above_the_bars_and_right_of_the_cover(self):
+        for look in S.TvScene.LOOKS:
+            S.TvScene.look = look
+            cv = S.TvCanvas()
+            S.TvScene.lang = "en"
+            S.TvScene.player_page(cv, self.pi.status(), F.Lib.albums["a1"], S.TvScene.T["en"])
+            lk = S.TvScene.LAYOUTS[look]
+            cx, cy, size, _ = lk["cover"]
+            for sh in cv.shapes:
+                if sh[0] == "rr" and sh[2] > 140 and sh[3] < 70 and sh[2] != 924 and sh[2] < 500 and sh[1] >= lk["x"] - 1:
+                    rect = (sh[1], sh[2], sh[3], sh[4])
+                    self.assertFalse(inter(rect, (cx, cy, size, size)), (look, sh[:5]))
+                    self.assertFalse(inter(rect, lk["spec"]), (look, sh[:5]))
+
+    def test_long_titles_are_fitted_not_clipped(self):
+        long = "Arctic_Monkeys-Do_I_Wanna_Know-SMR"
+        font, shown = S.TvScene.fit(long, 1300, (("b2", 66), ("b1", 50), ("b0", 41)))
+        self.assertEqual(shown, long)
+        self.assertIn(font, ("b2", "b1", "b0"))
+        huge = "Very long title " * 12
+        font, shown = S.TvScene.fit(huge, 1080, (("b2", 66), ("b1", 50), ("b0", 41)))
+        self.assertEqual(font, "b0")
+        self.assertTrue(shown.endswith("…") and len(shown) < len(huge))
+        self.assertLessEqual(S.TvImages.measure(shown, 41) * 1.06, 1080 + 41)
+        self.assertEqual(S.TvScene.fit("", 100, (("b2", 66),)), ("b2", ""))
+        self.pi.st["title"] = long + "_" + "x" * 80
+        for look in S.TvScene.LOOKS:
+            for line in self.go(look).splitlines():
+                if line.startswith("txt 1 "):
+                    self.assertTrue(line.split(" ", 9)[9].endswith("…") or len(line.split(" ", 9)[9]) < 90)
 
     def test_hint_texts_mention_the_key(self):
-        for lang, word in (("fr", "Jaune"), ("en", "Yellow")):
+        for lang, word in (("fr", "Jaune : look"), ("en", "Yellow: look")):
             self.assertIn(word, S.TvScene.T[lang]["h_player"])
-
-    def test_footer_legend_names_the_yellow_key(self):
         cv = S.TvCanvas()
         S.TvScene.lang = "en"
         S.TvScene.hints(cv, S.TvScene.T["en"], "x", "spectrum")
         texts = [sh[3] for sh in cv.shapes if sh[0] == "txt"]
-        self.assertIn("Spectrum", texts)
+        self.assertIn("Look", texts)
         self.assertNotIn("Tidal", texts)
 
-    def test_cover_stays_in_the_background_in_both_styles(self):
-        with mock.patch.object(S.TvScene, "now_key", staticmethod(lambda st, album: ("a1", ""))):
-            for _ in range(2):
-                text = self.scene()
-                self.assertEqual([l for l in text.splitlines() if l.startswith("img ")], [l for l in text.splitlines() if l.startswith("img 0 ")])
-                self.assertFalse(any("&c=" in l for l in text.splitlines()))
-                S.TvScene.key("yellow", "fs")
+    def test_cover_is_baked_per_look_into_the_background(self):
+        keys = {}
+        for look in S.TvScene.LOOKS:
+            S.TvScene.look = look
+            cv = S.TvCanvas()
+            S.TvScene.lang = "en"
+            with mock.patch.object(S.TvScene, "now_key", staticmethod(lambda st, album: ("a1", ""))):
+                S.TvScene.player_page(cv, self.pi.status(), F.Lib.albums["a1"], S.TvScene.T["en"])
+            pics = [sh for sh in cv.shapes if sh[0] == "pic"]
+            self.assertEqual(len(pics), 1)
+            keys[look] = (cv.layout_id(), pics[0][1:])
+            self.assertFalse([l for l in cv.lines if l.startswith("img ")])      # no separate cover image
+        self.assertEqual(keys["D"], keys["G"])                                   # G is D with other bars: the same background
+        self.assertNotEqual(keys["D"][0], keys["C"][0])                          # C has its own cover size and place: its own image
+        self.assertEqual(keys["C"][1], (60, 170, 640, 26))
 
-    def test_style_1_follows_the_pixel_shift_and_keeps_the_layout(self):
+    def test_scene_carries_the_accent_colour(self):
+        self.assertIn("22 9ccaff 2", self.go("D"))
+        self.accent = "e8a050"
+        self.assertIn("spectrum 80 560 1760 260 22 e8a050 2", self.go("D"))
+        self.assertIn("spectrum 760 340 1080 460 24 e8a050 2", self.go("C"))
+
+    def test_accent_from_pixels(self):
+        f = S.TvImages.accent_from_pixels
+        self.assertIsNone(f([]))
+        self.assertIsNone(f([(128, 128, 128)] * 50))                  # grey: the default colour
+        self.assertIsNone(f([(0, 0, 0)] * 50))
+        self.assertIsNone(f([(20, 18, 22)] * 50))                     # near black
+        blue = f([(10, 30, 200)] * 100)
+        r, g, b = (int(blue[i:i + 2], 16) for i in (0, 2, 4))
+        self.assertTrue(b > r and b > g and b > 180)                  # a blue, brightened to read on dark
+        red = f([(200, 20, 20)] * 100)
+        self.assertTrue(int(red[0:2], 16) > int(red[2:4], 16) + 60)
+        # saturated pixels outweigh a big grey area (weight = saturation squared)
+        mixed = f([(120, 120, 120)] * 500 + [(30, 200, 60)] * 40)
+        self.assertTrue(int(mixed[2:4], 16) > int(mixed[0:2], 16))
+        self.assertEqual(len(mixed), 6)
+
+    def test_accent_is_lazy_and_never_blocks(self):
+        S.TvImages.accents.clear()
+        with mock.patch.object(S.TvImages, "accent", ORIG_ACCENT):
+            self.assertIsNone(S.TvImages.accent(""))
+            self.assertIsNone(S.TvImages.accent("a1"))                # first call: the default colour, a thread works
+            import time
+            for _ in range(50):
+                if S.TvImages.accents.get("a1") is not None and not S.TvImages.accent_lock.locked():
+                    time.sleep(0.02)
+                    break
+                time.sleep(0.02)
+            self.assertIn("a1", S.TvImages.accents)                   # remembered (here: no cover file, so the default)
+            self.assertIsNone(S.TvImages.accent("a1"))
+        S.TvImages.accents.clear()
+
+    def test_pixel_shift_keeps_the_look(self):
         with mock.patch.object(S.TvScene, "pixel_shift", staticmethod(lambda now: (4, -4))):
-            self.assertEqual(self.spectrum_lines(), ["spectrum 724 596 1120 216 20 9ccaff 2"])
+            self.assertIn("spectrum 84 556 1760 260 22 9ccaff 2", self.go("D"))
+            self.assertIn("spectrum 764 336 1080 460 24 9ccaff 2", self.go("C"))
 
 
 if __name__ == "__main__":
