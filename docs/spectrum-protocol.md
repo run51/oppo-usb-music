@@ -34,6 +34,13 @@ Meaning of the flag:
 When the server sends nothing at all (page not on the full-screen player, MPD paused or stopped, a renderer (AirPlay,
 Roon, Spotify, Tidal) playing, feature off), the datagrams simply stop.
 
+Bands and bars: the server always sends 40 bands; the scene's `spectrum` line asks for `LOOK_BARS` bars (D 40, G 40, C 30,
+patch 1.5.21 or newer: styles 1..3 take 4..48 bars). The patch spreads the bands over the bars: D and G one band per bar,
+C the loudest of one or two bands per bar (a bar shows the loudest of its bands when there are more bands than bars, one band
+covers several bars when there are fewer). **Deploy this server build only together with patch 1.5.21**: an older patch (1.5.20
+and before) accepts at most 24 bars in the segmented styles and, given more, does not draw the spectrum at all (the line is
+ignored; in look G the centre-line box would still be drawn alone).
+
 Recommended behaviour in the patch (cosmetic, the patch's choice):
 
 * datagram with bit0 set within the last 0.3 s: draw the bars from the last datagram;
