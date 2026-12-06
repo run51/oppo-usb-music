@@ -3151,10 +3151,34 @@ class TvScene:
             s["focus"] = s["stack"].pop().get("from")
             cls.kick += 1
         page = s["stack"][-1] if s["stack"] else None
+        now = time.time()
+        if now - cls.last_build_at > 4:
+            cls.idle_base = now                    # the page has just been opened: the quiet time counts from here
+        cls.last_build_at = now
+        quiet = cls.autofull_seconds()
+        if page and page["t"] == "player" and page.get("auto"):
+            if st.get("state") == "PLAY":
+                page.pop("quiet_since", None)
+            elif now - page.setdefault("quiet_since", now) >= cls.AUTOFULL_QUIET_PAUSE:    # paused 30 s: back where it was
+                s["stack"].pop()
+                s["focus"] = page.get("from")
+                cls.kick += 1
+                page = s["stack"][-1] if s["stack"] else None
+        elif quiet and st.get("state") == "PLAY" and not (page and page["t"] == "player") \
+                and now - max(cls.last_key_at, cls.idle_base) >= quiet:
+            # a track plays and nobody pressed a key for a while: the full-screen player, as OK on the Now playing card
+            page = {"t": "player", "from": s.get("focus"), "auto": True}
+            s["stack"].append(page)
+            del s["stack"][:-6]
+            s["focus"] = "fs"
+            cls.kick += 1
+            log("tv: auto full screen after %d s without a key" % quiet)
         sec = s["section"]
         if page and page["t"] == "player":
             cls.player_page_at = time.time()           # the live spectrum (SpectrumFeed) runs while this is polled
-            return cls.assemble(cls.player_page(cv, st, now_album, t), sec, page, st, playing, cv)
+            bg = cls.player_page(cv, st, now_album, t)
+            cls.shift(cv, *cls.pixel_shift(now))
+            return cls.assemble(bg, sec, page, st, playing, cv)
 
         # glass panels and the top bar
         cv.rr(40, 30, 1840, 100, 50, (255, 255, 255, 20), (255, 255, 255, 34))
@@ -3711,9 +3735,50 @@ class TvScene:
         cv.text(x + 12, 1058, t["keys"] + "   ·   " + hint, 18, cls.GREY, 600)
 
     # ---- keys -------------------------------------------------------------------------------------------------
+    SHIFT = ((0, 0), (4, 0), (4, 4), (0, 4), (-4, 4), (-4, 0), (-4, -4), (0, -4), (4, -4))
+
+    @classmethod
+    def pixel_shift(cls, now):
+        """OLED burn-in safeguard of the static full-screen page: all its content moves by up to 4 px, one step a minute."""
+        return cls.SHIFT[int(now // 60) % len(cls.SHIFT)]
+
+    @staticmethod
+    def shift(cv, dx, dy):
+        """Moves what a canvas holds (drawn shapes, image / box / text slots, items) by dx, dy. Not the background image slot."""
+        if not (dx or dy):
+            return
+        out = []
+        for sh in cv.shapes:
+            sh = list(sh)
+            for i in ((1, 2, 3, 4) if sh[0] == "line" else (1, 2)):
+                sh[i] += dx if i % 2 else dy
+            out.append(tuple(sh))
+        cv.shapes[:] = out
+        for n, ln in enumerate(cv.lines):
+            f = ln.split(" ", 4)
+            at = 1 if f[0] == "spectrum" else 2 if f[0] in ("img", "box", "bar", "txt") else None
+            if at and len(f) > at + 2:
+                f[at], f[at + 1] = str(int(f[at]) + dx), str(int(f[at + 1]) + dy)
+                cv.lines[n] = " ".join(f)
+        for n, ln in enumerate(cv.items):
+            f = ln.split(" ", 3)
+            f[1], f[2] = str(int(f[1]) + dx), str(int(f[2]) + dy)
+            cv.items[n] = " ".join(f)
+
+    @staticmethod
+    def autofull_seconds():
+        """TV_AUTOFULL_S: seconds without a key before the playing track's full screen opens by itself (default 120, 0: never)."""
+        try:
+            return max(0.0, float((ENV("TV_AUTOFULL_S", "") or "120").replace(",", ".")))
+        except ValueError:
+            return 120.0
+
     @classmethod
     def key(cls, key, item):
         with cls.lock:
+            cls.last_key_at = time.time()
+            if cls.state["stack"] and cls.state["stack"][-1].get("auto"):
+                cls.state["stack"][-1].pop("auto")       # the owner is here: the page stays like any other
             cls._key(key, item or "")
             if cls.state.get("focus") != (item or ""):
                 cls.kick += 1                        # the server put the focus elsewhere than where the page reported it
@@ -3735,6 +3800,13 @@ class TvScene:
     player_page_at = 0               # last scene built while the full-screen player page was the one showing
     scene_polled_at = 0              # last GET /api/tv/scene: the page polls it every second while it is open
     reopen_polled_at = 0             # last GET /api/tv/reopen: a player patch 1.5.7+ with OMUSIC on polls it while closed
+    reopen_patch_v = 0               # the patch version its last poll said (?v=1514; none: an old patch, 0) and when
+    reopen_patch_v_at = 0
+    SELF_OPEN_V = 1514               # from this patch version the player resumes OMUSIC by itself and eats a late SETUP key
+    AUTOFULL_QUIET_PAUSE = 30        # s an auto-opened full screen stays on a paused track before going back
+    last_key_at = 0                  # last key from the TV page
+    last_build_at = 0                # last scene built (a gap of more than 4 s: the page was closed and opened again)
+    idle_base = 0                    # when the page (re)opened: the auto full screen counts from the later of this and the last key
 
     @classmethod
     def page_open(cls):
@@ -3782,9 +3854,14 @@ class TvScene:
                      or cls.page_open()):                       # open Setup's real menu; page open: it would cover it
             return False
 
+        by_itself = cls.reopen_patch_v >= cls.SELF_OPEN_V and time.time() - cls.reopen_patch_v_at < 10
+
         def run():
             try:
                 cls.reopen_at = time.time()
+                if by_itself:                    # patch 1.5.14+: it resumes OMUSIC over Home / the saver itself; a SETUP key
+                    log("tv: playback started elsewhere, the player is on its USB input: reopen pending, the patch opens the page by itself")
+                    return                       # would only land on Setup's menu
                 time.sleep(2.5)                  # the helper reads /api/tv/reopen within ~0.5 s (player patch 1.5.9)
                 OPPO.remote_key("SET")           # and needs a moment to set its flag before the SETUP key arrives
                 log("tv: playback started elsewhere switched the player to its USB input: SETUP, and the page opens")
@@ -20139,6 +20216,9 @@ class Handler(BaseHTTPRequestHandler):
             if not PI:
                 return self.send_json({"error": "not_configured"}, 409)
             TvScene.reopen_polled_at = time.time()
+            v = (q.get("v") or [""])[0]
+            TvScene.reopen_patch_v = int(v) if v.isdigit() and len(v) <= 6 else 0
+            TvScene.reopen_patch_v_at = TvScene.reopen_polled_at
             at = TvScene.reopen_at
             if time.time() - at < 30:
                 data = ("reopen %d" % int(at)).encode()
