@@ -27,7 +27,7 @@ Total length is exactly `10 + n`; drop anything else (wrong magic or length). To
 Meaning of the flag:
 
 * bit0 = 1: levels are a live analysis, already delayed to match the sound (the patch draws them as they come).
-* bit0 = 0: nothing is analysed (levels are all 0). Sent as a **heartbeat every 200 ms** while a consumer exists, so the
+* bit0 = 0: nothing is analysed (levels are all 0). Sent as a **heartbeat about every 200-250 ms** while a consumer exists, so the
   player knows the server is there. Reasons: the stream is DSD (not analysed by design), the analysis has not started
   yet or the forwarder/output is unavailable. The bars should decay to flat.
 
@@ -44,7 +44,8 @@ Recommended behaviour in the patch (cosmetic, the patch's choice):
 * The scene's `spectrum x y w h bands colour` line (see `player/omenu/scene.md`) only says where the box is.
 
 The server sends only while the TV page is open and polling the scene **and** that scene is the full-screen player **and**
-MPD plays. It stops 5 s after the last scene poll (`SPECTRUM_IDLE`).
+MPD plays (MPD's state is `play`; the server does not check whether a renderer holds the DAC at the same time: it relies on MPD not
+playing then). It stops 5 s after the last scene poll (`SPECTRUM_IDLE`).
 
 ## 2. Pi forwarder to server: TCP stream (server side reads it; the patch does not use it)
 
@@ -59,7 +60,8 @@ header, then raw PCM until either side closes:
 | 9 | 1 | bits per sample, 16 (signed little endian, interleaved) |
 | 10 | 2 | zero |
 
-The forwarder drains MPD's fifo at all times (data is thrown away without a client).
+The forwarder drains MPD's fifo at all times (data is thrown away without a client). Who may connect is the install's
+`--allow` list (`--server-ip`); without a list, any client on the network can read it (`--any`).
 
 ## 3. Server settings (environment variables of the container; nothing is saved from the page)
 
@@ -78,5 +80,5 @@ The forwarder drains MPD's fifo at all times (data is thrown away without a clie
 | AirPlay, Roon, Spotify, Tidal Connect | no (they open the DAC directly); no datagrams, the box stays hidden |
 
 MPD's channel handling for the fifo (44100:16:8): MPD converts every source to the output's format; a source with fewer
-channels is padded with silence (so the server only averages the first N channels, N taken from MPD's `audio` status), a
+channels is padded with silence (so the server only averages, in amplitude, the first N channels, N taken from MPD's `audio` status), a
 source with more than 8 channels is not analysed. The conversion rules were not verified on the bench (see the checklist).

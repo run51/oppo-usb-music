@@ -7,10 +7,13 @@ Protocols: `docs/spectrum-protocol.md`. Design and study: `docs/spectrum-study.m
 
 On the Pi (as root, repository checked out or copied there):
 
-1. `sudo player/spectrum/install.sh --server-ip <server address> --dry-run` and read it.
+1. `sudo player/spectrum/install.sh --server-ip <server address> --dry-run` and read it. `--server-ip` (who may read the PCM
+   stream) is required the first time; `--any` removes the allow-list (not recommended); a re-run without either keeps the
+   previous choice. The unit runs as MPD's real user (read from its systemd unit), and the script checks that `/var/lib/mpd`
+   is writable by it.
 2. `sudo player/spectrum/install.sh --server-ip <server address>`: backs up `mpd.conf`, appends the disabled `spectrum`
    fifo output, installs and starts `oppo-spectrum-forward.service`, restarts MPD (refuses if MPD or any ALSA stream is
-   playing; `--no-restart` skips it). It prints the output's state at the end (`outputenabled: 0`).
+   playing; `--no-restart` skips it). If MPD does not come back, the original `mpd.conf` is restored and MPD restarted again. It prints the output's state at the end (`outputenabled: 0`).
 3. Check: `systemctl status oppo-spectrum-forward` is active, `journalctl -u oppo-spectrum-forward -n 5` shows the fifo open.
 
 On the server: set `SPECTRUM=1` (and optionally `SPECTRUM_DELAY`) in the container's environment and restart the container
@@ -19,11 +22,13 @@ UDP port 47281, nothing visible happens; the datagrams are dropped by the player
 
 ## Rollback
 
-* Server: unset `SPECTRUM` (or `0`), restart the container. The feed was never started, MPD's output stays off.
-* Pi: `sudo player/spectrum/rollback.sh` (nothing playing): removes the output from `mpd.conf`, stops and removes the unit
-  and forwarder, restarts MPD. The original conf is kept as `mpd.conf.before-spectrum`.
-* If MPD ever remembers the output as enabled (its `state_file` stores it) the server disables it at its next start; or
-  `mpc enable`/`disable` by id, or the rollback.
+* Server: unset `SPECTRUM` (or `0`), restart the container. The feed is not started. At each start (even with `SPECTRUM=0`),
+  and at a clean exit, the server switches MPD's `spectrum` output off if it finds it enabled (nothing is sent when the
+  output does not exist), so a leftover enabled output cannot outlive a run.
+* Pi: `sudo player/spectrum/rollback.sh` (nothing playing): removes the output block (both markers must be present, else it
+  refuses) from `mpd.conf`, stops and removes the unit and forwarder, restarts MPD. The copy of the conf before the
+  removal is kept as `mpd.conf.before-spectrum-rollback`, the original as `mpd.conf.before-spectrum`.
+* MPD's `state_file` remembers an enabled output across restarts; the server's cleanup above handles that.
 
 ## Bench test (with the owner present, Denon on, volume low, USB output)
 

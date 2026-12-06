@@ -106,7 +106,7 @@ class SpectrumAnalyzer:
         self.scale = 4.0 / (nfft * 32768.0)     # |X| of a full-scale sine -> ~1.0 once windowed (Hann gain 0.5)
         self.hop = rate / float(fps)
         self.level = [0.0] * bands              # smoothed, 0..1
-        self._tail = array.array("f")           # mono samples (power-mixed) not yet consumed
+        self._tail = array.array("f")           # mono samples (channels averaged in amplitude) not yet consumed
         self._owed = 0.0                        # samples to skip/consume before the next frame (fractional hop)
         self._fresh = 0.0
         self._pending = b""

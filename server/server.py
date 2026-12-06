@@ -8886,6 +8886,8 @@ class SpectrumFeed:
         self.warned = set()
         self.audio_s = self.cpu_s = 0.0  # seconds of audio analysed / CPU spent (logged at each stop)
         self.sock = None
+        self.consumer = False            # the last gate() result (step() asks MPD, pump() must not)
+        self.exit_hooked = False
 
     def warn(self, key, *msg):
         """Logged once per kind until something works again."""
@@ -8916,12 +8918,14 @@ class SpectrumFeed:
     def _outputs(self):
         return {o.get("outputname"): o for o in self.mpd.objects(self.mpd.command("outputs"), starts=("outputid",))}
 
-    def _set_output(self, enable):
-        """True when done; False when the output does not exist (None: MPD did not answer)."""
+    def _set_output(self, enable, quiet=False):
+        """True when done; False when the output does not exist (None: MPD did not answer). The outputs are listed first:
+        nothing is sent for an output that is not there."""
         try:
             o = self._outputs().get(SPECTRUM_OUTPUT)
             if o is None:
-                self.warn("nooutput", "MPD has no output named %r: install player/spectrum on the Pi" % SPECTRUM_OUTPUT)
+                if not quiet:
+                    self.warn("nooutput", "MPD has no output named %r: install player/spectrum on the Pi" % SPECTRUM_OUTPUT)
                 return False
             if (o.get("outputenabled") == "1") != enable:
                 self.mpd.command("enableoutput" if enable else "disableoutput", o["outputid"])
@@ -8936,15 +8940,19 @@ class SpectrumFeed:
         now = self.clock() if now is None else now
         with self.lock:
             if not self.enabled:
+                self.consumer = False
                 return False, False
             consumer, analyse = self.gate(now)
+            self.consumer = consumer
             if analyse and not self.on:
                 self.off_at = 0.0
                 if now >= self.retry_at:
                     self._start(now)
             elif self.on and not analyse:
                 self.off_at = self.off_at or now
-                if now - self.off_at >= 1.5:
+                if consumer:                 # DSD, more than 8 channels: the conversion must stop at once
+                    self._stop(now, "stream not analysable")
+                elif now - self.off_at >= 1.5:     # paused, stopped, page left: a track change may come back at once
                     self._stop(now, "no longer wanted")
             elif self.on and self.conn_dead:
                 self._stop(now, "forwarder connection lost")
@@ -9002,16 +9010,44 @@ class SpectrumFeed:
 
     def _cleanup(self, now):
         """Once per process: an output left enabled by a crashed run is switched off (it would cost MPD CPU for nothing)."""
-        done = self._set_output(False)
+        done = self._set_output(False, quiet=True)
         if done is None:
             self.cleanup_at = now + 30
         else:
             self.cleaned = True
 
+    def cleanup_loop(self, tries=20, wait=30.0):
+        """SPECTRUM off: still switch an output left enabled (by an earlier run) off, once, when MPD answers. Harmless when
+        the output does not exist."""
+        for _ in range(tries):
+            with self.lock:
+                done = self._set_output(False, quiet=True)
+                if done is not None:
+                    self.cleaned = True
+                    return True
+            time.sleep(wait)
+        return False
+
+    def shutdown(self):
+        """atexit: a clean exit leaves the output disabled (the forwarder would drain for nothing, MPD would convert)."""
+        try:
+            with self.lock:
+                conn, self.conn, self.on = self.conn, None, False
+                self._close(conn)
+                if self.dirty:
+                    self._set_output(False)
+                    self.dirty = False
+        except Exception:                # noqa: BLE001
+            pass
+
     @staticmethod
     def _close(conn):
         try:
             if conn:
+                try:
+                    conn.shutdown(socket.SHUT_RDWR)      # wakes the reader at once
+                except (OSError, AttributeError):
+                    pass
                 conn.close()
         except Exception:                # noqa: BLE001
             pass
@@ -9077,10 +9113,12 @@ class SpectrumFeed:
         without a consumer (page not on the full-screen player, MPD not playing)."""
         now = self.clock() if now is None else now
         with self.lock:
-            consumer, analyse = self.gate(now)
-            if not consumer:
+            # step() asked MPD (up to 0.25 s ago); here only what is cheap and local
+            if not (self.consumer and self.enabled and now - self.scene_at() < self.idle):
                 return 0
             dest = self.dest()
+            if not dest:
+                return 0
             sent = 0
             resync, due, active = self.ring.batch(self.last_seq, now, self.delay, 50) if self.on else (False, [], False)
             if len(due) > 8:                 # a stall: skip to the newest instead of racing through old frames
@@ -9121,6 +9159,9 @@ class SpectrumFeed:
             time.sleep(1.0 / self.FPS / 2 if self.on else 0.25)
 
     def start(self):
+        if not self.exit_hooked:
+            self.exit_hooked = True
+            atexit.register(self.shutdown)
         threading.Thread(target=self.loop, daemon=True).start()
 
 
@@ -9137,8 +9178,20 @@ def _spectrum_connect():
 def _spectrum_status():
     if not PI:
         return {}, False
-    st, _song, ok = PI.fresh(1.5)
+    st, _song, ok = PI.fresh(0.5)       # the format decides whether the output stays enabled: keep it fresh
     return st, ok
+
+
+def _env_float(name, default):
+    """A number from the environment; a typo (even "0,4": the decimal comma is accepted) never stops the server."""
+    raw = (ENV(name, "") or "").strip()
+    if not raw:
+        return default
+    try:
+        return float(raw.replace(",", "."))
+    except ValueError:
+        log("spectrum: %s=%r is not a number: using %s" % (name, raw, default))
+        return default
 
 
 SPECTRUM = SpectrumFeed(
@@ -9146,7 +9199,7 @@ SPECTRUM = SpectrumFeed(
     mpd=PI.mpd if PI else None, scene_at=lambda: TvScene.player_page_at,
     dest=lambda: OPPO_HOST if (PI and CONFIGURED) else "",
     connect=_spectrum_connect, udp=lambda sock, data, addr: sock.sendto(data, addr),
-    delay=float(ENV("SPECTRUM_DELAY", "0.4")), idle=float(ENV("SPECTRUM_IDLE", "5")),
+    delay=_env_float("SPECTRUM_DELAY", 0.4), idle=_env_float("SPECTRUM_IDLE", 5.0),
     enabled=ENV("SPECTRUM", "0") == "1" and PI is not None) if spectrum else None
 
 
@@ -20832,6 +20885,8 @@ def main():
         if SPECTRUM and SPECTRUM.enabled:
             log("spectrum: on for the TV full-screen player (UDP %s:%d, delay %.2f s)" % (OPPO_HOST, SPECTRUM_UDP_PORT, SPECTRUM.delay))
             SPECTRUM.start()
+        elif SPECTRUM and spectrum and PI:        # off: an output left enabled by an earlier run is switched off once
+            threading.Thread(target=SPECTRUM.cleanup_loop, daemon=True).start()
         threading.Thread(target=RADIO.warm, daemon=True).start()
     if ROON.cfg["enabled"]:
         ROON.start()

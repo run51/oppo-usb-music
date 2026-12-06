@@ -15,9 +15,26 @@ systemctl disable --now "$UNIT" 2>/dev/null || true
 rm -f "/etc/systemd/system/$UNIT" "$ENV_FILE"
 rm -rf "$BIN_DIR"
 systemctl daemon-reload
-if grep -q "$MARK_BEGIN" "$MPD_CONF"; then
+if grep -q "^$MARK_BEGIN" "$MPD_CONF" || grep -q "^$MARK_END" "$MPD_CONF"; then
+  if ! { grep -q "^$MARK_BEGIN" "$MPD_CONF" && grep -q "^$MARK_END" "$MPD_CONF"; }; then
+    echo "refusing: only one of the two markers ('$MARK_BEGIN', '$MARK_END') is in $MPD_CONF. Edit the file by hand."; exit 1
+  fi
   cp -a "$MPD_CONF" "$MPD_CONF.before-spectrum-rollback"
-  sed -i "/$MARK_BEGIN/,/$MARK_END/d" "$MPD_CONF"
+  python3 - "$MPD_CONF" "$MARK_BEGIN" "$MARK_END" <<'PY'
+import sys
+path, begin, end = sys.argv[1:4]
+lines, out, skip = open(path).read().split("\n"), [], False
+for ln in lines:
+    if ln.startswith(begin):
+        skip = True
+        if out and out[-1] == "":
+            out.pop()                      # the blank line the install put before the block
+    if not skip:
+        out.append(ln)
+    if skip and ln.startswith(end):
+        skip = False
+open(path, "w").write("\n".join(out))
+PY
   echo "output removed from $MPD_CONF (copy before: $MPD_CONF.before-spectrum-rollback)"
 fi
 restart_mpd

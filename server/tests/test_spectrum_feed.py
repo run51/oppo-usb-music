@@ -226,13 +226,83 @@ class Feed(unittest.TestCase):
         self.assertTrue(decoded and all(not a for _, a, _ in decoded))
         self.assertTrue(all(lv == bytes(40) for _, _, lv in decoded))
 
-    def test_dsd_after_pcm_stops_the_output(self):
+    def test_dsd_after_pcm_stops_the_output_at_once(self):
         f = self.make()
         f.step(self.at(0.1))
+        self.assertTrue(self.mpd.spectrum_on())
         self.st = {"state": "play", "audio": "dsd64:6"}
-        f.step(self.at(0.2))
-        f.step(self.at(1.6))
+        f.step(self.at(0.25))                            # the very next step: no 1.5 s grace for a stream that cannot be analysed
         self.assertFalse(f.on or self.mpd.spectrum_on())
+        self.st = {"state": "play", "audio": "44100:16:10"}
+        f.retry_at = 0
+        f.step(self.at(0.25))                            # more than 8 channels: same
+        self.assertFalse(f.on or self.mpd.spectrum_on())
+
+    def test_pause_keeps_the_grace(self):
+        f = self.make()
+        f.step(self.at(0.1))
+        self.st = {"state": "pause", "audio": "44100:16:2"}
+        f.step(self.at(0.25))
+        self.assertTrue(f.on)
+        f.step(self.at(1.5))
+        self.assertFalse(f.on)
+
+    def test_pump_does_not_ask_mpd(self):
+        f = self.make()
+        f.step(self.at(0.1))
+        calls = []
+        f.status = lambda: calls.append(1) or (self.st, True)
+        f.pump(self.at(0.04))
+        self.assertEqual(calls, [])
+
+    def test_exit_disables_the_output(self):
+        f = self.make()
+        f.step(self.at(0.1))
+        self.assertTrue(self.mpd.spectrum_on())
+        f.shutdown()
+        self.assertFalse(self.mpd.spectrum_on())
+        self.assertTrue(self.conns[0].closed)
+
+    def test_cleanup_when_the_feature_is_off(self):
+        f = self.make(enabled=False)
+        self.mpd.outs["spectrum"]["outputenabled"] = "1"
+        self.assertTrue(f.cleanup_loop(tries=1, wait=0))
+        self.assertFalse(self.mpd.spectrum_on())
+        self.assertEqual([c for c in self.mpd.log if c[0] == "disableoutput"], [("disableoutput", "1")])
+
+    def test_cleanup_without_the_output_is_harmless(self):
+        f = self.make(enabled=False)
+        self.mpd.outs.pop("spectrum")
+        self.assertTrue(f.cleanup_loop(tries=1, wait=0))
+        self.assertEqual(self.mpd.log, [("outputs",)])    # listed, nothing sent, nothing warned
+        self.assertEqual(f.warned, set())
+
+    def test_cleanup_mpd_down_is_retried_not_raised(self):
+        f = self.make(enabled=False)
+        self.mpd.fail = True
+        self.assertFalse(f.cleanup_loop(tries=2, wait=0))
+
+    def test_close_shuts_the_socket_down(self):
+        class C(Conn):
+            def shutdown(self, how):
+                self.how = how
+        c = C()
+        S.SpectrumFeed._close(c)
+        self.assertTrue(c.closed)
+        self.assertEqual(c.how, S.socket.SHUT_RDWR)
+
+    def test_env_numbers(self):
+        import os as _os
+        logs = []
+        old, S.log = S.log, lambda *a: logs.append(a)
+        try:
+            for raw, want in (("0,4", 0.4), ("0.25", 0.25), ("abc", 9.0), ("", 9.0)):
+                _os.environ["SPECTRUM_T"] = raw
+                self.assertEqual(S._env_float("SPECTRUM_T", 9.0), want)
+        finally:
+            S.log = old
+            _os.environ.pop("SPECTRUM_T", None)
+        self.assertEqual(len(logs), 1)
 
     def test_channels_follow_the_source(self):
         f = self.make()

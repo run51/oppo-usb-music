@@ -12,6 +12,7 @@ server, which analyses it for the TV full-screen player's live spectrum).
 
   spectrum-forward.py [--fifo PATH] [--port 47282] [--rate 44100] [--channels 8] [--allow IP[,IP...]]"""
 import argparse
+import errno
 import fcntl
 import os
 import select
@@ -34,12 +35,18 @@ class Fifo:
 
     def __init__(self, path):
         self.path, self.fd, self.ino, self.checked = path, None, None, 0.0
+        self.failed = None                       # errno of the last failed open, logged once per kind
 
     def open(self):
         try:
             fd = os.open(self.path, os.O_RDWR | os.O_NONBLOCK)
-        except OSError:
+        except OSError as ex:
+            if ex.errno != self.failed:
+                self.failed = ex.errno
+                log("fifo not opened (%s: %s); MPD creates it when it starts with the 'spectrum' output" % (
+                    errno.errorcode.get(ex.errno, ex.errno), ex.strerror))
             return False
+        self.failed = None
         try:
             fcntl.fcntl(fd, F_SETPIPE_SZ, 262144)
         except OSError:

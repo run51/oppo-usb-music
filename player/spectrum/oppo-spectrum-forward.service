@@ -3,8 +3,8 @@ Description=OPPO USB Music: forwards MPD's spectrum fifo (PCM) to the server, dr
 After=network.target
 
 [Service]
-User=mpd
-Group=mpd
+User=@MPD_USER@
+Group=@MPD_GROUP@
 ExecStart=/usr/bin/python3 /usr/local/lib/oppo-spectrum/spectrum-forward.py --fifo /var/lib/mpd/spectrum.fifo --port 47282 --rate 44100 --channels 8 $SPECTRUM_FORWARD_ARGS
 EnvironmentFile=-/etc/oppo-usb-music/spectrum-forward.env
 Restart=always

@@ -34,3 +34,9 @@ restart_mpd() {
   for _ in $(seq 1 30); do mpd_query status | grep -q '^state:' && return 0; sleep 1; done
   echo "MPD did not answer within 30 s after the restart: check 'journalctl -u mpd -n 50'"; return 1
 }
+
+# MPD's real user (the unit says it) and group; falls back to 'mpd'.
+mpd_user() {
+  u=$(systemctl show -p User --value mpd 2>/dev/null || true)
+  echo "${u:-mpd}"
+}
