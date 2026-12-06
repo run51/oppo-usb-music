@@ -94,6 +94,22 @@ class Looks(unittest.TestCase):
         self.assertIn("spectrum 760 340 1080 460 24 9ccaff 2", self.go("C"))
         self.assertIn("spectrum 80 560 1760 260 22 9ccaff 3", self.go("G"))     # mirrored segmented
 
+    def test_look_G_has_its_centre_line_box(self):
+        text = self.go("G")
+        boxes = [l for l in text.splitlines() if l.startswith("box ")]
+        self.assertEqual(boxes, ["box 0 80 689 1760 3 4d9ccaff"])       # y = 560 + 260 / 2 - 1, inside the spectrum box
+        self.accent = "e8a050"
+        self.assertIn("box 0 80 689 1760 3 4de8a050", self.go("G").splitlines())
+        for look in ("D", "C"):
+            self.assertEqual([l for l in self.go(look).splitlines() if l.startswith("box ")], [])
+        _, spec, item, _ = self.geometry("G")
+        x, y, w, h = 80, 689, 1760, 3
+        self.assertTrue(spec[0] <= x and x + w <= spec[0] + spec[2] and spec[1] <= y and y + h <= spec[1] + spec[3])
+        self.assertFalse(inter(item, (x, y, w, h)))                      # not on the cover
+        self.assertIn("bar 1 80 836 1760 10 ffffffff 5", self.go("G"))   # the progress bar takes the next slot
+        with mock.patch.object(S.TvScene, "pixel_shift", staticmethod(lambda now: (4, -4))):
+            self.assertIn("box 0 84 685 1760 3 4de8a050", self.go("G").splitlines())
+
     def test_geometry_table(self):
         for look, cover, box in (("D", (80, 150, 400, 400), (80, 560, 1760, 260)), ("C", (60, 170, 640, 640), (760, 340, 1080, 460)),
                                  ("G", (80, 150, 400, 400), (80, 560, 1760, 260))):
@@ -112,7 +128,7 @@ class Looks(unittest.TestCase):
                 self.assertFalse(inter((x, y, w, h), item), (look, line))
             self.assertLessEqual(spec[1] + spec[3], 836)                  # above the progress bar (y 836)
             self.assertLessEqual(item[1] + item[3], 836)
-            self.assertIn("bar 0 80 836 1760 10 ffffffff 5", text)         # the progress line stays
+            self.assertTrue(any(l.startswith("bar ") and " 80 836 1760 10 ffffffff 5" in l for l in text.splitlines()))   # the progress line stays
 
     def test_pills_and_mode_stay_above_the_bars_and_right_of_the_cover(self):
         for look in S.TvScene.LOOKS:
