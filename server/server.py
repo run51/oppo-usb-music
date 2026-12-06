@@ -2690,23 +2690,6 @@ class TvImages:
         cls._prune()
         return out
 
-    @classmethod
-    def background_crop(cls, key, layout, box):
-        """A rectangle (x, y, w, h) of that background, as its own JPEG (cached next to it)."""
-        path = cls.background(key, layout)
-        if not path:
-            return None
-        x, y, w, h = box
-        if not (0 <= x and 0 <= y and 0 < w <= cls.W and 0 < h <= cls.H and x + w <= cls.W and y + h <= cls.H):
-            return None
-        out = path[:-4] + "-c%d-%d-%d-%d.jpg" % box
-        if not os.path.exists(out):
-            with Thumbs.PIL.open(path) as im:
-                tmp = out + ".tmp"
-                im.crop((x, y, x + w, y + h)).save(tmp, "JPEG", quality=90)
-                os.replace(tmp, out)
-        return out
-
 
 class TvCanvas:
     """One scene being laid out: the renderer's slots (24 images, 16 boxes and bars, 64 texts, 64 items) and the
@@ -2809,15 +2792,6 @@ class TvCanvas:
 
     def layout_id(self):
         return hashlib.md5(json.dumps(self.shapes, ensure_ascii=False).encode()).hexdigest()[:12]
-
-    def crop_img(self, key, x, y, w, h):
-        """An image slot showing a rectangle of this canvas's background (same place): drawn over the spectrum, which
-        lies over the background. Needs the layout registered (background() does it): call after the shapes are final."""
-        layout = self.layout_id()
-        TvImages.layouts[layout] = self.shapes
-        name = "bgc-%s.jpg" % hashlib.md5(("%s|%s|%d,%d,%d,%d" % (key, layout, x, y, w, h)).encode()).hexdigest()[:12]
-        self.gets[name] = "/api/tv/img/bg/%s.jpg?l=%s&c=%d,%d,%d,%d" % (key or "none", layout, x, y, w, h)
-        return self.img(x, y, w, h, name)
 
     def background(self, key):
         """The background's image slot (slot 0): this cover and the shapes laid out so far."""
@@ -3210,10 +3184,6 @@ class TvScene:
             bg = cls.player_page(cv, st, now_album, t)
             dx, dy = cls.pixel_shift(now)
             cls.shift(cv, dx, dy)
-            if cls.spectrum_style == 1 and bg:
-                # the cover must lie over the bars: it is also sent as its own image (the background's crop, with the
-                # rounded corners and the shadow's edge), above the spectrum in the z-order
-                cv.crop_img(bg, 80 + dx, 190 + dy, 560, 560)
             return cls.assemble(bg, sec, page, st, playing, cv)
 
         # glass panels and the top bar
@@ -3730,8 +3700,8 @@ class TvScene:
             cv.text(x + w // 2, 548, label, 28, cls.WHITE if on else (255, 255, 255, 150), 600, anchor="mm")
             x += w + 12
         # the spectrum's box (test: a patched player with its flag file draws fake level bars; others ignore the line)
-        if cls.spectrum_style == 1:     # Zidoo look: 16 wide translucent segmented bars over the page, behind the cover and texts
-            cv.lines.append("spectrum %d %d %d %d 16 %s 1" % (cls.SPECTRUM_BOX1 + (cls.SPECTRUM_COLOUR1,)))
+        if cls.spectrum_style == 1:     # Zidoo look: the same box, 20 segmented bars (patch style 2: no unlit track)
+            cv.lines.append("spectrum %d %d %d %d %d %s 2" % cls.SPECTRUM_LINE1)
         else:
             cv.lines.append("spectrum 720 600 1120 216 40 9ccaff")
         # the progress (the player moves the bar and the two times itself: scene line "time")
@@ -3777,8 +3747,7 @@ class TvScene:
     # ---- keys -------------------------------------------------------------------------------------------------
     # The spectrum's look on the full-screen page: 0 thin bars right of the cover (the first version), 1 the Zidoo look.
     SPECTRUM_STYLES = 2
-    SPECTRUM_BOX1 = (80, 340, 1760, 490)      # x, y, w, h of style 1: full width, behind the cover and the texts
-    SPECTRUM_COLOUR1 = "50ffffff"             # aarrggbb: translucent white
+    SPECTRUM_LINE1 = (720, 600, 1120, 216, 20, "9ccaff")    # style 1 (Zidoo, segmented): x, y, w, h, bars, colour
     spectrum_style = None                     # loaded from DATA_DIR/tv-spectrum-style on first use
 
     @classmethod
@@ -20417,10 +20386,7 @@ class Handler(BaseHTTPRequestHandler):
                 if m.group(1) == "cover":
                     path = TvImages.cover(m.group(2), int(arg("s", "172")), arg("f") if arg("f") in ("round", "logo") else "", arg("b")[:16])
                 else:
-                    key = "" if m.group(2) == "none" else m.group(2)
-                    crop = re.fullmatch(r"(\d{1,4}),(\d{1,4}),(\d{1,4}),(\d{1,4})", arg("c")) if arg("c") else None
-                    path = (TvImages.background_crop(key, arg("l"), tuple(int(v) for v in crop.groups())) if crop
-                            else TvImages.background(key, arg("l")))
+                    path = TvImages.background("" if m.group(2) == "none" else m.group(2), arg("l"))
             except (OSError, ValueError) as ex:
                 log("tv image failed:", url.path, repr(ex))
                 path = None
