@@ -1668,7 +1668,7 @@ final class LocalPlayer {
             return ctx.getString(R.string.auto_src_downloaded);
         }
         String level = cur != null ? cur.level : "orig";
-        int res = ctx.getResources().getIdentifier("auto_lvl_" + level, "string", ctx.getPackageName());
+        int res = ctx.getResources().getIdentifier("auto_lvl_" + level, "string", R.class.getPackage().getName());
         return ctx.getString(R.string.auto_src_remote) + sep + ctx.getString(Playback.metered(ctx) ? R.string.auto_net_mobile : R.string.auto_net_wifi) + (res == 0 ? "" : sep + ctx.getString(res));
     }
 
