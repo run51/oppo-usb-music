@@ -1266,7 +1266,7 @@ public class LogicTest {
         check(AutoTree.GROUP_CAP == 20 && AutoTree.LIST_CAP == 100 && AutoTree.PAGE_CAP == 100, "auto: caps 20 per group, 100 per list");
         // rows
         AutoTree.Row r = AutoTree.albumRow(alb("0123456789ab", "Miles Davis", "Kind of Blue"));
-        check(r.browsable && r.playable && r.mediaId.equals("a/0123456789ab") && r.icon.equals("cover/0123456789ab") && r.subtitle.equals("Miles Davis"), "auto: album row");
+        check(r.browsable && !r.playable && r.mediaId.equals("a/0123456789ab") && r.icon.equals("cover/0123456789ab") && r.subtitle.equals("Miles Davis"), "auto: album row");
         AutoTree.Row sr = AutoTree.stationRow(new AutoTree.Station("fip", "FIP", "FLAC", ""));
         check(!sr.browsable && sr.playable && sr.icon.isEmpty(), "auto: station row without logo");
         check(AutoTree.stationRow(new AutoTree.Station("fip", "FIP", "", "/r/v1/radio/logo/fip")).icon.equals("logo/fip"), "auto: station logo icon");
