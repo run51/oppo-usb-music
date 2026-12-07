@@ -3082,7 +3082,7 @@ html.remote body.np-mode .r-badge { display: none; }
         var tal = tn.album || {}, tsrc = tidalCoverUrl(tn);
         var tcard = el('section', { 'class': 'resume' }, [
           el('div', { 'class': 'resume-bg', style: tsrc ? 'background-image:url("' + tsrc + '")' : null }),
-          tcover(null, tal.title || tn.title, { src: tsrc ? tsrc + '?s=300' : null, eager: true }),
+          tcover(null, tal.title || tn.title, { src: tsrc ? csz(tsrc, 300) : null, eager: true }),
           el('div', { 'class': 'resume-text' }, [
             el('div', { 'class': 'eyebrow', text: t('now_card') + (tn.signal ? ' · ' + tn.signal : '') }),
             el('div', { 'class': 'resume-title display', text: tn.title || tal.title || '' }),
@@ -4093,7 +4093,7 @@ html.remote body.np-mode .r-badge { display: none; }
       var on = !!cur && r.getAttribute('data-album') + '/' + r.getAttribute('data-disc') + '/' + r.getAttribute('data-track') === cur;
       r.classList.toggle('cur', on);
     });
-    var tn = s && s.now && s.now.kind === 'tidal' ? s.now : null, pos = tidalPos(s), tq = tn && (tn.queue || [])[pos], tid = tq ? String(tq.id) : null;
+    var tn = s && tqNow(s.now) ? s.now : null, pos = tidalPos(s), tq = tn && (tn.queue || [])[pos], tid = tq ? String(tq.id) : null;
     Array.prototype.forEach.call(document.querySelectorAll('[data-tid]'), function (r) {
       var qi = r.getAttribute('data-qi');
       r.classList.toggle('cur', qi !== null ? +qi === pos : !!tid && r.getAttribute('data-tid') === tid);
@@ -4632,6 +4632,7 @@ html.remote body.np-mode .r-badge { display: none; }
     if (active) {
       NP.wasActive = true; NP.inactiveAt = 0;
       if (s.now) NP.playHref = s.now.kind === 'radio' ? '#/radio' : s.now.kind === 'tidal' ? (/^t\d+$/.test(s.now.album || '') ? '#/tidal/album/' + s.now.album.slice(1) : null)
+        : s.now.kind === 'qobuz' ? (/^o./.test(s.now.album || '') ? '#/qobuz/album/' + encodeURIComponent(s.now.album.slice(1)) : null)
         : s.now.album && ALBUMS[s.now.album] ? '#/album/' + s.now.album : null;
     } else if (NP.wasActive && s && s.state) {       // no answer (s null) is not a stop
       var tnow = Date.now();
@@ -4655,7 +4656,7 @@ html.remote body.np-mode .r-badge { display: none; }
     NP.rfav.hidden = !(s.now && s.now.kind === 'radio' && s.now.station && s.now.station.id);
     if (NP.pure) { NP.pure.hidden = !s.reachable; NP.pure.setAttribute('aria-pressed', String(s.pure === true)); }
     if (NP.endless) {
-      var canEndless = s.player === 'pi' && typeof s.endless === 'boolean' && s.now && (s.now.kind === 'tidal' || s.now.kind === 'audio' || s.now.mode === 'mpd');
+      var canEndless = s.player === 'pi' && typeof s.endless === 'boolean' && s.now && (tqNow(s.now) || s.now.kind === 'audio' || s.now.mode === 'mpd');
       NP.endless.hidden = !canEndless;
       NP.endless.setAttribute('aria-pressed', String(!!s.endless));
     }
@@ -4663,7 +4664,7 @@ html.remote body.np-mode .r-badge { display: none; }
     Array.prototype.forEach.call(NP.transport.children, function (b, i) { b.hidden = phone && i > 0 && i < 4; });   // a phone: stop only
     NP.range.parentNode.hidden = phone || !!(s.now && s.now.kind === 'renderer' && !s.now.duration);   // live: no position
     if (phone || (s.now && s.now.kind === 'renderer')) return renderRendererNow(s);   // Roon (controllable) too: its cover is now.art
-    if (s.now && s.now.kind === 'tidal') return renderTidalNow(s);
+    if (tqNow(s.now)) return renderTidalNow(s);
     if (s.now && s.now.kind === 'radio') return renderRadioNow(s);
     NP.subKey = null; NP.repeat.hidden = NP.shuffle.hidden = NP.lyricsBtn.hidden = false;
     var a = s.now && ALBUMS[s.now.album], ext = s.info || null;
@@ -4748,7 +4749,7 @@ html.remote body.np-mode .r-badge { display: none; }
   // The Raspberry Pi's chain (s.player 'pi'): what MPD sends over USB, what the OPPO's DAC is given (vidinfo), the Denon
   function piChainFacts(s, ctx) {
     var c = s.chain, p = c.pi, dac = c.dac, dn = s.denon, dsd = p.codec === 'DSD', playing = s.state === 'PLAY';
-    var kind = ctx.kind === 'iso' ? 'ISO' : ctx.kind === 'tidal' ? 'Tidal' : ctx.kind === 'radio' ? 'Radio' : ctx.kind === 'renderer' ? (p.via || '') : t('ch_file');
+    var kind = ctx.kind === 'iso' ? 'ISO' : ctx.kind === 'tidal' ? 'Tidal' : ctx.kind === 'qobuz' ? 'Qobuz' : ctx.kind === 'radio' ? 'Radio' : ctx.kind === 'renderer' ? (p.via || '') : t('ch_file');
     var f = { src: {}, pi: {}, oppo: {}, denon: null, badge: null, known: true, rows: [] };
     f.src.v = dsd ? chainRate(p.rate) + (p.channels ? ' ' + p.channels : '') : (p.file && p.file !== 'ISO' ? p.file : 'PCM') + ' ' + (p.bits ? p.bits + '/' : '') + chainRate(p.rate);
     f.src.s = ctx.kind === 'iso' ? 'ISO' + (ctx.dst ? ' · DST' : '') : ctx.kind === 'radio' && s.bitrate ? kind + ' · ' + t('rd_kbps', nf(s.bitrate))
@@ -4779,14 +4780,14 @@ html.remote body.np-mode .r-badge { display: none; }
     if (s.player === 'pi' && s.chain && s.chain.pi) return piChainFacts(s, ctx);
     var c = s.chain, dn = s.denon, sig = String(s.signal || ''), playing = s.state === 'PLAY';
     var bits = (/(\d+)\/[\d.]+/.exec(sig) || [])[1] || '', chans = (/(\d\.\d)/.exec(sig) || [])[1] || '';
-    var kind = ctx.kind === 'iso' ? 'ISO' : ctx.kind === 'tidal' ? 'Tidal' : t('ch_file');
+    var kind = ctx.kind === 'iso' ? 'ISO' : ctx.kind === 'tidal' ? 'Tidal' : ctx.kind === 'qobuz' ? 'Qobuz' : t('ch_file');
     var f = { src: {}, oppo: {}, denon: null, badge: null, known: false, rows: [] };
     var analog = dn && dn.connected && dn.power === 'ON' && dn.output === 'analog';
     if (c && c.decoded && c.decoded.codec) {
       var d = c.decoded, dsd = d.codec === 'DSD', o = c.hdmi2 || c.hdmi1, port = c.hdmi2 ? 'HDMI 2' : c.hdmi1 ? 'HDMI 1' : '';
       f.known = true;
       f.src.v = dsd ? chainRate(d.rate) + (d.channels ? ' ' + d.channels : '')
-        : (ctx.fmt && ctx.fmt !== 'DSF' ? ctx.fmt : ctx.kind === 'tidal' ? 'FLAC' : d.codec) + ' ' + (bits ? bits + '/' : '') + chainRate(d.rate);
+        : (ctx.fmt && ctx.fmt !== 'DSF' ? ctx.fmt : (ctx.kind === 'tidal' || ctx.kind === 'qobuz') ? 'FLAC' : d.codec) + ' ' + (bits ? bits + '/' : '') + chainRate(d.rate);
       f.src.s = ctx.kind === 'iso' ? 'ISO' + (ctx.dst ? ' · DST' : '') : dsd ? kind + (ctx.kind === 'file' ? ' DSF' : '') : kind + (d.channels ? ' · ' + d.channels : '');
       if (analog) {
         var an = c.analog || {};
@@ -7618,7 +7619,10 @@ html.remote body.np-mode .r-badge { display: none; }
     return p;
   }
   function tforget(prefix) { Object.keys(TC).forEach(function (k) { if (k.indexOf(prefix) === 0) delete TC[k]; }); }
-  function turl(u) { return u ? String(u).replace(/^\/+/, '') : null; }       // the server's "/api/…" -> relative to the page
+  function turl(u) { return u ? String(u).replace(/^\/+/, '') : null; }
+  // Tidal and Qobuz share the "streaming" player; csz sets the size (?s=) of an image URL that may already carry one
+  function tqNow(now) { return !!now && (now.kind === 'tidal' || now.kind === 'qobuz'); }
+  function csz(u, n) { return u ? (/[?&]s=\d+/.test(u) ? u.replace(/([?&])s=\d+/, '$1s=' + n) : u + (u.indexOf('?') < 0 ? '?' : '&') + 's=' + n) : u; }       // the server's "/api/…" -> relative to the page
   function tqLabel(q) { return q === 'hires' ? 'Hi-Res' : q === 'lossless' ? 'FLAC 16/44' : 'AAC'; }
   function tkHz(rate) { return (rate / 1000).toLocaleString(LANG === 'fr' ? 'fr-FR' : 'en-GB', { maximumFractionDigits: 1 }); }
   function tday(iso) {
@@ -7685,14 +7689,17 @@ html.remote body.np-mode .r-badge { display: none; }
     });
   }
   // The Tidal queue playing now (status from the server: now.kind "tidal", album {id: "t<id>"…})
-  function tidalPlaying() { var s = lastStatus; return s && s.reachable && s.now && s.now.kind === 'tidal' && ACTIVE_STATES.indexOf(s.state) >= 0 ? s : null; }
-  function tidalCoverUrl(s) { return s && s.album && /^t\d+$/.test(String(s.album.id)) ? 'api/cover/' + s.album.id : null; }
+  function tidalPlaying() { var s = lastStatus; return s && s.reachable && tqNow(s.now) && ACTIVE_STATES.indexOf(s.state) >= 0 ? s : null; }
+  function tidalCoverUrl(s) {
+    if (s && s.now && s.now.kind === 'qobuz') return s.album && s.album.cover ? turl(s.album.cover) : null;
+    return s && s.album && /^t\d+$/.test(String(s.album.id)) ? 'api/cover/' + s.album.id : null;
+  }
   // The position in the Tidal queue playing: the status's track, else (track change, stop) the last one known for
   // that queue (in native mode the start position stays in now.index while the OPPO goes through its playlist)
   var TPOS = { qid: null, pos: -1 };
   function tidalPos(s) {
     var now = s && s.now;
-    if (!now || now.kind !== 'tidal') return -1;
+    if (!tqNow(now)) return -1;
     if (s.track) { TPOS = { qid: now.qid, pos: s.track - 1 }; return s.track - 1; }
     return TPOS.qid === now.qid ? TPOS.pos : -1;
   }
@@ -8310,33 +8317,34 @@ html.remote body.np-mode .r-badge { display: none; }
     // the album: the queue's (an album), else the current track's; unknown position: the queue's title only
     var al = now.album ? (s.album || { id: now.album, title: now.title, artist: now.artist })
       : cur.albumId ? { id: 't' + cur.albumId, title: cur.album, artist: cur.artist } : {};
-    var url = /^t\d+$/.test(String(al.id || '')) ? 'api/cover/' + al.id : null;
+    var qb = now.kind === 'qobuz', svc = qb ? 'qobuz' : 'tidal';
+    var url = qb ? tidalCoverUrl(s) || (cur.cover ? turl(cur.cover) : null) : /^t\d+$/.test(String(al.id || '')) ? 'api/cover/' + al.id : null;
     tidalBackdrop(url);
-    var key = 'tidal:' + (al.id || now.qid || '');
+    var key = svc + ':' + (al.id || now.qid || '') + (qb ? ':' + (url || '') : '');
     if (NP.coverKey !== key) {
       NP.coverKey = key; NP.cover.textContent = '';
-      NP.cover.appendChild(tcover(null, al.title || now.title || '', { src: url ? url + '?s=600' : null, eager: true }));
+      NP.cover.appendChild(tcover(null, al.title || now.title || '', { src: url ? csz(url, 600) : null, eager: true }));
     }
     NP.cover.hidden = false; NP.lyrics.hidden = true;
     NP.repeat.hidden = NP.shuffle.hidden = NP.lyricsBtn.hidden = true;
     NP.title.textContent = pos < 0 ? now.title || al.title || '' : (s.track && s.title) || cur.title || al.title || '';
     var artist = pos >= 0 || now.album ? cur.artist || al.artist || now.artist || '' : '';
     var album = cur.album || al.title || '', albumId = cur.albumId || (al.id ? String(al.id).slice(1) : null);
-    var ad = !cur.artistId && albumId ? tcached('tidal/album/' + albumId) : null;
+    var ad = !qb && !cur.artistId && albumId ? tcached('tidal/album/' + albumId) : null;
     var artistId = cur.artistId || (ad && ad.artist === artist ? ad.artistId : null);
     var subKey = [artist, album, albumId, artistId].join('|');
     if (NP.subKey !== subKey) {
       NP.subKey = subKey; NP.sub.textContent = '';
-      if (artist) NP.sub.appendChild(artistId ? el('a', { href: '#/tidal/artist/' + artistId, text: artist })
-        : el('a', { href: '#/search', text: artist, onclick: function () { QUERY = artist; SEARCH_SRC = 'tidal'; } }));
+      if (artist) NP.sub.appendChild(artistId ? el('a', { href: '#/' + svc + '/artist/' + artistId, text: artist })
+        : el('a', { href: '#/search', text: artist, onclick: function () { QUERY = artist; SEARCH_SRC = svc; } }));
       if (artist && album) NP.sub.appendChild(document.createTextNode(' — '));
-      if (album) NP.sub.appendChild(albumId ? el('a', { href: '#/tidal/album/' + albumId, style: 'color:inherit;font-weight:inherit', text: album }) : document.createTextNode(album));
+      if (album) NP.sub.appendChild(albumId ? el('a', { href: '#/' + svc + '/album/' + encodeURIComponent(albumId), style: 'color:inherit;font-weight:inherit', text: album }) : document.createTextNode(album));
     }
     var fmt = String(s.signal || '').split(' · ')[0], n = s.tracks || queue.length;
-    var chips = [['Tidal', 'acc'], fmt && fmt !== 'Tidal' ? [fmt, ''] : null, [t('td_stereo'), ''], pos >= 0 && n ? [t('track_x', pos + 1, n), ''] : null].filter(Boolean);
+    var chips = [[qb ? 'Qobuz' : 'Tidal', 'acc'], fmt && fmt !== 'Tidal' && fmt !== 'Qobuz' ? [fmt, ''] : null, [t('td_stereo'), ''], pos >= 0 && n ? [t('track_x', pos + 1, n), ''] : null].filter(Boolean);
     var specsKey = chips.map(function (c) { return c[0]; }).join('|');
     if (NP.specsKey !== specsKey) { NP.specsKey = specsKey; NP.specs.replaceChildren.apply(NP.specs, chips.map(function (c) { return el('span', { 'class': 'chip' + (c[1] ? ' ' + c[1] : ''), text: c[0] }); })); }
-    renderChain(s, { kind: 'tidal' });
+    renderChain(s, { kind: svc });
     NP.specs.hidden = false;
     fitNow();
     var total = s.duration != null ? +s.duration : s.elapsed != null && s.remaining != null ? s.elapsed + s.remaining : 0;
@@ -8350,13 +8358,13 @@ html.remote body.np-mode .r-badge { display: none; }
       NP.listFor = qkey; NP.qAt = 0; NP.qPending = true; NP.list.hidden = false;
       drawQueue(now, { key: now.key, title: now.title, tracks: queue.map(function (x) { return Object.assign({ state: null }, x); }) });
     }
-    if (Date.now() - (NP.qAt || 0) > (NP.qPending ? 4000 : 20000)) {
+    if (!qb && Date.now() - (NP.qAt || 0) > (NP.qPending ? 4000 : 20000)) {
       NP.qAt = Date.now();
       api('tidal/queue').then(function (q) {
         if (!NP || NP.listFor !== qkey || !q || !(q.tracks || []).length) return;
         // only the queue the status says is playing: while another one starts (or after a start that failed) the
         // server's queue is that other one, whose rows would play the wrong tracks
-        var live = lastStatus && lastStatus.now && lastStatus.now.kind === 'tidal' ? lastStatus.now : now;
+        var live = lastStatus && tqNow(lastStatus.now) ? lastStatus.now : now;
         if (q.key !== live.key || q.playing === false) return;
         NP.qPending = q.tracks.some(function (x) { return x.state === 'downloading' || x.state === 'missing'; });
         drawQueue(live, q);
@@ -8372,12 +8380,12 @@ html.remote body.np-mode .r-badge { display: none; }
       var st = tr.failed ? 'failed' : tr.state, artist = tr.artist && tr.artist !== now.artist ? tr.artist : '';
       var tag = st && st !== 'cached' ? el('span', { 'class': 'tq' + (st === 'downloading' ? ' dl' : st === 'refused' || st === 'failed' ? ' ko' : ''), text: t('td_q_' + st) })
         : tr.format && tr.format.rate ? el('span', { 'class': 'tq', text: tr.format.bits + '/' + tkHz(tr.format.rate) }) : null;
-      var row = el('button', { 'class': 'trow', type: 'button', disabled: st === 'refused' ? true : null, onclick: function () { var b = queueBody(q, i, tr); if (b) tplay(b, row); } }, [
+      var row = el('button', { 'class': 'trow', type: 'button', disabled: st === 'refused' ? true : null, onclick: function () { var b = queueBody(q, i, tr); if (!b && now.kind === 'qobuz') b = { kind: 'tracks', ids: (q.tracks || []).map(function (x) { return String(x.id); }), start: i }; if (b) (now.kind === 'qobuz' ? qbPlay : tplay)(b, row); } }, [
         el('span', { 'class': 'tn' }, [el('span', { 'class': 'num', text: String(i + 1) }), el('span', { 'class': 'eq' }, [el('i'), el('i'), el('i')])]),
         el('span', { 'class': 'tt' }, [el('span', { 'class': 'tt1', text: tr.title }), artist || (tr.album && tr.album !== now.title) ? el('span', { 'class': 'tt2', text: [artist, tr.album !== now.title ? tr.album : ''].filter(Boolean).join(' · ') }) : null]),
         tag, el('span', { 'class': 'td', text: tr.duration ? fmtTime(tr.duration) : '' })]);
       row.setAttribute('data-tid', tr.id); row.setAttribute('data-qi', i);
-      rowMenu(row, tidalTrackMenu(tr, function () { row.click(); }));
+      rowMenu(row, now.kind === 'qobuz' ? qbTrackMenu(tr) : tidalTrackMenu(tr, function () { row.click(); }));
       list.appendChild(row);
     });
     markCurrent();
@@ -10184,7 +10192,7 @@ html.remote body.np-mode .r-badge { display: none; }
   function qfmt(f) { return f && f.rate ? (f.bits === 1 ? 'DSD' + Math.round(f.rate / 44100) : f.bits + '/' + tkHz(f.rate)) : ''; }
   function qcover(it) {
     return it.source === 'local' && ALBUMS[it.albumId] ? coverEl(it.albumId, it.album, 300)
-      : tcover(null, it.album || it.title, { src: it.cover ? turl(it.cover) + '?s=300' : null });
+      : tcover(null, it.album || it.title, { src: it.cover ? csz(turl(it.cover), 300) : null });
   }
   function qcount(n) { return n === 1 ? t('q_count_one') : t('q_count', nf(n)); }
   // "14 titres · 58 min restantes": what is left from the current item on (the time goes down while it plays)
@@ -11473,11 +11481,11 @@ html.remote body.np-mode .r-badge { display: none; }
     var side = $('side-device'); if (side) swapDevice(side, true);
     if (!active) return;
     var a = s.now && ALBUMS[s.now.album], ext = s.info || null;
-    var ta = !a && s.now && s.now.kind === 'tidal' ? (s.album || { title: s.now.title, artist: s.now.artist }) : null;
+    var ta = !a && tqNow(s.now) ? (s.album || { title: s.now.title, artist: s.now.artist }) : null;
     var rend = !!(s.now && s.now.kind === 'renderer');
     var phone = rend && !s.now.control;
     var mvol = volCtl(s);
-    var key = [a ? a.id : ta ? 'tidal:' + (ta.id || '') : s.now && (s.now.kind === 'radio' || rend) ? s.now.kind + ':' + (s.now.art || '') : '', s.title, s.signal, s.track, mvol ? mvol.control + (mvol.available ? '+' : '-') + mvol.max : ''].join('|');
+    var key = [a ? a.id : ta ? s.now.kind + ':' + (ta.id || '') : s.now && (s.now.kind === 'radio' || rend) ? s.now.kind + ':' + (s.now.art || '') : '', s.title, s.signal, s.track, mvol ? mvol.control + (mvol.available ? '+' : '-') + mvol.max : ''].join('|');
     if (m.getAttribute('data-key') !== key) {
       m.setAttribute('data-key', key);
       m.textContent = '';
@@ -11502,7 +11510,7 @@ html.remote body.np-mode .r-badge { display: none; }
         m.setAttribute('data-vol', '1');
       }
       m.append(
-        el('div', { onclick: open }, [a ? coverEl(a.id, a.title, 300) : ta ? tcover(null, ta.title || title, { src: tsrc ? tsrc + '?s=300' : null })
+        el('div', { onclick: open }, [a ? coverEl(a.id, a.title, 300) : ta ? tcover(null, ta.title || title, { src: tsrc ? csz(tsrc, 300) : null })
           : s.now && s.now.kind === 'radio' ? tcover(null, title, { src: s.now.art || (s.now.station || {}).logo || null })
           : rend ? tcover(null, title, { src: s.now.art || null }) : el('div', { 'class': 'cv' }, [el('span', { 'class': 'ini', text: '♪' })])]),
         el('div', { 'class': 'm-text', onclick: open }, [el('div', { 'class': 'm-title', text: title }), el('div', { 'class': 'm-sub', text: sub })]),

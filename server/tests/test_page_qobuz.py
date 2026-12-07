@@ -30,6 +30,8 @@ PNG = bytes.fromhex("89504e470d0a1a0a0000000d49484452000000010000000108060000001
 ST = {"connected": False}
 CALLS = []
 PLAYS = []
+TR2 = dict(TRACK, id=1002, title="Second", n=2, artistId=42)
+NOWST = {}      # a Qobuz album playing, when set: what /api/status answers
 
 
 def answer(path, query):
@@ -63,6 +65,12 @@ class H(P.H):
 
     def do_GET(self):
         u = urllib.parse.urlparse(self.path)
+        if u.path == "/api/status" and NOWST:
+            return self._json(200, NOWST)
+        if u.path == "/api/queue" and NOWST:
+            its = [{"uid": "m%d" % i, "source": "qobuz", "ids": {"track": t["id"]}, "title": t["title"], "artist": t["artist"], "album": t["album"],
+                    "albumId": t["albumId"], "cover": COVER, "duration": 200, "format": None, "state": "cached"} for i, t in enumerate(NOWST["now"]["queue"])]
+            return self._json(200, {"version": 1, "index": 0, "count": 2, "remaining": 400, "from": 0, "mode": "queue", "items": its, "player": "pi"})
         if u.path.startswith("/api/qobuz/") and not u.path.startswith("/api/qobuz/cover/"):
             CALLS.append(self.path)
             a = answer(u.path, u.query)
@@ -118,6 +126,19 @@ BODY_OFF = r"""
       out.confirmShown = !!q('#action-bar');
       q('#action-bar .btn.primary').click(); await wait(600);
       out.tabAfterLogout = !!q('#tabbar a[data-nav="qobuz"]'); out.afterLogout = text('#s-qb-account .help'); out.tokenBack = vis('#s-qb-token');
+"""
+
+BODY_NOW = r"""
+      await wait(1200);
+      location.hash = '#/now'; await wait(1200);
+      var im = q('.np-wrap .cv img');
+      out.nowCover = im ? im.getAttribute('src') : null;
+      out.nowTitle = text('.np-wrap h1') || text('#now-title');
+      out.nowSub = qa('.np-wrap a').map(function (a) { return a.getAttribute('href'); });
+      out.rows = qa('.trow').length;
+      qa('.trow')[1].click(); await wait(500);
+      location.hash = '#/queue'; await wait(1500);
+      out.rowCovers = qa('#main .cv img').map(function (i) { return i.getAttribute('src'); });
 """
 
 BODY_ON = r"""
@@ -215,6 +236,15 @@ class QobuzPage(unittest.TestCase):
         cls.radio = P.run(cls.httpd, BODY_RADIO, width=420, ua=P.WEB_UA, lang="en")
         cls.radio_plays = list(PLAYS)
         cls.radio_fr = P.run(cls.httpd, "await wait(800); location.hash = '#/qobuz/artist/42'; await wait(900); out.btn = text('#qb-artist-radio'); q('#main .lrow .row-more').click(); await wait(300); out.item = text('.sheet-it[data-act=\"radio\"]');", width=420, ua=P.WEB_UA, lang="fr")
+        NOWST.update(reachable=True, state="PLAY", track=1, tracks=2, title="Opening", elapsed=10, remaining=190, duration=200, source="pi", player="pi",
+                     signal="FLAC 24/96 · Qobuz", album={"id": "oabc123", "title": "Harbour Lights", "artist": "The Quiet Meridian", "cover": COVER},
+                     pi={"reachable": True}, endless=False,
+                     now={"kind": "qobuz", "mode": "pi", "key": "album:abc123", "qid": 1, "title": "Harbour Lights", "artist": "The Quiet Meridian",
+                          "album": "oabc123", "index": 0, "queue": [dict(TRACK, n=1, artistId=42), TR2]})
+        del PLAYS[:]
+        cls.now = P.run(cls.httpd, BODY_NOW, width=420, ua=P.WEB_UA, lang="en")
+        cls.now_plays = list(PLAYS)
+        NOWST.clear()
         del CALLS[:]
         cls.away = P.run(cls.httpd, BODY_AWAY, ua=P.APP_UA, query="")
         cls.away_calls = list(CALLS)
@@ -295,6 +325,16 @@ class QobuzPage(unittest.TestCase):
         self.assertEqual(self.radio_fr["item"], "Radio à partir de ce titre")
         self.assertEqual(self.on_fr["rows"], ["Album de la semaine", "Qobuzissime", "Nouveautés"])
         self.assertEqual(self.on_fr["tab"], "Qobuz")
+
+    def test_now_playing_shows_covers_and_links(self):
+        o = self.now
+        self.assertEqual(o["nowCover"], "api/qobuz/cover/abcdef1234567?s=600")
+        self.assertIn("#/qobuz/artist/42", o["nowSub"])
+        self.assertIn("#/qobuz/album/abc123", o["nowSub"])
+        self.assertEqual(o["rows"], 2)
+        self.assertTrue(o["rowCovers"] and all(c == "api/qobuz/cover/abcdef1234567?s=300" for c in o["rowCovers"]), o["rowCovers"])
+        self.assertEqual(self.now_plays[-1]["kind"], "album")
+        self.assertEqual(self.now_plays[-1]["start"], 1)
 
     def test_nothing_away_from_home(self):
         self.assertNotIn("qobuz", self.away["tabs"])
