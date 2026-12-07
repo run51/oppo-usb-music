@@ -142,6 +142,19 @@ BODY_SEARCH = r"""
       out.onlyCards = qa('#main a.acard[href^="#/qobuz/album/"]').length;
 """
 
+BODY_MENUS = r"""
+      await wait(1000);
+      var acts = function () { return qa('.sheet .sheet-it').map(function (b) { return b.getAttribute('data-act'); }); };
+      location.hash = '#/qobuz/artist/42'; await wait(1000);
+      q('#main .lrow .row-more').click(); await wait(400);
+      out.trackMenu = acts();
+      q('.sheet-it[data-act="end"]').click(); await wait(600);
+      location.hash = '#/qobuz'; await wait(1000);
+      var card = q('#main a.acard');
+      card.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 20 })); await wait(500);
+      out.cardMenu = acts();
+"""
+
 BODY_NOW = r"""
       await wait(1200);
       location.hash = '#/now'; await wait(1200);
@@ -250,6 +263,9 @@ class QobuzPage(unittest.TestCase):
         cls.radio = P.run(cls.httpd, BODY_RADIO, width=420, ua=P.WEB_UA, lang="en")
         cls.radio_plays = list(PLAYS)
         cls.radio_fr = P.run(cls.httpd, "await wait(800); location.hash = '#/qobuz/artist/42'; await wait(900); out.btn = text('#qb-artist-radio'); q('#main .lrow .row-more').click(); await wait(300); out.item = text('.sheet-it[data-act=\"radio\"]');", width=420, ua=P.WEB_UA, lang="fr")
+        del CALLS[:]
+        cls.menus = P.run(cls.httpd, BODY_MENUS, width=420, ua=P.WEB_UA, lang="en")
+        cls.menu_calls = list(CALLS)
         cls.search = P.run(cls.httpd, BODY_SEARCH, width=420, ua=P.WEB_UA, lang="en")
         NOWST.update(reachable=True, state="PLAY", track=1, tracks=2, title="Opening", elapsed=10, remaining=190, duration=200, source="pi", player="pi",
                      signal="FLAC 24/96 · Qobuz", album={"id": "oabc123", "title": "Harbour Lights", "artist": "The Quiet Meridian", "cover": COVER},
@@ -326,11 +342,11 @@ class QobuzPage(unittest.TestCase):
         o = self.radio
         self.assertEqual(o["artistRadioBtn"], "Radio from this artist")
         self.assertEqual(o["rowMore"], 1)
-        self.assertEqual(o["trackMenu"], ["radio", "album"])                      # not "artist": that is this very page
+        self.assertEqual(o["trackMenu"], ["play", "next", "end", "radio", "album"])                      # not "artist": that is this very page
         self.assertEqual(o["sheetTitle"], "Opening")
         self.assertTrue(o["sheetClosed"])
         self.assertEqual(o["albumMores"], 2)
-        self.assertEqual(o["albumMenu"], ["radio", "artist"])                     # not "album": that is this very page
+        self.assertEqual(o["albumMenu"], ["play", "next", "end", "radio", "artist"])                     # not "album": that is this very page
         self.assertEqual(o["previewMenu"], ["artist"])                            # a 30 s extract cannot start a radio
         self.assertEqual(o["searchTrackMores"], 1)
         self.assertEqual(self.radio_plays, [{"kind": "artist_radio", "id": "42"}, {"kind": "track_radio", "id": "1001"}, {"kind": "track_radio", "id": "1001"}])
@@ -359,6 +375,13 @@ class QobuzPage(unittest.TestCase):
         self.assertGreaterEqual(o["qbCards"], 1)
         self.assertEqual(o["onlyGroups"], [])
         self.assertGreaterEqual(o["onlyCards"], 1)
+
+    def test_track_and_album_menus(self):
+        o = self.menus
+        self.assertEqual(o["trackMenu"][:3], ["play", "next", "end"])
+        self.assertIn("radio", o["trackMenu"])
+        self.assertEqual(o["cardMenu"][:3], ["play", "next", "end"])
+        self.assertIn('POST /api/queue/add ["qobuz", "where"]', self.menu_calls)
 
     def test_nothing_away_from_home(self):
         self.assertNotIn("qobuz", self.away["tabs"])

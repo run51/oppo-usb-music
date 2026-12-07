@@ -8548,17 +8548,17 @@ html.remote body.np-mode .r-badge { display: none; }
   }
   function qbSpec(q, f) { return tspec(qbLabel(q, f), q === 'hires' ? 'acc' : q === 'high' ? 'warn' : 'q-std'); }
   function qbAlbumCard(a, sub) {
-    return el('a', { 'class': 'acard', href: '#/qobuz/album/' + encodeURIComponent(a.id) }, [
+    return menuOn(el('a', { 'class': 'acard', href: '#/qobuz/album/' + encodeURIComponent(a.id) }, [
       tcover(a, a.title, { badge: qbLabel(a.quality, a.format), badgeCls: a.quality === 'hires' ? 'hr' : a.quality === 'high' ? 'aac' : '' }),
       el('span', { 'class': 't', text: a.title }),
-      el('span', { 'class': 's', text: sub != null ? sub : a.artist + (a.year ? ' · ' + a.year : '') })]);
+      el('span', { 'class': 's', text: sub != null ? sub : a.artist + (a.year ? ' · ' + a.year : '') })]), qbListMenu('album', a));
   }
   function qbPersonCard(p) {
     return el('a', { 'class': 'pcard', href: '#/qobuz/artist/' + p.id }, [tpic(p), el('span', { 'class': 't', text: p.name })]);
   }
   function qbPlaylistCard(p) {
-    return el('a', { 'class': 'acard', href: '#/qobuz/playlist/' + encodeURIComponent(p.id) }, [tcover(p, p.title), el('span', { 'class': 't', text: p.title }),
-      el('span', { 'class': 's', text: [p.creator, tnTracks(p.tracks)].filter(Boolean).join(' · ') })]);
+    return menuOn(el('a', { 'class': 'acard', href: '#/qobuz/playlist/' + encodeURIComponent(p.id) }, [tcover(p, p.title), el('span', { 'class': 't', text: p.title }),
+      el('span', { 'class': 's', text: [p.creator, tnTracks(p.tracks)].filter(Boolean).join(' · ') })]), qbListMenu('playlist', p));
   }
   // The menu of a track (long press, right click or its "..."): radio from the track, its album, its artist. Qobuz has no
   // radio of its own: the server builds it from Qobuz's suggestions (and similar artists), see QobuzCatalog.track_radio.
@@ -8567,9 +8567,22 @@ html.remote body.np-mode .r-badge { display: none; }
       var ok = tr.available !== false && !tr.preview;
       return { title: tr.title, sub: [tr.artist, tr.album].filter(Boolean).join(' · '), note: null,
         cover: tcover(null, tr.album || tr.title, { src: tr.cover ? turl(tr.cover) : null }),
-        items: [ok ? mItem('radio', 'station', t('td_track_radio'), null, function (host) { qbPlay({ kind: 'track_radio', id: String(tr.id) }, host); }) : null,
+        items: [ok ? mPlay(function (host) { qbPlay({ kind: 'track', id: String(tr.id) }, host); }) : null]
+          .concat(ok ? mQueue({ qobuz: { kind: 'track', id: String(tr.id) } }, tr.title) : [],
+          [ok ? mItem('radio', 'station', t('td_track_radio'), null, function (host) { qbPlay({ kind: 'track_radio', id: String(tr.id) }, host); }) : null,
           mGo('album', 'album', t('m_view_album'), tr.albumId ? '#/qobuz/album/' + encodeURIComponent(tr.albumId) : null),
-          mGo('artist', 'person', t('m_view_artist'), tr.artistId ? '#/qobuz/artist/' + tr.artistId : null)] };
+          mGo('artist', 'person', t('m_view_artist'), tr.artistId ? '#/qobuz/artist/' + tr.artistId : null)]) };
+    };
+  }
+  // A Qobuz album or playlist (card or page): play now, next, at the end of the queue, its page, its artist
+  function qbListMenu(kind, o) {
+    return function () {
+      var id = String(o.id);
+      var sub = kind === 'album' ? [o.artist, o.year].filter(Boolean).join(' · ') : [o.creator, o.tracks ? tnTracks(o.tracks) : null].filter(Boolean).join(' · ');
+      return { title: o.title, sub: sub, note: null, cover: tcover(o, o.title, { noAtmos: true }),
+        items: [mPlay(function (host) { qbPlay({ kind: kind, id: id, start: 0 }, host); })].concat(mQueue({ qobuz: { kind: kind, id: id } }, o.title),
+          [kind === 'album' ? mGo('album', 'album', t('m_view_album'), '#/qobuz/album/' + encodeURIComponent(id)) : mGo('album', 'album', t('m_view_album'), '#/qobuz/playlist/' + encodeURIComponent(id)),
+            kind === 'album' && o.artistId ? mGo('artist', 'person', t('m_view_artist'), '#/qobuz/artist/' + o.artistId) : null]) };
     };
   }
   // A track as a list row; there is no playback of a single track yet: a tap opens its album
