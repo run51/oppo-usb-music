@@ -1626,7 +1626,10 @@ final class LocalPlayer {
         if (dur > 0) md.putLong(MediaMetadata.METADATA_KEY_DURATION, dur);
         if (art != null) { md.putBitmap(MediaMetadata.METADATA_KEY_ART, art); md.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, art); }
         md.putString(MediaMetadata.METADATA_KEY_MEDIA_ID, mediaIdOf(it));
-        md.putString(MediaMetadata.METADATA_KEY_DISPLAY_DESCRIPTION, sourceLine(it));
+        // The car's page builds its lines from the DISPLAY_* keys when a display title is set (MediaMetadata.getDescription): without a
+        // display subtitle the artist and the album never show, so they are given here: "Artist - Album" under the title, then the quality.
+        md.putString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE, onAirNow || it.station() ? it.title : AutoLines.subtitle(it.artist, it.albumTitle));
+        md.putString(MediaMetadata.METADATA_KEY_DISPLAY_DESCRIPTION, it.station() ? sourceLine(it) : AutoLines.detail(AutoLines.quality(it.format, it.bits, it.rate), sourceLine(it)));
         session.setMetadata(md.build());
         updateCarQueue();
         int st = buffering ? PlaybackState.STATE_BUFFERING : wantPlay ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED;
@@ -1657,8 +1660,7 @@ final class LocalPlayer {
         String sep = " \u00b7 ";
         if (it.station()) return ctx.getString(R.string.auto_src_radio) + (it.codec.isEmpty() ? "" : sep + it.codec.toUpperCase(java.util.Locale.ROOT));
         if (isLocal(it)) {
-            String fmt = it.format.isEmpty() ? "" : it.format + (it.bits > 0 && it.rate > 0 ? " " + it.bits + "/" + (it.rate % 1000 == 0 ? "" + it.rate / 1000 : String.format(java.util.Locale.ROOT, "%.1f", it.rate / 1000.0)) : "");
-            return ctx.getString(R.string.auto_src_downloaded) + (fmt.isEmpty() ? "" : sep + fmt);
+            return ctx.getString(R.string.auto_src_downloaded);
         }
         String level = cur != null ? cur.level : "orig";
         int res = ctx.getResources().getIdentifier("auto_lvl_" + level, "string", ctx.getPackageName());

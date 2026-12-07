@@ -1354,5 +1354,10 @@ public class LogicTest {
         check(AutoQueue.emptyVoice(false, false, 0, true) == AutoQueue.Plan.SERVER_HISTORY && AutoQueue.emptyVoice(false, false, 0, false) == AutoQueue.Plan.NOTHING, "auto voice: server history, then nothing");
         check(java.util.Arrays.equals(AutoQueue.shown(0, 0), new int[] { 0, 0 }) && java.util.Arrays.equals(AutoQueue.shown(30, 0), new int[] { 0, 30 }), "auto queue: window of a short queue");
         check(java.util.Arrays.equals(AutoQueue.shown(500, 100), new int[] { 95, 145 }) && java.util.Arrays.equals(AutoQueue.shown(500, 499), new int[] { 494, 500 }), "auto queue: window around the current track");
+        // the car's now-playing lines
+        check(AutoLines.subtitle("Sting", "57th & 9th").equals("Sting \u2014 57th & 9th") && AutoLines.subtitle("Sting", "").equals("Sting") && AutoLines.subtitle("", "AM").equals("AM") && AutoLines.subtitle(null, null).isEmpty(), "auto lines: artist and album");
+        check(AutoLines.subtitle("Same", "same").equals("Same"), "auto lines: not twice when artist and album are the same");
+        check(AutoLines.quality("flac", 24, 96000).equals("FLAC 24/96") && AutoLines.quality("flac", 16, 44100).equals("FLAC 16/44.1") && AutoLines.quality("mp3", 0, 0).equals("MP3") && AutoLines.quality("", 24, 96000).isEmpty(), "auto lines: file quality");
+        check(AutoLines.detail("FLAC 24/96", "Remote \u00b7 Wi-Fi").equals("FLAC 24/96 \u00b7 Remote \u00b7 Wi-Fi") && AutoLines.detail("", "Downloaded").equals("Downloaded") && AutoLines.detail("MP3", "").equals("MP3"), "auto lines: quality then source");
     }
 }
