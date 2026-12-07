@@ -2187,7 +2187,9 @@ html.remote body.np-mode .r-badge { display: none; }
     s_qb_app: "Application number",
     s_qb_app_help: "The number of the application your token belongs to (digits only).",
     s_qb_secret: "Secret (optional)",
-    s_qb_secret_help: "Needed for favourites and purchases only: 32 hexadecimal characters.",
+    s_qb_secret_help: "Only needed for playback later: 32 hexadecimal characters.",
+    s_qb_secret2_help: "Add it now, or later from here: 32 hexadecimal characters. Not needed to browse.",
+    qb_secret_saved: "Secret saved.",
     set_qobuz_ok: "Qobuz connected",
     set_qobuz_ko: "Qobuz not connected",
     err_qobuz_not_connected: "Qobuz is not connected (settings).",
@@ -2252,7 +2254,9 @@ html.remote body.np-mode .r-badge { display: none; }
     s_qb_app: "Numéro d’application",
     s_qb_app_help: "Le numéro de l’application à laquelle appartient votre jeton (chiffres seulement).",
     s_qb_secret: "Secret (facultatif)",
-    s_qb_secret_help: "Nécessaire pour les favoris et les achats seulement : 32 caractères hexadécimaux.",
+    s_qb_secret_help: "Utile seulement pour la lecture, plus tard : 32 caractères hexadécimaux.",
+    s_qb_secret2_help: "À ajouter maintenant ou plus tard, ici : 32 caractères hexadécimaux. Pas nécessaire pour parcourir.",
+    qb_secret_saved: "Secret enregistré.",
     set_qobuz_ok: "Qobuz connecté",
     set_qobuz_ko: "Qobuz non connecté",
     err_qobuz_not_connected: "Qobuz n’est pas connecté (réglages).",
@@ -8763,6 +8767,16 @@ html.remote body.np-mode .r-badge { display: none; }
           el('button', { 'class': 'btn', type: 'button', id: 's-qb-logout', text: t('qb_logout'), onclick: function () { actionBar(t('qb_logout_confirm'), t('qb_logout'), logout); } })]));
         acct.appendChild(el('div', { 'class': 'help', text: t('s_qb_tab_appears_on') }));
         if (s.pausedFor > 0) acct.appendChild(el('div', { 'class': 'result ko', text: t('qb_paused_for', Math.max(1, Math.ceil(s.pausedFor / 60))) }));
+        var secret = el('input', { id: 's-qb-secret2', type: 'password', autocomplete: 'off', spellcheck: 'false' });
+        var res2 = el('div', { 'class': 'result', id: 's-qb-secret-result' });
+        var go2 = el('button', { 'class': 'btn', type: 'button', id: 's-qb-secret-save', onclick: function () {
+          go2.disabled = true; result(res2, true, t('s_td_checking'));
+          api('qobuz/secret', { secret: secret.value.trim() }).then(function (s2) { secret.value = ''; changed(s2); result(res2, true, t('qb_secret_saved')); go2.disabled = false; })
+            .catch(function (e) { go2.disabled = false; result(res2, false, errText(e)); });
+        } }, [t('td_validate')]);
+        acct.append(
+          el('div', { 'class': 'field' }, [el('label', { 'for': 's-qb-secret2', text: t('s_qb_secret') }), secret, el('div', { 'class': 'help', text: t('s_qb_secret2_help') })]),
+          go2, res2);
         return;
       }
       acct.appendChild(el('div', { 'class': 'help', style: 'margin:0 0 10px', text: t('s_qb_tab_appears') }));

@@ -20299,6 +20299,12 @@ class Handler(BaseHTTPRequestHandler):
                 QOBUZ_SESSION.clear()
                 QOBUZ_CATALOG.clear()
                 return self.send_json(qobuz_status())
+            if url.path == "/api/qobuz/secret":
+                s = QOBUZ_SESSION.load()
+                if not s.get("token"):
+                    return self.send_json({"error": "qobuz_not_connected"}, 401)
+                QOBUZ_SESSION.save(s["token"], s["app_id"], str(body.get("secret") or "").strip() or None, user=s.get("user"))
+                return self.send_json(qobuz_status())
         except qobuz.QobuzError as ex:
             return self.send_json({"error": ex.code}, ex.status)
         return self.send_json({"error": "not_found"}, 404)

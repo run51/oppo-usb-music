@@ -58,6 +58,16 @@ class QobuzApi(unittest.TestCase):
         call("POST", "/api/qobuz/login", {"token": "tok-1234567890", "app_id": "123456789"})
         self.assertTrue(call("GET", "/api/qobuz/status")[0]["connected"])
 
+    def test_secret_can_be_added_or_changed_after_connecting_without_the_token(self):
+        self.assertEqual(call("POST", "/api/qobuz/secret", {"secret": "a" * 32}), ({"error": "qobuz_not_connected"}, 401))
+        call("POST", "/api/qobuz/login", {"token": "tok-1234567890", "app_id": "123456789"})
+        st, code = call("POST", "/api/qobuz/secret", {"secret": "a" * 32})
+        self.assertEqual((st["connected"], code), (True, 200))
+        self.assertEqual(self.session.load()["secret"], "a" * 32)
+        self.assertEqual(self.session.load()["token"], "tok-1234567890")                  # the token is kept
+        self.assertEqual(call("POST", "/api/qobuz/secret", {"secret": "not-hex"}), ({"error": "qobuz_bad_secret"}, 400))
+        self.assertEqual(self.session.load()["secret"], "a" * 32)                         # a bad one does not overwrite the good one
+
     def test_login_is_validated_and_a_refused_token_is_forgotten(self):
         self.fake.answers["user/get"] = 401
         st, code = call("POST", "/api/qobuz/login", {"token": "tok-1234567890", "app_id": "123456789"})
