@@ -2402,6 +2402,8 @@ html.remote body.np-mode .r-badge { display: none; }
     power: 'M13 3h-2v10h2V3zm4.83 2.17-1.42 1.42A6.92 6.92 0 0 1 19 12c0 3.87-3.13 7-7 7A6.995 6.995 0 0 1 7.58 6.58L6.17 5.17A8.932 8.932 0 0 0 3 12a9 9 0 0 0 18 0c0-2.74-1.23-5.18-3.17-6.83z',
     station: 'M7.76 16.24C6.67 15.16 6 13.66 6 12s.67-3.16 1.76-4.24l1.42 1.42C8.45 9.9 8 10.9 8 12c0 1.1.45 2.1 1.17 2.83l-1.41 1.41zm8.48 0C17.33 15.16 18 13.66 18 12s-.67-3.16-1.76-4.24l-1.42 1.42C15.55 9.9 16 10.9 16 12c0 1.1-.45 2.1-1.17 2.83l1.41 1.41zM12 10c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm8 2c0 2.21-.9 4.21-2.35 5.65l1.42 1.42C20.88 17.26 22 14.76 22 12s-1.12-5.26-2.93-7.07l-1.42 1.42C19.1 7.79 20 9.79 20 12zM6.35 6.35 4.93 4.93C3.12 6.74 2 9.24 2 12s1.12 5.26 2.93 7.07l1.42-1.42C4.9 16.21 4 14.21 4 12s.9-4.21 2.35-5.65z',
     audio: 'M7 18h2V6H7v12zm4 4h2V2h-2v20zm-8-8h2v-4H3v4zm12 4h2V6h-2v12zm4-8v4h2v-4h-2z',
+    /* the service marks of the two tabs, drawn as plain shapes (four diamonds; a disc in a ring with a tail) */
+    tidal: 'M4.5 4.8l3.2 3.2-3.2 3.2-3.2-3.2zM12 4.8l3.2 3.2-3.2 3.2-3.2-3.2zM19.5 4.8l3.2 3.2-3.2 3.2-3.2-3.2zM12 12.0l3.2 3.2-3.2 3.2-3.2-3.2z', qobuz: 'M11.5 2a9.5 9.5 0 1 0 0 19a9.5 9.5 0 1 0 0-19zm0 3.1a6.4 6.4 0 1 1 0 12.8a6.4 6.4 0 1 1 0-12.8zm0 3.2a3.2 3.2 0 1 0 0 6.4a3.2 3.2 0 1 0 0-6.4zm0 2.1a1.1 1.1 0 1 1 0 2.2a1.1 1.1 0 1 1 0-2.2zM17.26 15.14A1.5 1.5 0 0 0 15.14 17.26L20.34 22.46A1.5 1.5 0 0 0 22.46 20.34z',
     radio: 'M3.24 6.15C2.51 6.43 2 7.17 2 8v12a2 2 0 0 0 2 2h16c1.11 0 2-.89 2-2V8c0-1.11-.89-2-2-2H8.3l8.26-3.34L15.88 1 3.24 6.15zM7 20c-1.66 0-3-1.34-3-3s1.34-3 3-3 3 1.34 3 3-1.34 3-3 3zm13-8h-2v-2h-2v2H4V8h16v4z',
     infinity: 'M18.6 6.62c-1.44 0-2.8.56-3.77 1.53L12 10.66 10.48 12h.01L7.8 14.39c-.64.64-1.49.99-2.4.99-1.87 0-3.39-1.51-3.39-3.38S3.53 8.62 5.4 8.62c.91 0 1.76.35 2.44 1.03l1.13 1 1.51-1.34L9.22 8.2C8.2 7.18 6.84 6.62 5.4 6.62 2.42 6.62 0 9.04 0 12s2.42 5.38 5.4 5.38c1.44 0 2.8-.56 3.77-1.53l2.83-2.5.01.01L14.2 9.6c.64-.64 1.49-.99 2.4-.99 1.87 0 3.39 1.51 3.39 3.38s-1.52 3.39-3.39 3.39c-.9 0-1.76-.35-2.44-1.03l-1.14-1.01-1.51 1.34 1.27 1.12c1.02 1.01 2.37 1.57 3.82 1.57 2.98 0 5.4-2.41 5.4-5.38s-2.42-5.37-5.4-5.37z',
     restart: 'M12 5V2L8 6l4 4V7c3.31 0 6 2.69 6 6 0 2.97-2.17 5.43-5 5.91v2.02c3.95-.49 7-3.85 7-7.93 0-4.42-3.58-8-8-8zm-6 8c0-1.65.67-3.15 1.76-4.24L6.34 7.34A7.932 7.932 0 0 0 4 13c0 4.08 3.05 7.44 7 7.93v-2.02c-2.83-.48-5-2.94-5-5.91z',
@@ -2763,7 +2765,7 @@ html.remote body.np-mode .r-badge { display: none; }
     if (REMOTE && LIB && LIB.radio) TOP.radio = 'nav_radio';          // internet radio, played on the phone
     TOP.search = 'nav_search'; if (!REMOTE) TOP.remote = 'nav_remote';
     if (REMOTE && REMOTE_DL) TOP.downloaded = 'nav_downloaded';       // what the phone holds: needs no server
-    var icons = { home: 'home', library: 'library', tidal: 'audio', qobuz: 'audio', radio: 'radio', search: 'search', remote: 'remote', downloaded: 'dlDone' };
+    var icons = { home: 'home', library: 'library', tidal: 'tidal', qobuz: 'qobuz', radio: 'radio', search: 'search', remote: 'remote', downloaded: 'dlDone' };
     var links = Object.keys(TOP).map(function (k) { return [k, t(TOP[k]), icons[k]]; });
     $('tabbar').classList.toggle('five', links.length === 5);
     $('tabbar').classList.toggle('six', links.length > 5);
