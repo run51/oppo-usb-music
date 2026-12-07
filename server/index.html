@@ -1711,6 +1711,8 @@ html.remote body.np-mode .r-badge { display: none; }
     tracks_note: 'The first {0} of {1} tracks · the search finds them all', n_tracks: '{0} tracks', one_track: '1 track',
     search_ph: 'Artist, album, composer, track…', search_hint: 'Type at least two letters: the search covers artists, composers, albums and the {0} tracks.',
     search_hint_tidal: 'Type at least two letters: the search covers your library (artists, composers, albums and the {0} tracks) and Tidal.',
+    search_hint_qobuz: 'Type at least two letters: the search covers your library (artists, composers, albums and the {0} tracks) and Qobuz.',
+    search_hint_both: 'Type at least two letters: the search covers your library (artists, composers, albums and the {0} tracks), Tidal and Qobuz.',
     best_result: 'Top result', kind_artist: 'Artist', kind_composer: 'Composer', kind_both: 'Artist and composer', composed_by: 'Composer: ',
     nothing_for: 'Nothing found for “{0}”.', tracks_n: 'Tracks · {0}', clear: 'Clear',
     sacd_disc: 'SACD disc', album_word: 'Album', same_artist: 'More by this artist', dr_tile: 'Dyn. range', dr_pending: 'not measured yet',
@@ -1745,6 +1747,8 @@ html.remote body.np-mode .r-badge { display: none; }
     tracks_note: 'Les {0} premières pistes sur {1} · la recherche les trouve toutes', n_tracks: '{0} pistes', one_track: '1 piste',
     search_ph: 'Artiste, album, compositeur, piste…', search_hint: 'Tapez au moins deux lettres : la recherche couvre les artistes, les compositeurs, les albums et les {0} pistes.',
     search_hint_tidal: 'Tapez au moins deux lettres : la recherche couvre votre bibliothèque (artistes, compositeurs, albums et les {0} pistes) et Tidal.',
+    search_hint_qobuz: 'Tapez au moins deux lettres : la recherche couvre votre bibliothèque (artistes, compositeurs, albums et les {0} pistes) et Qobuz.',
+    search_hint_both: 'Tapez au moins deux lettres : la recherche couvre votre bibliothèque (artistes, compositeurs, albums et les {0} pistes), Tidal et Qobuz.',
     best_result: 'Meilleur résultat', kind_artist: 'Artiste', kind_composer: 'Compositeur', kind_both: 'Artiste et compositeur', composed_by: 'Composition : ',
     nothing_for: 'Rien trouvé pour « {0} ».', tracks_n: 'Pistes · {0}', clear: 'Effacer',
     sacd_disc: 'Disque SACD', album_word: 'Album', same_artist: 'Du même artiste', dr_tile: 'Plage dyn.', dr_pending: 'pas encore mesurée',
@@ -1792,7 +1796,7 @@ html.remote body.np-mode .r-badge { display: none; }
     td_aac_note: 'Tidal has no FLAC version of this album (AAC only): the OPPO cannot play it.',
     td_in_favs: 'In your favourites', td_top: 'Popular tracks', td_albums_h: 'Albums', td_singles: 'EPs and singles', td_similar: 'Similar artists', td_by: 'by {0}',
     td_bio_source: 'Biography: Tidal',
-    sf_all: 'All', sf_library: 'My library', sf_tidal: 'Tidal', td_searching: 'Searching Tidal…', td_lib_none: 'Nothing in your library for “{0}”.',
+    sf_all: 'All', sf_library: 'My library', sf_tidal: 'Tidal', sf_qobuz: 'Qobuz', td_searching: 'Searching Tidal…', td_lib_none: 'Nothing in your library for “{0}”.',
     td_s_artists: 'Artists on Tidal', td_s_albums: 'Albums on Tidal', td_s_tracks: 'Tracks on Tidal', td_s_playlists: 'Playlists on Tidal',
     td_kind_artist: 'Artist · Tidal', td_kind_album: 'Album · Tidal', td_kind_track: 'Track · Tidal', td_kind_playlist: 'Playlist · Tidal',
     td_starting: 'Starting on the OPPO…', td_starting_pi: 'Starting: the sound comes in a few seconds (the OPPO opens its outputs)', td_starting_slow_pi: 'Starting: the first track is coming from Tidal…', td_starting_already_pi: 'Already starting: one moment…', td_starting_slow: 'Starting on the OPPO: the first track is coming from Tidal…',
@@ -1856,7 +1860,7 @@ html.remote body.np-mode .r-badge { display: none; }
     td_aac_note: 'Tidal n’a pas de version FLAC de cet album (AAC seulement) : l’OPPO ne peut pas le lire.',
     td_in_favs: 'Dans vos favoris', td_top: 'Titres populaires', td_albums_h: 'Albums', td_singles: 'EP et singles', td_similar: 'Artistes similaires', td_by: 'par {0}',
     td_bio_source: 'Biographie : Tidal',
-    sf_all: 'Tout', sf_library: 'Ma bibliothèque', sf_tidal: 'Tidal', td_searching: 'Recherche sur Tidal…', td_lib_none: 'Rien dans votre bibliothèque pour « {0} ».',
+    sf_all: 'Tout', sf_library: 'Ma bibliothèque', sf_tidal: 'Tidal', sf_qobuz: 'Qobuz', td_searching: 'Recherche sur Tidal…', td_lib_none: 'Rien dans votre bibliothèque pour « {0} ».',
     td_s_artists: 'Artistes sur Tidal', td_s_albums: 'Albums sur Tidal', td_s_tracks: 'Titres sur Tidal', td_s_playlists: 'Playlists sur Tidal',
     td_kind_artist: 'Artiste · Tidal', td_kind_album: 'Album · Tidal', td_kind_track: 'Titre · Tidal', td_kind_playlist: 'Playlist · Tidal',
     td_starting: 'Lancement sur l’OPPO…', td_starting_pi: 'Démarrage : le son arrive dans quelques secondes (l’OPPO ouvre ses sorties)', td_starting_slow_pi: 'Lancement : la première piste arrive de Tidal…', td_starting_already_pi: 'Lancement déjà en cours : un instant…', td_starting_slow: 'Lancement sur l’OPPO : la première piste arrive de Tidal…',
@@ -3936,8 +3940,11 @@ html.remote body.np-mode .r-badge { display: none; }
     var filters = el('div', { 'class': 'chips-row', role: 'toolbar', 'aria-label': t('search') });
     main.append(el('h1', { 'class': 'page-h display', text: t('nav_search') }), el('label', { 'class': 'searchbox' }, [svgIcon('search'), input, clear]), filters, res);
     function drawFilters() {
-      filters.hidden = !tidalOn();
-      filters.replaceChildren.apply(filters, [['all', 'sf_all'], ['lib', 'sf_library'], ['tidal', 'sf_tidal']].map(function (f) {
+      filters.hidden = !tidalOn() && !qobuzOn();
+      var chips = [['all', 'sf_all'], ['lib', 'sf_library']];
+      if (tidalOn()) chips.push(['tidal', 'sf_tidal']);
+      if (qobuzOn()) chips.push(['qobuz', 'sf_qobuz']);
+      filters.replaceChildren.apply(filters, chips.map(function (f) {
         return tchip(t(f[1]), SEARCH_SRC === f[0], function () {
           SEARCH_SRC = f[0];
           try { localStorage.setItem('oppoMusic.searchSrc', f[0]); } catch (e) { /* not remembered */ }
@@ -3950,12 +3957,14 @@ html.remote body.np-mode .r-badge { display: none; }
     input.addEventListener('input', function () { QUERY = input.value; clearTimeout(timer); timer = setTimeout(render, 140); });
     function render() {
       res.textContent = '';
-      var q = QUERY.trim(), k = nameKey(q), src = tidalOn() ? SEARCH_SRC : 'lib';
-      if (k.length < 2) { res.appendChild(el('p', { 'class': 'note', style: 'margin-top:18px', text: t(tidalOn() ? 'search_hint_tidal' : 'search_hint', nf(trackCount())) })); return; }
-      var bestBox = el('div'), libBox = el('div'), tidalBox = el('div');
-      res.append(bestBox, libBox, tidalBox);
-      if (src !== 'tidal') searchLibrary(q, k, libBox, bestBox, src === 'all');
-      if (src !== 'lib') tidalSearch(q, tidalBox, bestBox, src === 'all');
+      var q = QUERY.trim(), k = nameKey(q), td = tidalOn(), qb = qobuzOn();
+      var src = (SEARCH_SRC === 'tidal' && !td) || (SEARCH_SRC === 'qobuz' && !qb) || (!td && !qb) ? (td || qb ? 'all' : 'lib') : SEARCH_SRC;
+      if (k.length < 2) { res.appendChild(el('p', { 'class': 'note', style: 'margin-top:18px', text: t(td && qb ? 'search_hint_both' : td ? 'search_hint_tidal' : qb ? 'search_hint_qobuz' : 'search_hint', nf(trackCount())) })); return; }
+      var bestBox = el('div'), libBox = el('div'), tidalBox = el('div'), qobuzBox = el('div');
+      res.append(bestBox, libBox, tidalBox, qobuzBox);
+      if (src === 'all' || src === 'lib') searchLibrary(q, k, libBox, bestBox, src === 'all');
+      if (td && (src === 'all' || src === 'tidal')) tidalSearch(q, tidalBox, bestBox, src === 'all');
+      if (qb && (src === 'all' || src === 'qobuz')) qobuzSearch(q, qobuzBox, src === 'all');
     }
     render();
     if (!QUERY) setTimeout(function () { input.focus(); }, 50);
@@ -8649,6 +8658,23 @@ html.remote body.np-mode .r-badge { display: none; }
       });
       if (!rows.length) main.appendChild(el('div', { 'class': 'empty', text: t('qb_empty') }));
     }, 120000);
+  }
+  // Qobuz's part of the main search (filters All / My library / Tidal / Qobuz); grouped: under a "Qobuz" heading, a few items each
+  function qobuzSearch(q, box, grouped) {
+    if (grouped) box.appendChild(el('div', { 'class': 'group-h', text: 'Qobuz' }));
+    var hold = el('p', { 'class': 'note', style: 'margin-top:22px', text: t('loading') });
+    box.appendChild(hold);
+    tget('qobuz/search?q=' + encodeURIComponent(q)).then(function (d) {
+      if (QUERY.trim() !== q) return;
+      hold.remove();
+      var any = false, shown = grouped ? 8 : 20;
+      if ((d.albums || []).length) { any = true; section(box, t('albums'), tshelf(d.albums.slice(0, grouped ? 12 : 24).map(function (a) { return qbAlbumCard(a); }))); }
+      if ((d.tracks || []).length) { any = true; section(box, t('tracks'), el('div', { 'class': 'rows' }, d.tracks.slice(0, shown).map(qbTrackRow))); }
+      if ((d.artists || []).length) { any = true; section(box, t('artists'), tshelf(d.artists.map(qbPersonCard), 'people')); }
+      if ((d.playlists || []).length) { any = true; section(box, t('qb_playlists'), tshelf(d.playlists.map(qbPlaylistCard))); }
+      if (!any) box.appendChild(el('p', { 'class': 'note', style: 'margin-top:18px', text: t('nothing_for', q) }));
+      markCurrent();
+    }).catch(function () { hold.textContent = t('no_result'); });
   }
   function viewQobuzSearch(main) {
     setTitle(t('nav_search')); ambient();

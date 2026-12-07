@@ -128,6 +128,20 @@ BODY_OFF = r"""
       out.tabAfterLogout = !!q('#tabbar a[data-nav="qobuz"]'); out.afterLogout = text('#s-qb-account .help'); out.tokenBack = vis('#s-qb-token');
 """
 
+BODY_SEARCH = r"""
+      await wait(1000);
+      location.hash = '#/search'; await wait(600);
+      out.chips = qa('.chips-row button, .chips-row a').map(function (b) { return b.textContent.trim(); });
+      out.hint = text('#main .note');
+      var i = q('#q'); i.value = 'quiet'; i.dispatchEvent(new Event('input')); await wait(1200);
+      out.groups = qa('.group-h').map(function (n) { return n.textContent; });
+      out.qbCards = qa('#main a.acard[href^="#/qobuz/album/"]').length;
+      var chip = qa('.chips-row button, .chips-row a').filter(function (b) { return b.textContent.trim() === 'Qobuz'; })[0];
+      if (chip) { chip.click(); await wait(800); }
+      out.onlyGroups = qa('.group-h').map(function (n) { return n.textContent; });
+      out.onlyCards = qa('#main a.acard[href^="#/qobuz/album/"]').length;
+"""
+
 BODY_NOW = r"""
       await wait(1200);
       location.hash = '#/now'; await wait(1200);
@@ -236,6 +250,7 @@ class QobuzPage(unittest.TestCase):
         cls.radio = P.run(cls.httpd, BODY_RADIO, width=420, ua=P.WEB_UA, lang="en")
         cls.radio_plays = list(PLAYS)
         cls.radio_fr = P.run(cls.httpd, "await wait(800); location.hash = '#/qobuz/artist/42'; await wait(900); out.btn = text('#qb-artist-radio'); q('#main .lrow .row-more').click(); await wait(300); out.item = text('.sheet-it[data-act=\"radio\"]');", width=420, ua=P.WEB_UA, lang="fr")
+        cls.search = P.run(cls.httpd, BODY_SEARCH, width=420, ua=P.WEB_UA, lang="en")
         NOWST.update(reachable=True, state="PLAY", track=1, tracks=2, title="Opening", elapsed=10, remaining=190, duration=200, source="pi", player="pi",
                      signal="FLAC 24/96 · Qobuz", album={"id": "oabc123", "title": "Harbour Lights", "artist": "The Quiet Meridian", "cover": COVER},
                      pi={"reachable": True}, endless=False,
@@ -335,6 +350,15 @@ class QobuzPage(unittest.TestCase):
         self.assertTrue(o["rowCovers"] and all(c == "api/qobuz/cover/abcdef1234567?s=300" for c in o["rowCovers"]), o["rowCovers"])
         self.assertEqual(self.now_plays[-1]["kind"], "album")
         self.assertEqual(self.now_plays[-1]["start"], 1)
+
+    def test_main_search_covers_qobuz(self):
+        o = self.search
+        self.assertEqual(o["chips"], ["All", "My library", "Tidal", "Qobuz"])
+        self.assertIn("Qobuz", o["hint"])
+        self.assertIn("Qobuz", o["groups"])
+        self.assertGreaterEqual(o["qbCards"], 1)
+        self.assertEqual(o["onlyGroups"], [])
+        self.assertGreaterEqual(o["onlyCards"], 1)
 
     def test_nothing_away_from_home(self):
         self.assertNotIn("qobuz", self.away["tabs"])
