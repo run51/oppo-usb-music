@@ -263,5 +263,40 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(cm.exception.code, "qobuz_login_required")
 
 
+class CoverTests(unittest.TestCase):
+    def test_url_rebuild_sizes_and_host(self):
+        qobuz.COVER_DIRS.clear()
+        self.assertEqual(qobuz.cover_url("0060075353774", 320), "https://static.qobuz.com/images/covers/74/37/0060075353774_300.jpg")
+        self.assertEqual(qobuz.cover_url("0060075353774", 600).rsplit("_", 1)[1], "600.jpg")
+        self.assertEqual(qobuz.cover_url("0060075353774", 9999).rsplit("_", 1)[1], "600.jpg")
+        self.assertIsNone(qobuz.cover_url("../etc", 300))
+        self.assertIsNone(qobuz.cover_url("a/b", 300))
+
+    def test_cache_cap_and_refusal(self):
+        d = tempfile.mkdtemp()
+        n = []
+        c = qobuz.QobuzCovers(d, lambda url: n.append(url) or b"x" * 100)
+        c.CAP = 250
+        for i in ("aaaa1", "aaaa2", "aaaa3"):
+            self.assertTrue(c.get(i, 50))
+        self.assertLess(len(os.listdir(d)), 3)
+        self.assertIsNone(qobuz.QobuzCovers(d, lambda url: None).get("zzzz9", 50))
+
+
+class LoginTests(unittest.TestCase):
+    def test_login_keeps_valid_forgets_refused(self):
+        s, client, fake, clk, path = make({"user/get": {"display_name": "Someone"}}, connected=False)
+        cat = qobuz.QobuzCatalog(client, clock=clk)
+        self.assertEqual(qobuz.login(s, client, cat, "tok-1234567890", "123456789"), "Someone")
+        self.assertEqual(s.load()["user"], "Someone")
+        self.assertEqual(oct(os.stat(path).st_mode & 0o777), "0o600")
+        fake.answers["user/get"] = 401
+        with self.assertRaises(qobuz.QobuzError) as cm:
+            qobuz.login(s, client, cat, "tok-1234567890", "123456789")
+        self.assertEqual(cm.exception.code, "qobuz_bad_token")
+        self.assertFalse(s.connected)
+
+
+
 if __name__ == "__main__":
     unittest.main()

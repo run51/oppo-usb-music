@@ -137,8 +137,10 @@ DEFAULTS = {
     # (16/44.1). The cache folder where tracks are written for the USB player, as this container sees it (and as a
     # path inside the NFS export, shown by the settings), and its size cap in GB.
     "tidal_enabled": ENV("TIDAL_ENABLED", "0") == "1",
-    # Qobuz (foundation, personal use, off by default): the owner's own token and application id, never embedded
-    "qobuz_enabled": ENV("QOBUZ_ENABLED", "0") == "1",
+    # Qobuz (personal use): there is no "enabled" setting, the tab appears when a pasted token was accepted (the
+    # token and the application id are the owner's own, never embedded). Highest quality asked for: hires | hires96 |
+    # lossless | mp3
+    "qobuz_quality": ENV("QOBUZ_QUALITY", "hires").strip().lower(),
     "tidal_quality": "lossless" if ENV("TIDAL_QUALITY", "").strip().lower() == "lossless" else "hires",
     "tidal_cache_dir": ENV("TIDAL_CACHE", "").strip() or "/cache",
     "tidal_cache_nfs": ENV("TIDAL_CACHE_NFS", "").strip().strip("/") or "OPPO USB Music cache",
@@ -6705,7 +6707,11 @@ def clean_settings(body):
     # Tidal: a key the page does not send keeps its current value (a page without the Tidal section); a kept value
     # is only checked when Tidal is on
     out["tidal_enabled"] = bool(body.get("tidal_enabled", SETTINGS["tidal_enabled"]))
-    out["qobuz_enabled"] = bool(body.get("qobuz_enabled", SETTINGS["qobuz_enabled"]))
+    out["qobuz_quality"] = str(body.get("qobuz_quality", SETTINGS["qobuz_quality"]) or "").strip().lower()
+    if out["qobuz_quality"] not in (qobuz.QUALITIES if qobuz else ("hires",)):
+        if "qobuz_quality" in body:
+            return None, "qobuz_quality:unknown_quality"
+        out["qobuz_quality"] = "hires"
 
     def tidal(key, value):
         if key == "tidal_quality":
@@ -10989,10 +10995,26 @@ def write_json(path, data):
 
 # ------------------------------------------------------------------------------------------- Qobuz (foundation)
 
-QOBUZ_ENABLED = bool(SETTINGS["qobuz_enabled"]) and qobuz is not None
 QOBUZ_DIR = os.path.join(DATA_DIR, "qobuz")
-QOBUZ_SESSION = QOBUZ_CLIENT = QOBUZ_CATALOG = None
+QOBUZ_SESSION = QOBUZ_CLIENT = QOBUZ_CATALOG = QOBUZ_COVERS = None
+
+
+def qobuz_fetch(url):
+    """The bytes of an image of static.qobuz.com (nothing else), or None."""
+    if not qobuz.IMAGE_RE.match(url):
+        return None
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "OppoMusic/%s" % VERSION})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            data = r.read(16 << 20)
+    except (urllib.error.URLError, OSError) as ex:
+        log("Qobuz image failed:", type(ex).__name__)
+        return None
+    return data if image_type(data) else None
+
+
 if qobuz is not None:
+    QOBUZ_COVERS = qobuz.QobuzCovers(os.path.join(QOBUZ_DIR, "covers"), qobuz_fetch)
     QOBUZ_SESSION = qobuz.QobuzSession(os.path.join(QOBUZ_DIR, "session.json"), write_private, read_json)
     QOBUZ_CLIENT = qobuz.QobuzClient(QOBUZ_SESSION, log=log)
     QOBUZ_CATALOG = qobuz.QobuzCatalog(QOBUZ_CLIENT)
@@ -11000,7 +11022,8 @@ if qobuz is not None:
 
 def qobuz_status():
     s = QOBUZ_SESSION.load() if QOBUZ_SESSION else {}
-    return {"enabled": QOBUZ_ENABLED, "connected": bool(s.get("token")), "signed": bool(s.get("secret")),
+    return {"connected": bool(s.get("token")), "user": s.get("user"), "signed": bool(s.get("secret")),
+            "appId": bool(s.get("app_id")), "quality": SETTINGS["qobuz_quality"],
             "pausedFor": QOBUZ_CLIENT.paused_for() if QOBUZ_CLIENT else 0}
 
 
@@ -20224,12 +20247,11 @@ class Handler(BaseHTTPRequestHandler):
             pass
 
     def qobuz_get(self, url, q):
-        """GET /api/qobuz/status, home, search?q, album|artist|playlist/<id>, favorites|purchases?kind (read only; nothing
-        of Qobuz runs when it is off; never served on the remote listener)."""
-        if not QOBUZ_ENABLED:
-            if url.path == "/api/qobuz/status":
-                return self.send_json({"enabled": False, "connected": False, "error": "qobuz_disabled"})
-            return self.send_json({"error": "qobuz_disabled"}, 403)
+        """GET /api/qobuz/status, home, search?q, album|artist|playlist/<id>, favorites|purchases?kind, cover/<id>?s=N
+        (read only; Qobuz is 'configured' when a token was accepted; never served on the remote listener)."""
+        if qobuz is None:
+            return self.send_json({"connected": False, "error": "qobuz_missing"} if url.path == "/api/qobuz/status"
+                                  else {"error": "qobuz_missing"}, 200 if url.path == "/api/qobuz/status" else 403)
         parts = url.path.split("/")             # "", "api", "qobuz", what, id
 
         def arg(name, default=""):
@@ -20244,6 +20266,11 @@ class Handler(BaseHTTPRequestHandler):
             what, ident = (parts[3] if len(parts) > 3 else ""), (parts[4] if len(parts) > 4 else "")
             if what == "status":
                 return self.send_json(qobuz_status())
+            if what == "cover" and ident:
+                if not QOBUZ_SESSION.connected:
+                    return self.send_json({"error": "qobuz_not_connected"}, 401)
+                path = QOBUZ_COVERS.get(ident, arg("s", "300"))
+                return self.send_image(path, "public, max-age=2592000")
             if what == "home":
                 return self.send_json(QOBUZ_CATALOG.home())
             if what == "search":
@@ -20261,13 +20288,12 @@ class Handler(BaseHTTPRequestHandler):
     def qobuz_post(self, url, body):
         """POST /api/qobuz/login {token, app_id, secret?} (the owner's own, pasted: kept in a private file, never logged)
         and /api/qobuz/logout."""
-        if not QOBUZ_ENABLED:
-            return self.send_json({"error": "qobuz_disabled"}, 403)
+        if qobuz is None:
+            return self.send_json({"error": "qobuz_missing"}, 403)
         try:
             if url.path == "/api/qobuz/login":
-                QOBUZ_SESSION.save(str(body.get("token") or ""), str(body.get("app_id") or ""),
-                                   body.get("secret") or None)
-                QOBUZ_CATALOG.clear()
+                qobuz.login(QOBUZ_SESSION, QOBUZ_CLIENT, QOBUZ_CATALOG, str(body.get("token") or "").strip(),
+                            str(body.get("app_id") or "").strip(), body.get("secret") or None)
                 return self.send_json(qobuz_status())
             if url.path == "/api/qobuz/logout":
                 QOBUZ_SESSION.clear()

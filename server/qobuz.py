@@ -29,6 +29,7 @@ PAUSE_429, PAUSE_403 = 60, 1800     # a rate limit waits a minute, a refusal (ab
 ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
 IMAGE_RE = re.compile(r"^https://static\.qobuz\.com/images/[A-Za-z0-9_./-]{1,160}$")
 FEATURED = ("album-of-the-week", "qobuzissims", "press-awards", "new-releases", "most-streamed")
+VALIDATE = "user/get"               # a cheap authenticated call that tells whether a pasted token is valid (to confirm live)
 QUALITIES = {"mp3": 5, "lossless": 6, "hires96": 7, "hires": 27}      # Qobuz's format_id of each setting
 
 
@@ -65,11 +66,95 @@ def image_of(item, order=("large", "extralarge", "mega", "medium", "small", "thu
     return None
 
 
+COVER_DIRS = {}                     # cover id -> "xx/yy" folders seen in the answers (the proxy rebuilds the address)
+COVER_ID_RE = re.compile(r"^[0-9A-Za-z]{4,40}$")
+COVER_SIZES = (50, 230, 300, 600)   # the sizes static.qobuz.com serves (plus "org", never asked)
+
+
 def cover_path(url, size):
     """Our proxy's path of a Qobuz image: /api/qobuz/cover/<file name without extension>?s=<size> (the proxy rebuilds
     the URL; a Qobuz cover is https://static.qobuz.com/images/covers/<xx>/<yy>/<id>_<size>.jpg)."""
-    m = re.match(r"^https://static\.qobuz\.com/images/covers/[0-9a-z]{2}/[0-9a-z]{2}/([0-9A-Za-z]+)_[0-9]+\.jpg$", url or "")
-    return "/api/qobuz/cover/%s?s=%d" % (m.group(1), size) if m else None
+    m = re.match(r"^https://static\.qobuz\.com/images/covers/([0-9a-z]{2}/[0-9a-z]{2})/([0-9A-Za-z]+)_[0-9]+\.jpg$", url or "")
+    if not m:
+        return None
+    if len(COVER_DIRS) > 20000:
+        COVER_DIRS.clear()
+    COVER_DIRS[m.group(2)] = m.group(1)
+    return "/api/qobuz/cover/%s?s=%d" % (m.group(2), size)
+
+
+def cover_url(cover_id, size):
+    """static.qobuz.com address of a cover id at the nearest served size, or None when the id or the host is not ours."""
+    if not COVER_ID_RE.match(str(cover_id or "")):
+        return None
+    try:
+        size = int(size)
+    except (TypeError, ValueError):
+        return None
+    size = min(COVER_SIZES, key=lambda n: (abs(n - size), n))
+    folders = COVER_DIRS.get(cover_id) or "%s/%s" % (cover_id[-2:], cover_id[-4:-2])
+    return "https://static.qobuz.com/images/covers/%s/%s_%d.jpg" % (folders.lower(), cover_id, size)
+
+
+class QobuzCovers:
+    """Qobuz images through this service, kept in a folder (300 MB at most, least recently used first). `fetch(url)`
+    returns the bytes or None (replaced in the tests); only https://static.qobuz.com/images/ is ever requested."""
+    CAP = 300 * 2 ** 20
+
+    def __init__(self, folder, fetch):
+        self.dir, self.fetch, self.lock, self.used = folder, fetch, threading.Lock(), None
+
+    def get(self, cover_id, size):
+        """Path of the image in the cache, fetched first when needed; None when unavailable."""
+        url = cover_url(cover_id, size)
+        if not url or not IMAGE_RE.match(url):
+            return None
+        n = int(re.search(r"_([0-9]+)\.jpg$", url).group(1))
+        path = os.path.join(self.dir, "%s-%d.jpg" % (cover_id, n))
+        if os.path.isfile(path):
+            try:
+                os.utime(path)
+            except OSError:
+                pass
+            return path
+        data = self.fetch(url)
+        if not data:
+            return None
+        try:
+            os.makedirs(self.dir, exist_ok=True)
+            tmp = "%s.%d.tmp" % (path, threading.get_ident())
+            with open(tmp, "wb") as f:
+                f.write(data)
+            os.replace(tmp, path)
+        except OSError:
+            return None
+        self._added(len(data))
+        return path
+
+    def _files(self):
+        out = []
+        for e in os.scandir(self.dir):
+            try:
+                if e.is_file() and e.name.endswith(".jpg"):
+                    st = e.stat()
+                    out.append((st.st_mtime, e.path, st.st_size))
+            except OSError:
+                pass
+        return out
+
+    def _added(self, size):
+        with self.lock:
+            self.used = sum(n for _, _, n in self._files()) if self.used is None else self.used + size
+            if self.used <= self.CAP:
+                return
+            for _, path, n in sorted(self._files()):
+                if self.used <= self.CAP * 0.9:
+                    break
+                try:
+                    os.remove(path)
+                    self.used -= n
+                except OSError:
+                    pass
 
 
 def _date(ts):
@@ -190,6 +275,19 @@ class QobuzSession:
             self._write(self.path, data)
             self.data = data
 
+    def drop_token(self):
+        """The token was refused: it is forgotten (the application id stays), so Qobuz is no longer 'configured'."""
+        with self.lock:
+            d = dict(self.data if self.data is not None else (self._read(self.path) or {}))
+            d.pop("token", None)
+            d.pop("secret", None)
+            d.pop("user", None)
+            self.data = d
+            try:
+                self._write(self.path, d)
+            except OSError:
+                pass
+
     def clear(self):
         with self.lock:
             self.data = {}
@@ -256,6 +354,8 @@ class QobuzClient:
                     self.paused_until = self.clock() + PAUSE_403
                     raise QobuzError("qobuz_paused", 503)
                 if ex.code == 401:
+                    if auth:
+                        self.session.drop_token()
                     raise QobuzError("qobuz_login_required", 401)
                 if ex.code == 404:
                     raise QobuzError("not_found", 404)
@@ -381,3 +481,19 @@ class QobuzCatalog:
             node = raw.get(kind) or {}
             return {"items": [shape(x) for x in (node.get("items") or []) if isinstance(x, dict)], "total": node.get("total")}
         return self.cached("buy:%s:%d:%d" % (kind, offset, limit), self.FAV_TTL, build)
+
+
+def login(session, client, catalog, token, app_id, secret=None):
+    """Keeps the pasted token, checks it with one authenticated call, and forgets it again when Qobuz refuses it
+    (nothing stays configured then). Returns the account's display name (may be None)."""
+    session.save(token, app_id, secret)
+    catalog.clear()
+    try:
+        who = client.get(VALIDATE)
+    except QobuzError as ex:
+        session.clear()
+        raise QobuzError("qobuz_bad_token" if ex.code in ("qobuz_login_required", "not_found") else ex.code,
+                         401 if ex.code in ("qobuz_login_required", "not_found") else ex.status)
+    name = who.get("display_name") or who.get("login")
+    session.save(token, app_id, secret, user=str(name)[:60] if name else None)
+    return name
