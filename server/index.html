@@ -2165,7 +2165,9 @@ html.remote body.np-mode .r-badge { display: none; }
     qb_released: "Released",
     qb_about: "About this album",
     qb_booklet: "A digital booklet (PDF) goes with this album.",
-    qb_no_play: "Browsing only for now: playing Qobuz on the OPPO is not available yet.",
+    qb_play_oppo: "Play on the OPPO",
+    qb_starting: "Starting on the OPPO…", qb_starting_slow: "Starting on the OPPO: the first track is coming from Qobuz…",
+    qb_starting_slower: "Still starting: the OPPO is waiting for the first track…", qb_starting_already: "Already starting on the OPPO: one moment…",
     qb_logout: "Disconnect",
     qb_logout_confirm: "Disconnect Qobuz? The token is erased from the server and the tab disappears.",
     qb_logged_in: "Qobuz connected",
@@ -2232,7 +2234,9 @@ html.remote body.np-mode .r-badge { display: none; }
     qb_released: "Sortie",
     qb_about: "À propos de l’album",
     qb_booklet: "Un livret numérique (PDF) accompagne cet album.",
-    qb_no_play: "Consultation seulement pour l’instant : la lecture de Qobuz sur l’OPPO n’est pas encore disponible.",
+    qb_play_oppo: "Lire sur l’OPPO",
+    qb_starting: "Lancement sur l’OPPO…", qb_starting_slow: "Lancement sur l’OPPO : la première piste arrive de Qobuz…",
+    qb_starting_slower: "Toujours en cours : l’OPPO attend la première piste…", qb_starting_already: "Lancement déjà en cours sur l’OPPO : un instant…",
     qb_logout: "Déconnecter",
     qb_logout_confirm: "Déconnecter Qobuz ? Le jeton est effacé du serveur et l’onglet disparaît.",
     qb_logged_in: "Qobuz connecté",
@@ -8490,6 +8494,33 @@ html.remote body.np-mode .r-badge { display: none; }
     });
     return QB_LOADING;
   }
+  // Starts Qobuz on the OPPO (same scheme as tplay/TPLAY for Tidal above, its own state: the two can start independently).
+  var QPLAY = { cur: null };
+  function qbPlay(body, node) {
+    var sig = JSON.stringify(body), prev = QPLAY.cur;
+    if (prev && prev.sig === sig) { prev.msg = null; tstatus(prev, t('qb_starting_already')); return; }
+    var me = QPLAY.cur = { sig: sig, node: node, msg: null };
+    if (prev) tbusy(prev.node, false);
+    tbusy(node, true);
+    tstatus(me, t('qb_starting'));
+    var slow = setTimeout(function () { if (QPLAY.cur === me) tstatus(me, t('qb_starting_slow')); }, 5000);
+    var slower = setTimeout(function () { if (QPLAY.cur === me) tstatus(me, t('qb_starting_slower')); }, 20000);
+    api('qobuz/play', body).then(function (r) {
+      if (QPLAY.cur !== me) return;
+      var n = $('toast');
+      if (r && r.superseded) toast(t('err_superseded'));
+      else if (n && me.msg && n.textContent === me.msg) n.hidden = true;
+      setTimeout(poll, 300); setTimeout(poll, 1500); setTimeout(poll, 5000);
+    }).catch(function (e) {
+      if (QPLAY.cur !== me) return;
+      if (e.code === 'not_started' && LIB && LIB.sshRestart) askRestart(errText(e));
+      else if (e.code === 'qobuz_paused') loadQobuz().then(function () { toast(qbErrText(e), true); });
+      else toast(qbErrText(e), true);
+    }).then(function () {
+      clearTimeout(slow); clearTimeout(slower); tbusy(node, false);
+      if (QPLAY.cur === me) QPLAY.cur = null;
+    });
+  }
   function qbLabel(q, f) {
     if (q === 'hires') return 'Hi-Res' + (f && f.bits ? ' ' + f.bits + '/' + tkHz(f.rate) : '');
     return q === 'lossless' ? 'FLAC 16/44.1' : 'MP3';
@@ -8677,13 +8708,17 @@ html.remote body.np-mode .r-badge { display: none; }
     if (a.explicit) specs.push(tspec(t('td_explicit')));
     (a.awards || []).slice(0, 3).forEach(function (w) { specs.push(tspec(w)); });
     var cover = tcover(a, a.title, { src: turl(a.cover600 || a.cover), eager: true, noAtmos: true });
+    var playable = items.some(function (tr) { return tr.available !== false; });
+    var playBtn = el('button', { 'class': 'play-btn', type: 'button', disabled: playable ? null : true,
+      onclick: function () { qbPlay({ kind: 'album', id: String(a.id), start: 0 }, playBtn); } }, [svgIcon('play'), t('qb_play_oppo')]);
     var hero = el('div', { 'class': 'a-hero' }, [
       cover,
       el('div', { 'class': 'eyebrow', text: t(a.type === 'ep' ? 'qb_e_ep' : a.type === 'single' ? 'qb_e_single' : 'qb_e_album') }),
       el('h1', { 'class': 'a-title display', text: a.title }),
       a.artistId ? el('a', { 'class': 'a-artist', href: '#/qobuz/artist/' + a.artistId, text: a.artist }) : el('div', { 'class': 'a-artist', text: a.artist }),
       el('div', { 'class': 'a-meta', text: [a.year, tnTracks(items.length || a.tracks), a.duration ? durationText(a.duration) : null].filter(Boolean).join(' · ') }),
-      el('div', { 'class': 'specs' }, specs)]);
+      el('div', { 'class': 'specs' }, specs),
+      el('div', { 'class': 'actions' }, [playBtn])]);
     var tracks = el('section', { 'class': 'card tracks' }), volumes = items.reduce(function (n, x) { return Math.max(n, x.volume || 1); }, 1), vol = 0, num = 0;
     items.forEach(function (tr) {
       if ((tr.volume || 1) !== vol) {
@@ -8714,7 +8749,6 @@ html.remote body.np-mode .r-badge { display: none; }
       facts.length ? el('section', { 'class': 'card', style: 'margin-top:18px' }, [el('dl', { 'class': 'facts' }, facts.reduce(function (acc, p) { acc.push(el('dt', { text: p[0] }), el('dd', { text: String(p[1]) })); return acc; }, []))]) : null,
       a.description ? el('section', { 'class': 'card', style: 'margin-top:18px' }, [el('h3', { text: t('qb_about') }), el('p', { 'class': 'bio', text: a.description })]) : null,
       a.booklet ? tdNote(t('qb_booklet')) : null,
-      tdNote(t('qb_no_play')),
       a.copyright ? el('div', { 'class': 'foot', style: 'margin-top:8px', text: a.copyright }) : null]);
     main.appendChild(el('div', { 'class': 'album-grid' }, [el('div', { 'class': 'a-side' }, [hero]), col]));
   }
@@ -8735,9 +8769,12 @@ html.remote body.np-mode .r-badge { display: none; }
   function drawQobuzPlaylist(main, p) {
     setTitle(p.title);
     tidalBackdrop(turl(p.cover));
-    main.appendChild(qbHead(p.title));
-    main.appendChild(el('div', { 'class': 'a-meta', text: [p.creator, tnTracks((p.items || []).length || p.tracks), p.duration ? durationText(p.duration) : null].filter(Boolean).join(' · ') }));
-    main.appendChild(el('div', { 'class': 'rows', style: 'margin-top:12px' }, (p.items || []).map(qbTrackRow)));
+    var items = p.items || [], playable = items.some(function (tr) { return tr.available !== false; });
+    var playBtn = el('button', { 'class': 'play-btn', type: 'button', disabled: playable ? null : true,
+      onclick: function () { qbPlay({ kind: 'playlist', id: String(p.id), start: 0 }, playBtn); } }, [svgIcon('play'), t('qb_play_oppo')]);
+    main.appendChild(qbHead(p.title, playBtn));
+    main.appendChild(el('div', { 'class': 'a-meta', text: [p.creator, tnTracks(items.length || p.tracks), p.duration ? durationText(p.duration) : null].filter(Boolean).join(' · ') }));
+    main.appendChild(el('div', { 'class': 'rows', style: 'margin-top:12px' }, items.map(qbTrackRow)));
   }
 
   // ---- settings: the Qobuz section (always shown): token pasted by the owner, check, disconnect, highest quality

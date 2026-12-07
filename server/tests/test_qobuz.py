@@ -3,6 +3,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import unittest
 import urllib.error
 
@@ -304,6 +305,119 @@ class CatalogTests(unittest.TestCase):
         with self.assertRaises(qobuz.QobuzError) as cm:
             cat.album("abc123")
         self.assertEqual(cm.exception.code, "qobuz_login_required")
+
+    def test_track_by_id(self):
+        cat, _ = self.catalog({"track/get": ALBUM["tracks"]["items"][0]})
+        t = cat.track(1001)
+        self.assertEqual((t["id"], t["title"]), (1001, "Opening"))
+        with self.assertRaises(ValueError):
+            cat.track("not-a-number")
+
+
+class TrackFileTests(unittest.TestCase):
+    """QobuzTrackFile: the quality fallback (hires -> hires96 -> lossless -> mp3 on qobuz_hires_not_streamable) and the
+    direct download (its own opener, never the throttled API client)."""
+
+    def client(self, answers):
+        s, c, fake, clk, _ = make(answers)
+        return c, fake
+
+    def test_stream_steps_down_on_hires_not_streamable_only(self):
+        c, fake = self.client({"track/getFileUrl": [{"sample": True}, {"sample": True}, {"url": "https://cdn/x.flac", "mime_type": "audio/flac"}]})
+        # getFileUrl answered in order: hires refused, hires96 refused, lossless accepted
+        def side(method, params=None, signed=False, auth=True):
+            return fake.answers["track/getFileUrl"].pop(0)
+        c.get = side
+        tf = qobuz.QobuzTrackFile(c)
+        info = tf.stream(1, "hires")
+        self.assertEqual(info["url"], "https://cdn/x.flac")
+
+    def test_stream_stops_at_mp3_and_reraises_the_last_refusal(self):
+        c, fake = self.client({"track/getFileUrl": {"sample": True}})    # always refused
+        tf = qobuz.QobuzTrackFile(c)
+        with self.assertRaises(qobuz.QobuzError) as cm:
+            tf.stream(1, "hires")
+        self.assertEqual(cm.exception.code, "qobuz_hires_not_streamable")
+        self.assertEqual(len(fake.calls), len(qobuz.QUALITY_STEPS))        # one try per step, no more
+
+    def test_stream_does_not_step_down_on_a_different_refusal(self):
+        s, c, fake, _, _ = make({}, secret=None)       # no secret: file_url always raises qobuz_no_secret
+        tf = qobuz.QobuzTrackFile(c)
+        with self.assertRaises(qobuz.QobuzError) as cm:
+            tf.stream(1, "hires")
+        self.assertEqual(cm.exception.code, "qobuz_no_secret")
+        self.assertEqual(fake.calls, [])        # file_url never reached the network: no secret, refused before the call
+
+    def test_fetch_downloads_to_dest_and_renames_from_part(self):
+        c, fake = self.client({"track/getFileUrl": {"url": "https://cdn/x.flac", "mime_type": "audio/flac", "bit_depth": 24, "sampling_rate": 96.0}})
+        d = tempfile.mkdtemp()
+        dest = os.path.join(d, "01 - Track.flac")
+
+        class FakeBody:
+            def __init__(self, data):
+                self.data = data
+            def read(self, n=-1):
+                chunk, self.data = self.data[:n] if n > 0 else self.data, self.data[n:] if n > 0 else b""
+                return chunk
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+
+        downloaded = []
+        def opener(req, timeout):
+            downloaded.append(req.full_url)
+            return FakeBody(b"x" * 5000)
+        tf = qobuz.QobuzTrackFile(c, opener=opener)
+        got = tf.fetch({"id": 1}, dest, threading.Event(), "hires")
+        self.assertEqual(downloaded, ["https://cdn/x.flac"])
+        self.assertTrue(os.path.isfile(dest) and not os.path.isfile(dest + ".part"))
+        self.assertEqual(os.path.getsize(dest), 5000)
+        self.assertEqual((got["format"], got["bits"], got["rate"]), ("flac", 24, 96.0))
+
+    def test_fetch_aborted_removes_the_part_file_and_raises(self):
+        c, _ = self.client({"track/getFileUrl": {"url": "https://cdn/x.flac", "mime_type": "audio/flac"}})
+        d = tempfile.mkdtemp()
+        dest = os.path.join(d, "01 - Track.flac")
+
+        class SlowBody:
+            def read(self, n=-1):
+                return b"y" * 100
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+
+        tf = qobuz.QobuzTrackFile(c, opener=lambda req, timeout: SlowBody())
+        abort = threading.Event()
+        abort.set()
+        with self.assertRaises(RuntimeError):
+            tf.fetch({"id": 1}, dest, abort, "hires")
+        self.assertFalse(os.path.isfile(dest) or os.path.isfile(dest + ".part"))
+
+    def test_fetch_refuses_a_too_small_answer(self):
+        c, _ = self.client({"track/getFileUrl": {"url": "https://cdn/x.flac", "mime_type": "audio/flac"}})
+        d = tempfile.mkdtemp()
+        dest = os.path.join(d, "01 - Track.flac")
+
+        class TinyBody:
+            def __init__(self):
+                self.sent = False
+            def read(self, n=-1):
+                if self.sent:
+                    return b""
+                self.sent = True
+                return b"x" * 10
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+
+        tf = qobuz.QobuzTrackFile(c, opener=lambda req, timeout: TinyBody())
+        with self.assertRaises(qobuz.QobuzError) as cm:
+            tf.fetch({"id": 1}, dest, threading.Event(), "hires")
+        self.assertEqual(cm.exception.code, "qobuz_empty")
+        self.assertFalse(os.path.isfile(dest) or os.path.isfile(dest + ".part"))
 
 
 class CoverTests(unittest.TestCase):

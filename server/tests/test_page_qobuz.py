@@ -87,6 +87,8 @@ class H(P.H):
         if self.path == "/api/qobuz/logout":
             ST.clear(); ST.update(connected=False)
             return self._json(200, dict(ST))
+        if self.path == "/api/qobuz/play":
+            return self._json(200, {"ok": True, "mode": "pi", "start": 0})
         self._json(404, {"error": "not_found"})
 
 
@@ -136,7 +138,8 @@ BODY_ON = r"""
       qa('.trow')[0].click(); await wait(200);
       out.credits = text('dl.facts');
       out.facts = qa('.album-grid .col > section:not(.tracks) dl.facts dt').map(function (n) { return n.textContent; });
-      out.noPlay = !q('.play-btn');
+      out.playBtnEnabled = !!q('.play-btn') && !q('.play-btn').disabled;
+      q('.play-btn').click(); await wait(300);
       location.hash = '#/qobuz/artist/42'; await wait(900);
       out.artistName = text('.p-name'); out.artistTop = qa('#main .lrow').length; out.similar = qa('#main .pcard').length;
       location.hash = '#/qobuz/favorites/albums'; await wait(900);
@@ -231,7 +234,8 @@ class QobuzPage(unittest.TestCase):
         self.assertIn("Ann Lee", o["credits"])
         self.assertIn("Piano", o["credits"])
         self.assertEqual(o["facts"][:3], ["Label", "Genre", "Released"])
-        self.assertTrue(o["noPlay"])
+        self.assertTrue(o["playBtnEnabled"])
+        self.assertIn("POST /api/qobuz/play " + json.dumps(["id", "kind", "start"]), self.on_calls)
         self.assertEqual((o["artistName"], o["artistTop"], o["similar"]), ("The Quiet Meridian", 1, 1))
         self.assertEqual((o["favPills"], o["favAlbums"], o["favHires"]), (["Albums", "Tracks", "Artists"], 2, 1))
         self.assertEqual((o["buyPills"], o["buyAlbums"]), (["Albums", "Tracks"], 1))

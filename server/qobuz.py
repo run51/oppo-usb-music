@@ -465,6 +465,11 @@ class QobuzCatalog:
             return playlist_json(raw) | {"items": items}
         return self.cached("playlist:" + playlist_id, self.PAGE_TTL, build)
 
+    def track(self, track_id):
+        """One track by id (track/get): used to build a play queue of loose tracks, as the Tidal tab's `track` does."""
+        track_id = str(int(track_id))
+        return self.cached("track:" + track_id, self.PAGE_TTL, lambda: track_json(self.client.get("track/get", {"track_id": track_id})))
+
     def favorites(self, kind="albums", offset=0, limit=100):
         if kind not in ("albums", "tracks", "artists"):
             raise ValueError("bad_kind")
@@ -508,6 +513,65 @@ def format_of(raw):
     if "mpeg" in mime or "mp3" in mime:
         return "mp3"
     return ""
+
+
+QUALITY_STEPS = ("hires", "hires96", "lossless", "mp3")     # falling back one notch at a time on qobuz_hires_not_streamable
+
+
+class QobuzTrackFile:
+    """A Qobuz track written to a cache file (the USB player's /pi/qobuz/<token>.flac): file_url() is the only API
+    call, the audio itself is fetched directly at the URL it gives (Qobuz's CDN, not the throttled API), with its own
+    opener (injectable, like QobuzClient's). The requested quality is tried first; when Qobuz refuses it
+    (qobuz_hires_not_streamable: the subscription does not give it), the next lower quality is tried, down to mp3,
+    before giving up. No DASH, no segments, no remux: the file Qobuz serves is written as is."""
+    def __init__(self, client, opener=None, user_agent="OPPO-USB-Music"):
+        self.client, self.agent = client, user_agent
+        self.opener = opener or (lambda req, timeout: urllib.request.urlopen(req, timeout=timeout))
+
+    def stream(self, track_id, quality):
+        """file_url()'s answer, stepping down from quality on qobuz_hires_not_streamable. Re-raises any other error
+        (qobuz_no_secret, qobuz_not_connected, qobuz_paused…) at once: those do not get better one quality down."""
+        start = QUALITY_STEPS.index(quality) if quality in QUALITY_STEPS else 0
+        last = None
+        for q in QUALITY_STEPS[start:]:
+            try:
+                return file_url(self.client, track_id, q)
+            except QobuzError as ex:
+                if ex.code != "qobuz_hires_not_streamable":
+                    raise
+                last = ex
+        raise last or QobuzError("qobuz_hires_not_streamable", 502)
+
+    def fetch(self, track, dest, abort, quality, info=None):
+        """Downloads track (a dict with at least "id") to dest ("<dest>.part" renamed once complete). Returns
+        {path, format, bits, rate}. QobuzError: refused (also when every quality down to mp3 was refused);
+        RuntimeError("aborted") when `abort` is set before or during the download."""
+        if abort.is_set():
+            raise RuntimeError("aborted")
+        info = info or self.stream(track["id"], quality)
+        part = dest + ".part"
+        try:
+            req = urllib.request.Request(info["url"], headers={"User-Agent": self.agent})
+            with self.opener(req, 20) as r:
+                with open(part, "wb") as f:
+                    while True:
+                        if abort.is_set():
+                            raise RuntimeError("aborted")
+                        chunk = r.read(1 << 16)
+                        if not chunk:
+                            break
+                        f.write(chunk)
+            size = os.path.getsize(part)
+            if size < 1024:
+                raise QobuzError("qobuz_empty", 502)
+            os.replace(part, dest)
+        except BaseException:
+            try:
+                os.remove(part)
+            except OSError:
+                pass
+            raise
+        return {"path": dest, "format": info.get("format"), "bits": info.get("bits"), "rate": info.get("rate")}
 
 
 def login(session, client, catalog, token, app_id, secret=None):

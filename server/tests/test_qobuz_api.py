@@ -21,6 +21,9 @@ class Out:
     def __init__(self):
         self.sent = []
         self.send_json = lambda obj, code=200, **k: self.sent.append((obj, code))
+        # qobuz_post special-cases /api/qobuz/play by calling self.qobuz_play: bound here too (real Handler method,
+        # this fake object as self), so routing through qobuz_post is exercised, not just qobuz_play on its own.
+        self.qobuz_play = types.MethodType(S.Handler.qobuz_play, self)
 
 
 def call(method, path, body=None):
@@ -135,6 +138,230 @@ class QobuzApi(unittest.TestCase):
     def test_never_on_the_remote_listener(self):
         self.assertFalse([k for k in S.RemoteHandler.ROUTES if "qobuz" in k[1].lower()])
         self.assertFalse(any("qobuz" in v.lower() for v in S.RemoteHandler.ROUTES.values()))
+
+    def test_play_route_reaches_the_pi(self):
+        calls = []
+
+        class StubPi:
+            def play_qobuz(self, kind, ident, ids, start=0, shuffle=False, start_id=None):
+                calls.append((kind, ident, ids, start))
+                return {"ok": True, "mode": "pi", "start": 0}
+
+        with mock.patch.object(S, "PI", StubPi()):
+            out, code = call("POST", "/api/qobuz/play", {"kind": "album", "id": "abc123", "start": 0})
+        self.assertEqual((out, code, calls), ({"ok": True, "mode": "pi", "start": 0}, 200, [("album", "abc123", None, 0)]))
+        with mock.patch.object(S, "PI", None):
+            self.assertEqual(call("POST", "/api/qobuz/play", {"kind": "album", "id": "abc123"})[1], 409)
+
+    def test_play_route_maps_qobuz_errors(self):
+        class StubPi:
+            def play_qobuz(self, *a, **k):
+                raise S.qobuz.QobuzError("qobuz_not_connected", 401)
+
+        with mock.patch.object(S, "PI", StubPi()):
+            self.assertEqual(call("POST", "/api/qobuz/play", {"kind": "album", "id": "x"}), ({"error": "qobuz_not_connected"}, 401))
+
+
+class FakeBody:
+    """An opener's answer: a fixed byte string, read() in chunks, usable as a context manager."""
+    def __init__(self, data):
+        self.data = data
+
+    def read(self, n=-1):
+        chunk, self.data = (self.data[:n], self.data[n:]) if n > 0 else (self.data, b"")
+        return chunk
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def fake_flac_bytes(rate=96000, channels=2, bits=24, samples=1000, padding=4000):
+    """Just enough of a FLAC file for flac_streaminfo to read back {rate, channels, bits, samples} (fLaC + a
+    STREAMINFO metadata block; block/frame sizes and the md5 are left at 0, never read by flac_streaminfo)."""
+    packed = ((rate << 44) | ((channels - 1) << 41) | ((bits - 1) << 36) | samples).to_bytes(8, "big")
+    block = b"\x00" * 10 + packed + b"\x00" * 16       # minblock/maxblock/minframe/maxframe + packed + md5 = 34 bytes
+    return b"fLaC" + bytes([0x80, 0, 0, 34]) + block + b"\x00" * padding
+
+
+class QobuzPlayerTests(unittest.TestCase):
+    """QobuzPlayer (PiPlayer's /pi/qobuz/ counterpart of TidalPlayer): build, first_playable, ensure, now, status_album,
+    against a fake catalogue and a fake download (no network)."""
+    def setUp(self):
+        answers = {"album/get": Q.ALBUM, "playlist/get": {"id": 7, "name": "Calm", "tracks": {"items": Q.ALBUM["tracks"]["items"]}},
+                   "track/get": Q.ALBUM["tracks"]["items"][0],
+                   "track/getFileUrl": {"url": "https://cdn.qobuz.com/t.flac", "mime_type": "audio/flac", "bit_depth": 24, "sampling_rate": 96.0}}
+        self.session, self.client, self.fake, self.clk, _ = Q.make(answers)
+        self.catalog = S.qobuz.QobuzCatalog(self.client, clock=self.clk)
+        self.cache_dir = tempfile.mkdtemp()
+        self.cache = S.TidalCache(self.cache_dir, "share", 10)
+        self.player = S.QobuzPlayer(self.catalog, self.client, self.cache)
+        self.downloaded = []
+        self.player.fetcher.opener = lambda req, timeout: self.downloaded.append(req.full_url) or FakeBody(fake_flac_bytes())
+        patch = mock.patch.object(S, "SETTINGS", dict(S.SETTINGS, qobuz_quality="hires"))
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def make_queue(self, kind, ident, ids=None):
+        key, folder, title, artist, album_id, tracks = self.player.build(kind, ident, ids)
+        q = S.QobuzQueue(key, folder, title, artist, album_id, tracks, self.cache_dir)
+        os.makedirs(q.dir, exist_ok=True)
+        return q
+
+    def test_build_album_only_keeps_available_tracks(self):
+        q = self.make_queue("album", "abc123")
+        self.assertEqual(q.folder, "oabc123")
+        self.assertEqual([t["id"] for t in q.tracks], [1001, 1002])
+        # album_detail's track items carry no "cover" of their own: the album's own cover is used (entry()'s fallback)
+        self.assertEqual(q.tracks[0]["cover"], "/api/qobuz/cover/abcdef1234567?s=320")
+
+    def test_build_playlist_and_loose_tracks(self):
+        q = self.make_queue("playlist", "7")
+        self.assertTrue(q.folder.startswith("o") and len(q.tracks) == 2)
+        q2 = self.make_queue("tracks", "", ["1001"])
+        self.assertEqual(q2.tracks[0]["title"], "Opening")
+        with self.assertRaises(ValueError):
+            self.player.build("tracks", "", ["not-a-number"])
+        with self.assertRaises(ValueError):
+            self.player.build("mix", "x", None)      # Qobuz has no mixes: not a valid kind here
+
+    def test_first_playable_and_ensure_download_then_cache_hit(self):
+        q = self.make_queue("album", "abc123")
+        pos, info = self.player.first_playable(q, 0)
+        self.assertEqual(pos, 0)
+        self.assertTrue(self.player.ensure(q, pos, info, strict=True))
+        self.assertEqual(self.downloaded, ["https://cdn.qobuz.com/t.flac"])
+        self.assertEqual(q.state[0], "cached")
+        self.assertEqual(q.fmt[0]["bits"], 24)
+        self.assertTrue(os.path.isfile(q.path(0)))
+        # a second call does not download again: the cache index says this file is already that track's
+        self.downloaded.clear()
+        pos2, info2 = self.player.first_playable(q, 0)
+        self.assertEqual((pos2, info2), (0, None))
+
+    def test_a_refusal_is_recorded_and_the_next_track_is_offered(self):
+        self.fake.answers["track/getFileUrl"] = {"sample": True}      # every quality refused: qobuz_hires_not_streamable
+        q = self.make_queue("album", "abc123")
+        with self.assertRaises(RuntimeError):
+            self.player.first_playable(q, 0)
+        # both tracks are refused in turn (MAX_REFUSED=8 is not reached with only 2)
+        self.assertEqual(q.state, ["refused", "refused"])
+
+    def test_now_and_status_album(self):
+        q = self.make_queue("album", "abc123")
+        q.mode = "pi"
+        now = self.player.now(q, 0, player="pi", uid="m1", queueVersion=1)
+        self.assertEqual((now["kind"], now["album"], len(now["queue"])), ("qobuz", "oabc123", 2))
+        album = S.QobuzPlayer.status_album(now, {"track": 1})
+        self.assertEqual(album, {"id": "oabc123", "title": "Harbour Lights (Deluxe)", "artist": "The Quiet Meridian",
+                                 "cover": "/api/qobuz/cover/abcdef1234567?s=320"})
+
+
+class PiPlayerQobuzTests(unittest.TestCase):
+    """PiPlayer's Qobuz wiring (qobuz_queue, qobuz_uris, play_qobuz, add_qobuz, the shared /api/queue/add and
+    /api/qobuz/play routes, the status's now.kind): a FakeMpd stands in for MPD, no OPPO/Denon reached."""
+    def setUp(self):
+        answers = {"album/get": Q.ALBUM, "track/getFileUrl": {"url": "https://cdn.qobuz.com/t.flac", "mime_type": "audio/flac",
+                                                               "bit_depth": 16, "rate": 44100}}
+        self.session, self.client, self.fake, self.clk, _ = Q.make(answers)
+        self.catalog = S.qobuz.QobuzCatalog(self.client, clock=self.clk)
+        self.cache_dir = tempfile.mkdtemp()
+        self.cache = S.TidalCache(self.cache_dir, "share", 10)
+        self.player = S.QobuzPlayer(self.catalog, self.client, self.cache)
+        self.downloaded = []
+        self.player.fetcher.opener = lambda req, timeout: self.downloaded.append(req.full_url) or FakeBody(fake_flac_bytes())
+
+        self.pi = S.PiPlayer.__new__(S.PiPlayer)
+        self.pi.qobuz, self.pi.tidal, self.pi.radio, self.pi.last_radio = {}, {}, {}, None
+        self.pi.mpd = self.FakeMpd()
+        self.pi.chain_lock = __import__("threading").Lock()
+        self.pi.DSP_OUTPUT = "OPPO (DSP)"
+        self.pi.ensure_chain = lambda: None
+        self.pi.dsp_follow = lambda *a, **k: None
+        self.pi.refresh = lambda: None
+        self.pi.fresh = lambda age=0.8: ({"state": "stop", "song": "", "playlistlength": "0"}, {}, True)
+        self.pi._answer = lambda: {"ok": True, "version": 0, "index": -1, "count": len(self.pi.mpd.playlist)}
+
+        for p in (mock.patch.object(S, "QOBUZ_SESSION", self.session), mock.patch.object(S, "QOBUZ_CATALOG", self.catalog),
+                  mock.patch.object(S, "QOBUZ_CLIENT", self.client), mock.patch.object(S, "QOBUZ_PLAYER", self.player),
+                  mock.patch.object(S, "TIDAL_CACHE", self.cache), mock.patch.object(S, "DLNA_BASE", "http://pi:8098")):
+            p.start()
+            self.addCleanup(p.stop)
+
+    class FakeMpd:
+        def __init__(self):
+            self.playlist, self.log = [], []
+
+        def command(self, cmd, *args):
+            self.log.append((cmd,) + args)
+            if cmd == "clear":
+                self.playlist = []
+            elif cmd == "add":
+                self.playlist.insert(args[1] if len(args) > 1 else len(self.playlist), args[0])
+            return []
+
+        def commands(self, cmds):
+            return [self.command(*c) for c in cmds]
+
+    def test_qobuz_queue_requires_a_connected_session(self):
+        self.session.clear()
+        with self.assertRaises(S.qobuz.QobuzError) as cm:
+            self.pi.qobuz_queue("album", "abc123", None)
+        self.assertEqual(cm.exception.code, "qobuz_not_connected")
+
+    def test_qobuz_uris_token_and_purge(self):
+        q, start = self.pi.qobuz_queue("album", "abc123", None)
+        uris = self.pi.qobuz_uris(q)
+        self.assertEqual(len(uris), 2)
+        self.assertTrue(all(u.startswith("http://pi:8098/pi/qobuz/") and u.endswith(".flac") for u in uris))
+        got = self.pi.qobuz_of(uris[0])
+        self.assertEqual(got, (q, 0))
+        self.assertIsNone(self.pi.qobuz_of("/pi/qobuz/not-a-token.flac"))
+        for i in range(20001):
+            self.pi.qobuz[("%032x" % i)] = (q, 0)
+        self.pi.qobuz_uris(q)
+        self.assertLessEqual(len(self.pi.qobuz), 20000)
+
+    def test_play_qobuz_clears_and_queues_the_album(self):
+        self.pi.prefetch_qobuz = lambda *a, **k: None       # deterministic: only the strict start-track download here
+        result = self.pi.play_qobuz("album", "abc123", None)
+        self.assertEqual(result, {"ok": True, "mode": "pi", "start": 0})
+        self.assertEqual(self.pi.mpd.log[0], ("clear",))
+        self.assertEqual(len([c for c in self.pi.mpd.log if c[0] == "add"]), 2)
+        self.assertEqual(self.pi.mpd.log[-1], ("play", 0))
+        self.assertEqual(self.downloaded, ["https://cdn.qobuz.com/t.flac"])
+
+    def test_add_qobuz_starts_when_idle_and_appends_when_playing(self):
+        result = self.pi.add_qobuz({"qobuz": {"kind": "album", "id": "abc123"}})
+        self.assertEqual(result["added"], 2)
+        self.assertEqual(self.pi.mpd.log[-1][0], "play")
+        self.pi.fresh = lambda age=0.8: ({"state": "play", "song": "0", "playlistlength": "2"}, {}, True)
+        self.pi.mpd.log.clear()
+        self.pi.add_qobuz({"qobuz": {"kind": "album", "id": "abc123"}, "where": "next"})
+        self.assertTrue(all(c[0] == "add" for c in self.pi.mpd.log))
+
+    def test_add_dispatches_qobuz_body(self):
+        self.pi.add_qobuz = lambda body: {"called": "qobuz", "body": body}
+        self.pi.add_tidal = lambda body: {"called": "tidal"}
+        self.assertEqual(self.pi.add({"qobuz": {"kind": "album", "id": "x"}})["called"], "qobuz")
+
+    def test_queue_add_route_maps_qobuz_errors(self):
+        out = Out()
+        url = urllib.parse.urlparse("/api/queue/add")
+        with mock.patch.object(S, "PI", self.pi):
+            self.session.clear()       # qobuz_queue requires a connected session: QobuzError("qobuz_not_connected")
+            S.Handler.queue_post(out, url, {"qobuz": {"kind": "album", "id": "abc123"}})
+        self.assertEqual(out.sent[-1], ({"error": "qobuz_not_connected"}, 401))
+
+    def test_item_reports_a_qobuz_track(self):
+        q, start = self.pi.qobuz_queue("album", "abc123", None)
+        uris = self.pi.qobuz_uris(q)
+        self.player.ensure(q, 0, strict=True)
+        it = self.pi.item({"file": uris[0], "Id": "5"})
+        self.assertEqual((it["source"], it["ids"]["track"], it["cover"]), ("qobuz", 1001, "/api/qobuz/cover/abcdef1234567?s=320"))
+        self.assertEqual(it["state"], "cached")
 
 
 if __name__ == "__main__":
