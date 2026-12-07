@@ -175,13 +175,20 @@ public class AutoBrowserService extends MediaBrowserService {
         }
         if (AutoTree.HOME.equals(id)) {          // the groups, as album grids under their titles
             boolean reachable = false;
+            AutoTree.Album last = null;              // the album played last: one tap on it resumes it, ahead of the groups
             for (AutoTree.Def g : AutoTree.groups(AutoTree.HOME)) {
                 AutoLibrary.Listing l = AutoLibrary.albums(c, g.id);
                 reachable |= l.reachable;
+                if (AutoTree.RECENT.equals(g.id) && !l.albums.isEmpty()) last = l.albums.get(0);
                 List<AutoTree.Album> some = l.albums.size() > AutoTree.GROUP_CAP ? l.albums.subList(0, AutoTree.GROUP_CAP) : l.albums;
                 for (AutoTree.Row r : AutoTree.albumRows(some)) out.add(item(c, r, title(c, g.titleKey)));
             }
             if (out.isEmpty() && !reachable) return serverDown(c);
+            if (last != null) {
+                AutoTree.Row r = new AutoTree.Row(AutoTree.album(last.id), String.format(java.util.Locale.ROOT, c.getString(R.string.auto_resume_album), last.title.isEmpty() ? last.id : last.title),
+                        last.artist, "cover/" + last.id, false, true);
+                out.add(0, item(c, r, c.getString(R.string.auto_resume)));
+            }
             return out;
         }
         if (AutoTree.LIBRARY.equals(id)) {

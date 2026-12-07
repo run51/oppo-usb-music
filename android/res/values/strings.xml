@@ -105,6 +105,8 @@
     <string name="auto_library">Library</string>
     <string name="auto_radio">Radio stations</string>
     <string name="auto_recent">Recently played</string>
+    <string name="auto_resume">Resume</string>
+    <string name="auto_resume_album">Resume: %s</string>
     <string name="auto_later">Listen later</string>
     <string name="auto_favorites">Favourites</string>
     <string name="auto_featured">Featured stations</string>
