@@ -1359,5 +1359,6 @@ public class LogicTest {
         check(AutoLines.subtitle("Same", "same").equals("Same"), "auto lines: not twice when artist and album are the same");
         check(AutoLines.quality("flac", 24, 96000).equals("FLAC 24/96") && AutoLines.quality("flac", 16, 44100).equals("FLAC 16/44.1") && AutoLines.quality("mp3", 0, 0).equals("MP3") && AutoLines.quality("", 24, 96000).isEmpty(), "auto lines: file quality");
         check(AutoLines.detail("FLAC 24/96", "Remote \u00b7 Wi-Fi").equals("FLAC 24/96 \u00b7 Remote \u00b7 Wi-Fi") && AutoLines.detail("", "Downloaded").equals("Downloaded") && AutoLines.detail("MP3", "").equals("MP3"), "auto lines: quality then source");
+        check(AutoLines.withQuality("Sting \u2014 57th", "FLAC 24/96").equals("Sting \u2014 57th \u00b7 FLAC 24/96") && AutoLines.withQuality("Sting", "").equals("Sting") && AutoLines.withQuality("", "MP3").equals("MP3"), "auto lines: quality at the end of the subtitle");
     }
 }

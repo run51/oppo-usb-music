@@ -1628,8 +1628,13 @@ final class LocalPlayer {
         md.putString(MediaMetadata.METADATA_KEY_MEDIA_ID, mediaIdOf(it));
         // The car's page builds its lines from the DISPLAY_* keys when a display title is set (MediaMetadata.getDescription): without a
         // display subtitle the artist and the album never show, so they are given here: "Artist - Album" under the title, then the quality.
-        md.putString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE, onAirNow || it.station() ? it.title : AutoLines.subtitle(it.artist, it.albumTitle));
-        md.putString(MediaMetadata.METADATA_KEY_DISPLAY_DESCRIPTION, it.station() ? sourceLine(it) : AutoLines.detail(AutoLines.quality(it.format, it.bits, it.rate), sourceLine(it)));
+        // The quality is what the player really receives (the stream's own headers) before what the item announced; the car shows the
+        // subtitle line on every head unit but often not the description, so the quality also goes on the subtitle line.
+        StreamSource qs = cur != null ? cur.src : null;
+        String qual = it.station() ? "" : AutoLines.quality(qs != null && !qs.format().isEmpty() ? qs.format() : it.format,
+                qs != null && qs.bits() > 0 ? qs.bits() : it.bits, qs != null && qs.rate() > 0 ? qs.rate() : it.rate);
+        md.putString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE, onAirNow || it.station() ? it.title : AutoLines.withQuality(AutoLines.subtitle(it.artist, it.albumTitle), qual));
+        md.putString(MediaMetadata.METADATA_KEY_DISPLAY_DESCRIPTION, it.station() ? sourceLine(it) : AutoLines.detail(qual, sourceLine(it)));
         session.setMetadata(md.build());
         updateCarQueue();
         int st = buffering ? PlaybackState.STATE_BUFFERING : wantPlay ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED;

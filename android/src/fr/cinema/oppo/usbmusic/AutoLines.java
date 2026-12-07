@@ -26,4 +26,10 @@ final class AutoLines {
         String q = quality == null ? "" : quality, s = source == null ? "" : source;
         return q.isEmpty() ? s : s.isEmpty() ? q : q + " · " + s;
     }
+
+    /** The subtitle line with the quality at its end: "Artist \u2014 Album \u00b7 FLAC 24/96". */
+    static String withQuality(String line, String quality) {
+        String l = line == null ? "" : line, q = quality == null ? "" : quality;
+        return q.isEmpty() ? l : l.isEmpty() ? q : l + " \u00b7 " + q;
+    }
 }
