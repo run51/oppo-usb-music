@@ -2767,10 +2767,12 @@ html.remote body.np-mode .r-badge { display: none; }
     if (REMOTE && REMOTE_DL) TOP.downloaded = 'nav_downloaded';       // what the phone holds: needs no server
     var icons = { home: 'home', library: 'library', tidal: 'tidal', qobuz: 'qobuz', radio: 'radio', search: 'search', remote: 'remote', downloaded: 'dlDone' };
     var links = Object.keys(TOP).map(function (k) { return [k, t(TOP[k]), icons[k]]; });
-    $('tabbar').classList.toggle('five', links.length === 5);
-    $('tabbar').classList.toggle('six', links.length > 5);
-    $('tabbar').classList.toggle('seven', links.length > 6);
-    $('tabbar').replaceChildren.apply($('tabbar'), links.map(function (l) { return el('a', { 'class': 'tab', href: '#/' + l[0], 'data-nav': l[0] }, [svgIcon(l[2]), l[1]]); }));
+    // The phone's bar has no Remote tab: the OPPO card (Home) opens it, and there is no room for it beside Tidal + Qobuz
+    var tabs = links.filter(function (l) { return l[0] !== 'remote'; });
+    $('tabbar').classList.toggle('five', tabs.length === 5);
+    $('tabbar').classList.toggle('six', tabs.length > 5);
+    $('tabbar').classList.toggle('seven', tabs.length > 6);
+    $('tabbar').replaceChildren.apply($('tabbar'), tabs.map(function (l) { return el('a', { 'class': 'tab', href: '#/' + l[0], 'data-nav': l[0] }, [svgIcon(l[2]), l[1]]); }));
     var side = [];
     links.forEach(function (l) {
       side.push(el('a', { 'class': 'side-link', href: '#/' + l[0], 'data-nav': l[0] }, [svgIcon(l[2]), l[1]]));
