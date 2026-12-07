@@ -12,7 +12,7 @@ with every dependency injected, so that it can be tested without any network and
 - QobuzClient: one request at a time, spaced, with a pause after 429 / 403, a signature only when a secret was supplied;
 - QobuzCatalog: home, search, album, artist, playlist, favourites, purchases with small in-memory caches.
 
-No audio is requested here: playing a track (a file URL) is a separate, later piece."""
+An explicit test of track/getFileUrl is added below, behind its own function, called only on the owner's say-so for one track at a time."""
 import hashlib
 import json
 import os
@@ -486,6 +486,28 @@ class QobuzCatalog:
             node = raw.get(kind) or {}
             return {"items": [shape(x) for x in (node.get("items") or []) if isinstance(x, dict)], "total": node.get("total")}
         return self.cached("buy:%s:%d:%d" % (kind, offset, limit), self.FAV_TTL, build)
+
+
+def file_url(client, track_id, quality):
+    """The one signed call this foundation makes: track/getFileUrl for a single track, at the format_id the
+    quality setting asks for. Returns {url, format, bits, rate, mime} or raises QobuzError (qobuz_no_secret if the
+    session has no secret, qobuz_hires_not_streamable if Qobuz refuses the quality because of the subscription)."""
+    fmt = QUALITIES.get(quality, QUALITIES["hires"])
+    raw = client.get("track/getFileUrl", {"track_id": int(track_id), "format_id": fmt}, signed=True)
+    url = raw.get("url")
+    if not url:
+        raise QobuzError("qobuz_hires_not_streamable", 502)
+    return {"url": url, "format": format_of(raw), "bits": raw.get("bit_depth") or None, "rate": raw.get("sampling_rate") or None,
+            "mime": raw.get("mime_type") or ""}
+
+
+def format_of(raw):
+    mime = (raw.get("mime_type") or "").lower()
+    if "flac" in mime:
+        return "flac"
+    if "mpeg" in mime or "mp3" in mime:
+        return "mp3"
+    return ""
 
 
 def login(session, client, catalog, token, app_id, secret=None):

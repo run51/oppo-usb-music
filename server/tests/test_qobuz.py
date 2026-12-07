@@ -182,6 +182,35 @@ class ClientTests(unittest.TestCase):
             c2.get("favorite/getUserFavorites", {"type": "albums"}, signed="auto")
         self.assertEqual(cm.exception.code, "qobuz_no_secret")
 
+    def test_file_url_signed_with_track_id_and_format_id_only(self):
+        s, c, fake, _, _ = make({"track/getFileUrl": {"url": "https://stream.example/abc.flac", "mime_type": "audio/flac",
+                                                        "bit_depth": 16, "sampling_rate": 44.1}})
+        info = qobuz.file_url(c, 2520476, "lossless")
+        self.assertEqual(info, {"url": "https://stream.example/abc.flac", "format": "flac", "bits": 16, "rate": 44.1, "mime": "audio/flac"})
+        url, _ = fake.calls[-1]
+        q = dict(x.split("=") for x in url.split("?", 1)[1].split("&"))
+        self.assertEqual(set(q) - {"request_ts", "request_sig"}, {"track_id", "format_id"})   # no "intent" and no others
+        self.assertEqual(q["format_id"], "6")                                                  # lossless -> format_id 6
+
+    def test_file_url_quality_picks_the_format_id(self):
+        s, c, fake, _, _ = make({"track/getFileUrl": {"url": "u", "mime_type": "audio/mpeg"}})
+        qobuz.file_url(c, 1, "mp3")
+        self.assertIn("format_id=5", fake.calls[-1][0])
+        qobuz.file_url(c, 1, "hires96")
+        self.assertIn("format_id=7", fake.calls[-1][0])
+        qobuz.file_url(c, 1, "hires")
+        self.assertIn("format_id=27", fake.calls[-1][0])
+
+    def test_file_url_without_a_secret_or_without_a_url_raises(self):
+        s, c, fake, _, _ = make({"track/getFileUrl": {"url": "u"}}, secret=None)
+        with self.assertRaises(qobuz.QobuzError) as cm:
+            qobuz.file_url(c, 1, "hires")
+        self.assertEqual(cm.exception.code, "qobuz_no_secret")
+        s2, c2, fake2, _, _ = make({"track/getFileUrl": {"sample": True}})           # Qobuz refuses the quality: no url
+        with self.assertRaises(qobuz.QobuzError) as cm:
+            qobuz.file_url(c2, 1, "hires")
+        self.assertEqual(cm.exception.code, "qobuz_hires_not_streamable")
+
     def test_signature_scheme(self):
         import hashlib
         sig = qobuz.request_sig("track/getFileUrl", {"format_id": 6, "track_id": 5, "app_id": "x"}, 111, "s" * 32)
