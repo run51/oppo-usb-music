@@ -5253,12 +5253,12 @@ html.remote body.np-mode .r-badge { display: none; }
     rr_live: 'Live radio', rr_live_badge: 'Live', rp_err_station_format: 'This station\'s format cannot be played by the phone.', rp_err_station_unknown: 'This station is no longer listed on the server.', rp_err_station_refused: 'This station refuses the connection for now (too many listeners). Tap play to try again later.', rp_err_station_timeout: 'No sound came from this station. Tap play to try again.', rp_err_station_alt: 'A lower-quality version is available: {0}.', rp_err_radio_empty: 'The radio found nothing to play.', rr_unavailable: 'Radio is not available on this server.', rr_station_help: 'Played by this phone, straight from the station.' });
   Object.assign(I18N.fr, { artist_radio: 'Radio à partir de cet artiste', album_radio: 'Radio à partir de cet album', rr_track_radio: 'Radio à partir de ce titre', rr_start_radio: 'Lancer une radio', rr_starting: 'Lancement de la radio…',
     rr_live: 'Radio en direct', rr_live_badge: 'En direct', rp_err_station_format: 'Le format de cette station ne peut pas être lu par le téléphone.', rp_err_station_unknown: 'Cette station n’est plus listée sur le serveur.', rp_err_station_refused: 'Cette station refuse la connexion pour le moment (trop d’auditeurs). Touchez lecture pour réessayer plus tard.', rp_err_station_timeout: 'Aucun son n’est venu de cette station. Touchez lecture pour réessayer.', rp_err_station_alt: 'Une version de moindre qualité existe : {0}.', rp_err_radio_empty: 'La radio n’a rien trouvé à jouer.', rr_unavailable: 'La radio n’est pas disponible sur ce serveur.', rr_station_help: 'Jouée par ce téléphone, directement depuis la station.' });
-  Object.assign(I18N.en, { rmix_title: 'Radios and endless play', rmix_help: 'What follows a radio from a track, an album or an artist, and the endless play (∞). Tidal keeps teaching the similarity graph in every mode.',
-    rmix_label: 'Tracks added', rmix_library: 'Library only', rmix_mix: 'Mix: half library, half Tidal', rmix_discover: 'Discovery: mostly Tidal, some library',
-    rmix_no_tidal: 'Tidal is not connected: only library tracks are added for now.', rmix_saved: 'Saved.' });
-  Object.assign(I18N.fr, { rmix_title: 'Radios et lecture infinie', rmix_help: 'Ce qui suit une radio à partir d’un titre, d’un album ou d’un artiste, et la lecture infinie (∞). Tidal continue d’enrichir le graphe de similarité quel que soit le choix.',
-    rmix_label: 'Titres ajoutés', rmix_library: 'Bibliothèque seule', rmix_mix: 'Mélange : moitié bibliothèque, moitié Tidal', rmix_discover: 'Découverte : surtout Tidal, un peu de bibliothèque',
-    rmix_no_tidal: 'Tidal n’est pas connecté : seuls des titres de la bibliothèque sont ajoutés pour l’instant.', rmix_saved: 'Enregistré.' });
+  Object.assign(I18N.en, { rmix_title: 'Radios and endless play', rmix_help: 'What follows a radio from a track, an album or an artist, and the endless play (∞). Tidal and Qobuz keep teaching the similarity graph in every mode.',
+    rmix_label: 'Tracks added', rmix_library: 'Library only', rmix_mix: 'Mix: half library, half Tidal or Qobuz', rmix_discover: 'Discovery: mostly Tidal or Qobuz, some library',
+    rmix_no_tidal: 'Neither Tidal nor Qobuz is connected: only library tracks are added for now.', rmix_saved: 'Saved.' });
+  Object.assign(I18N.fr, { rmix_title: 'Radios et lecture infinie', rmix_help: 'Ce qui suit une radio à partir d’un titre, d’un album ou d’un artiste, et la lecture infinie (∞). Tidal et Qobuz continuent d’enrichir le graphe de similarité quel que soit le choix.',
+    rmix_label: 'Titres ajoutés', rmix_library: 'Bibliothèque seule', rmix_mix: 'Mélange : moitié bibliothèque, moitié Tidal ou Qobuz', rmix_discover: 'Découverte : surtout Tidal ou Qobuz, un peu de bibliothèque',
+    rmix_no_tidal: 'Ni Tidal ni Qobuz n’est connecté : seuls des titres de la bibliothèque sont ajoutés pour l’instant.', rmix_saved: 'Enregistré.' });
   Object.assign(I18N.en, { np_roon: 'From Roon', roon_title: 'Roon', roon_help: 'Shows what Roon plays on the USB player (title, cover, position) and drives its buttons. Needs the Roon Bridge on the USB player (set up above); after enabling, authorise “OPPO USB Music” in Roon › Settings › Extensions.',
     roon_enable: 'Roon extension', roon_enable_help: 'Connect to the Roon Core as an extension.', roon_core: 'Roon Core address (optional)', roon_core_help: 'host or host:port (9330 on Roon 2). Empty: found automatically on the network; set it when the server runs in a container (discovery does not cross it).',
     roon_zone: 'Zone of the OPPO', roon_zone_auto: 'Automatic (the “OPPO UDP-205 USB DAC 7.1” output)', roon_zone_help: 'The Roon output that plays on the USB player.',
@@ -7295,9 +7295,9 @@ html.remote body.np-mode .r-badge { display: none; }
           ['library', 'mix', 'discover'].map(function (m) { return el('option', { value: m, text: t('rmix_' + m) }); }));
         var rmixNote = el('div', { 'class': 'help', hidden: true, style: 'margin-top:6px', text: t('rmix_no_tidal') });
         RD.appendChild(el('div', { 'class': 'field' }, [el('label', { 'for': 's-radio-mix', text: t('rmix_label') }), rmixSel, rmixNote]));
-        function rmixShow(r) { rmixSel.value = r.mix; rmixNote.hidden = !!r.tidal || r.mix === 'library'; }
-        var rmixTidal = true;
-        api('pi/radio-mix').then(function (r) { rmixTidal = r.tidal; rmixShow(r); rmixLoaded = true; radioSum(); }).catch(function () { rmixSel.disabled = true; });
+        function rmixShow(r) { rmixSel.value = r.mix; rmixNote.hidden = !!(r.tidal || r.qobuz) || r.mix === 'library'; }
+        var rmixTidal = true;   // Tidal or Qobuz connected
+        api('pi/radio-mix').then(function (r) { rmixTidal = r.tidal || r.qobuz; rmixShow(r); rmixLoaded = true; radioSum(); }).catch(function () { rmixSel.disabled = true; });
         rmixSel.addEventListener('change', function () {
           api('pi/radio-mix', { mix: rmixSel.value }).then(function (r) { rmixShow({ mix: r.mix, tidal: rmixTidal }); radioSum(); toast(t('rmix_saved')); })
             .catch(function (e) { toast(errText(e), true); });
@@ -8539,13 +8539,25 @@ html.remote body.np-mode .r-badge { display: none; }
     return el('a', { 'class': 'acard', href: '#/qobuz/playlist/' + encodeURIComponent(p.id) }, [tcover(p, p.title), el('span', { 'class': 't', text: p.title }),
       el('span', { 'class': 's', text: [p.creator, tnTracks(p.tracks)].filter(Boolean).join(' · ') })]);
   }
-  // A track as a list row; there is no playback yet: a tap opens its album
+  // The menu of a track (long press, right click or its "..."): radio from the track, its album, its artist. Qobuz has no
+  // radio of its own: the server builds it from Qobuz's suggestions (and similar artists), see QobuzCatalog.track_radio.
+  function qbTrackMenu(tr) {
+    return function () {
+      var ok = tr.available !== false && !tr.preview;
+      return { title: tr.title, sub: [tr.artist, tr.album].filter(Boolean).join(' · '), note: null,
+        cover: tcover(null, tr.album || tr.title, { src: tr.cover ? turl(tr.cover) : null }),
+        items: [ok ? mItem('radio', 'station', t('td_track_radio'), null, function (host) { qbPlay({ kind: 'track_radio', id: String(tr.id) }, host); }) : null,
+          mGo('album', 'album', t('m_view_album'), tr.albumId ? '#/qobuz/album/' + encodeURIComponent(tr.albumId) : null),
+          mGo('artist', 'person', t('m_view_artist'), tr.artistId ? '#/qobuz/artist/' + tr.artistId : null)] };
+    };
+  }
+  // A track as a list row; there is no playback of a single track yet: a tap opens its album
   function qbTrackRow(tr) {
     var row = el('button', { 'class': 'lrow', type: 'button', onclick: function () { if (tr.albumId) location.hash = '#/qobuz/album/' + encodeURIComponent(tr.albumId); } }, [
       tcover(tr, tr.album || tr.title, { noAtmos: true }),
       el('span', { 'class': 'tx' }, [el('span', { 'class': 't1', text: tr.title }), el('span', { 'class': 't2', text: [tr.artist, tr.album].filter(Boolean).join(' · ') })]),
       el('span', { 'class': 'end' }, [tr.quality ? qbSpec(tr.quality) : null, el('span', { 'class': 'mono', text: tr.duration ? fmtTime(tr.duration) : '' })])]);
-    return row;
+    return rowMenu(row, qbTrackMenu(tr));
   }
   function qbErrText(e) {
     return e && e.code === 'qobuz_paused' && QB && QB.pausedFor > 0 ? t('qb_paused_for', Math.max(1, Math.ceil(QB.pausedFor / 60))) : errText(e);
@@ -8741,7 +8753,8 @@ html.remote body.np-mode .r-badge { display: none; }
         el('span', { 'class': 'tt' }, [el('span', { 'class': 'tt1', text: tr.title }), sub ? el('span', { 'class': 'tt2', text: sub }) : null]),
         el('span', { 'class': 'tdr', text: tr.quality === 'hires' ? 'Hi-Res' : tr.quality === 'lossless' ? 'FLAC' : 'MP3' }),
         el('span', { 'class': 'td', text: tr.duration ? fmtTime(tr.duration) : '' })]);
-      tracks.appendChild(row);
+      tracks.appendChild(rowMenu(row, qbTrackMenu({ id: tr.id, title: tr.title, artist: tr.artist || a.artist, artistId: !tr.artist || tr.artist === a.artist ? a.artistId : null,
+        album: a.title, albumId: a.id, cover: a.cover, available: tr.available, preview: tr.preview })));
     });
     if (!items.length) tracks.appendChild(el('div', { 'class': 'empty', text: t('no_result') }));
     var facts = [[t('qb_label'), a.label], [t('qb_genre'), a.genre], [t('qb_released'), a.date || a.year], ['UPC', a.upc]].filter(function (p) { return p[1]; });
@@ -8757,6 +8770,9 @@ html.remote body.np-mode .r-badge { display: none; }
     var top = p.top || [];
     tidalBackdrop(turl(p.picture || (top[0] && top[0].cover)));
     main.appendChild(el('section', { 'class': 'p-hero' }, [el('div', { 'class': 'p-in' }, [tpic(p), el('div', { style: 'min-width:0' }, [el('div', { 'class': 'eyebrow', text: t('qb_e_artist') }), el('h1', { 'class': 'p-name display', text: p.name })])])]));
+    var radio = el('button', { 'class': 'btn', id: 'qb-artist-radio', type: 'button', onclick: function () { qbPlay({ kind: 'artist_radio', id: String(p.id) }, radio); } },
+      [svgIcon('station'), t('artist_radio')]);
+    main.appendChild(el('div', { 'class': 'actions p-actions' }, [radio]));
     if (p.bio) {
       var text = el('p', { 'class': 'bio short', text: p.bio });
       var more = el('button', { 'class': 'link-btn', type: 'button', text: t('a_more'), onclick: function () { var s = text.classList.toggle('short'); more.textContent = s ? t('a_more') : t('a_less'); } });

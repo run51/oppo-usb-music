@@ -227,6 +227,40 @@ class QobuzPlayerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.player.build("mix", "x", None)      # Qobuz has no mixes: not a valid kind here
 
+    def test_build_radios(self):
+        self.fake.answers.update({"track/get": Q.raw_track(99), "dynamic/suggest": {"tracks": {"items": [Q.raw_track(i) for i in range(11, 17)]}},
+                                  "artist/getSimilarArtists": {"artists": {"items": [{"id": 8, "name": "Close"}]}},
+                                  "artist/page": lambda url, body: Q.page(int(url.split("artist_id=")[1].split("&")[0]), "Band", [80, 81, 82])})
+        q = self.make_queue("track_radio", "99")
+        self.assertEqual([t["id"] for t in q.tracks], [99] + list(range(11, 17)))     # the track itself first, then the suggestions
+        self.assertEqual((q.title, q.artist), ("Radio · Song 99", "Band 99"))
+        self.assertTrue(q.folder.startswith("o") and q.key.startswith("radio:track_radio:99:"))
+        with mock.patch.object(S.SimGraph, "similar", lambda name, limit=60: []), mock.patch.object(S.SimGraph, "learn") as learn, \
+                mock.patch.object(S.SimGraph, "save"):
+            q2 = self.make_queue("artist_radio", "599")
+            learn.assert_called_once_with("Band", [("Close", 2.0)])                  # Qobuz's neighbours teach the similarity graph
+        self.assertEqual((q2.title, q2.artist), ("Radio · Band", "Band"))
+        self.assertTrue(q2.tracks and all(t["id"] in (80, 81, 82) for t in q2.tracks))
+        for bad in ("x", ""):
+            with self.assertRaises(ValueError):
+                self.player.build("track_radio", bad, None)
+        self.fake.answers.update({"track/get": Q.raw_track(98, streamable=False, previewable=False), "dynamic/suggest": {"tracks": {"items": []}},
+                                  "artist/page": Q.page(598, "Band 98", [])})
+        self.catalog.clear()
+        with self.assertRaises(RuntimeError) as cm:                                   # a seed that cannot be streamed and nothing else to play
+            self.player.build("track_radio", "98", None)
+        self.assertEqual(str(cm.exception), "qobuz_empty")
+
+    def test_radio_tracks_are_fetched_at_the_quality_asked(self):
+        self.fake.answers.update({"track/get": Q.raw_track(99), "dynamic/suggest": {"tracks": {"items": [Q.raw_track(i) for i in range(11, 18)]}}})
+        for pos, (quality, fmt) in enumerate((("lossless", "format_id=6"), ("hires96", "format_id=7")), 1):
+            with mock.patch.object(S, "SETTINGS", dict(S.SETTINGS, qobuz_quality=quality)):
+                q = self.make_queue("track_radio", "99")
+                self.player.ensure(q, pos, strict=True)
+            self.assertIn(fmt, [u for u, _ in self.fake.calls if "getFileUrl" in u][-1])
+            self.catalog.clear()
+            self.clk.t += 100
+
     def test_first_playable_and_ensure_download_then_cache_hit(self):
         q = self.make_queue("album", "abc123")
         pos, info = self.player.first_playable(q, 0)
@@ -275,6 +309,7 @@ class PiPlayerQobuzTests(unittest.TestCase):
 
         self.pi = S.PiPlayer.__new__(S.PiPlayer)
         self.pi.qobuz, self.pi.tidal, self.pi.radio, self.pi.last_radio = {}, {}, {}, None
+        self.pi.qobuz_recent = __import__("collections").deque(maxlen=400)
         self.pi.mpd = self.FakeMpd()
         self.pi.chain_lock = __import__("threading").Lock()
         self.pi.DSP_OUTPUT = "OPPO (DSP)"
@@ -354,6 +389,100 @@ class PiPlayerQobuzTests(unittest.TestCase):
             self.session.clear()       # qobuz_queue requires a connected session: QobuzError("qobuz_not_connected")
             S.Handler.queue_post(out, url, {"qobuz": {"kind": "album", "id": "abc123"}})
         self.assertEqual(out.sent[-1], ({"error": "qobuz_not_connected"}, 401))
+
+    # ---- radios and the endless play, with Qobuz as the queue's service
+    def endless_setup(self, state_song=1, playing_last=True, suggest=None, mix="mix", local=()):
+        """A Qobuz album queued (tracks 1001, 1002) and playing its last track; Qobuz suggests `suggest`."""
+        self.fake.answers.update({"track/get": Q.raw_track(1002), "dynamic/suggest": {"tracks": {"items": suggest if suggest is not None else
+                                  [Q.raw_track(i) for i in range(11, 31)]}}, "artist/getSimilarArtists": {"artists": {"items": []}},
+                                  "artist/page": Q.page(42, "The Quiet Meridian", [])})
+        q, _ = self.pi.qobuz_queue("album", "abc123", None)
+        uris = self.pi.qobuz_uris(q)
+        self.pi.mpd.playlist = list(uris)
+        self.pi.mpd.objects = lambda lines, starts=(): [{"file": u} for u in self.pi.mpd.playlist]
+        self.pi.endless, self.pi._extending, self.pi.radio_mix = True, False, mix
+        self.pi.fresh = lambda age=0.8: ({"state": "play", "song": str(state_song), "playlistlength": str(len(self.pi.mpd.playlist))},
+                                         {"file": uris[state_song], "Artist": "The Quiet Meridian"}, True)
+        self.pi._local_picks = lambda artist, queued, want: (list(local), 3)
+        self.pi.prefetch_qobuz = lambda *a, **k: None
+        self.learnt = []
+        for p in (mock.patch.object(S.SimGraph, "learn", lambda seed, others, weight=1.0: self.learnt.append((seed, list(others)))),
+                  mock.patch.object(S.SimGraph, "save"), mock.patch.object(S, "TIDAL_ENABLED", True),
+                  mock.patch.object(S, "TIDAL", types.SimpleNamespace(status=lambda: (_ for _ in ()).throw(AssertionError("Tidal asked")))),
+                  mock.patch.object(S, "TIDAL_CATALOG", None)):
+            p.start()
+            self.addCleanup(p.stop)
+        return q, uris
+
+    def added(self):
+        return [c[1] for c in self.pi.mpd.log if c[0] == "add" and "/pi/qobuz/" in c[1]]
+
+    def test_a_qobuz_radio_turns_the_endless_play_on(self):
+        self.fake.answers.update({"track/get": Q.raw_track(99), "dynamic/suggest": {"tracks": {"items": [Q.raw_track(i) for i in range(11, 17)]}}})
+        self.pi.prefetch_qobuz = lambda *a, **k: None
+        on = []
+        self.pi.set_endless = on.append
+        self.pi.play_qobuz("track_radio", "99", None)
+        self.assertEqual(on, [True])
+        self.assertEqual(len([c for c in self.pi.mpd.log if c[0] == "add"]), 7)
+        on.clear()
+        self.pi.play_qobuz("album", "abc123", None)
+        self.assertEqual(on, [])                                                       # an album does not
+
+    def test_endless_adds_qobuz_tracks_when_the_queue_is_qobuz(self):
+        suggest = ([Q.raw_track(1001), Q.raw_track(40, streamable=False, previewable=False), Q.raw_track(41, streamable=False, previewable=True),
+                    Q.raw_track(42, title="Opening", artist="The Quiet Meridian")] + [Q.raw_track(i) for i in range(11, 31)])
+        q, uris = self.endless_setup(suggest=suggest)
+        self.pi.radio_extend()
+        added = self.added()
+        self.assertEqual(len(added), 10)                                              # RADIO_ADD, "mix" with no library picks
+        ids = [self.pi.qobuz_of(u)[0].tracks[self.pi.qobuz_of(u)[1]]["id"] for u in added]
+        self.assertEqual(ids, list(range(11, 21)))                                     # queued 1001, the unavailable, the extract and a song of the queue left out
+        self.assertTrue(self.learnt and self.learnt[0][0] == "The Quiet Meridian")     # the answer teaches the similarity graph
+        self.assertTrue({"11", "20"} <= set(map(str, self.pi.qobuz_recent)))
+        # asked again right away (the next end of queue): the 10 added are not proposed again
+        self.pi.mpd.log.clear()
+        self.clk.t += 120
+        self.catalog.clear()
+        song = self.pi.mpd.playlist
+        self.pi.fresh = lambda age=0.8: ({"state": "play", "song": str(len(song) - 1), "playlistlength": str(len(song))}, {"file": song[-1]}, True)
+        self.pi.radio_extend()
+        ids2 = [self.pi.qobuz_of(u)[0].tracks[self.pi.qobuz_of(u)[1]]["id"] for u in self.added()]
+        self.assertEqual(ids2, list(range(21, 31)))
+
+    def test_endless_mixes_library_tracks_by_the_setting_and_never_calls_tidal(self):
+        self.endless_setup(local=["lib/a.flac", "lib/b.flac", "lib/c.flac", "lib/d.flac", "lib/e.flac", "lib/f.flac"])
+        self.pi.radio_extend()
+        self.assertEqual(len(self.added()), 5)                                         # "mix": half library, half Qobuz
+        self.assertEqual(len([c for c in self.pi.mpd.log if c == ("add", "lib/a.flac")]), 1)
+        self.pi.mpd.log.clear()
+        self.pi.radio_mix = "library"
+        self.clk.t += 120
+        self.catalog.clear()
+        self.pi.fresh = lambda age=0.8: ({"state": "play", "song": str(len(self.pi.mpd.playlist) - 1), "playlistlength": str(len(self.pi.mpd.playlist))},
+                                         {"file": self.pi.mpd.playlist[-1], "Artist": "X"}, True)
+        self.pi.radio_extend()
+        self.assertEqual(self.added(), [])                                             # library only: Qobuz taught the graph, added nothing
+        self.assertEqual([c[1] for c in self.pi.mpd.log if c[0] == "add"], ["lib/%s.flac" % x for x in "abcdef"])
+        self.assertTrue(any(b[0] == "dynamic/suggest" for b in self.fake.bodies))
+
+    def test_endless_stays_on_qobuz_after_a_round_of_library_tracks(self):
+        q, uris = self.endless_setup()
+        self.pi.mpd.playlist.append("lib/last.flac")                                   # the round before ended with a library track
+        self.pi.fresh = lambda age=0.8: ({"state": "play", "song": "2", "playlistlength": "3"}, {"file": "lib/last.flac", "Artist": "Lib Artist"}, True)
+        self.pi.radio_extend()
+        self.assertEqual(len(self.added()), 10)                                        # the seed is the last Qobuz track of the queue
+
+    def test_endless_does_nothing_unless_the_queue_is_at_its_end_or_qobuz_is_off(self):
+        q, uris = self.endless_setup(state_song=0)
+        self.pi.radio_extend()
+        self.assertEqual(self.added(), [])                                             # a track still queued after this one
+        self.pi.fresh = lambda age=0.8: ({"state": "play", "song": "1", "playlistlength": "2"}, {"file": uris[1]}, True)
+        self.session.clear()
+        with mock.patch.object(S, "TIDAL_ENABLED", False):
+            self.pi.radio_extend()
+        self.assertEqual(self.added(), [])                                             # not connected: no request, no addition
+        self.assertFalse([b for b in self.fake.bodies if b[0] == "dynamic/suggest"])
 
     def test_item_reports_a_qobuz_track(self):
         q, start = self.pi.qobuz_queue("album", "abc123", None)

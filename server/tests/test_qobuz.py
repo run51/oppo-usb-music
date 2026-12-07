@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import random
 import sys
 import tempfile
 import threading
@@ -37,12 +38,15 @@ class FakeResp:
 class Fake:
     """An opener: answers by method name, records the requests (url, headers)."""
     def __init__(self, answers):
-        self.answers, self.calls = answers, []
+        self.answers, self.calls, self.bodies = answers, [], []
 
     def __call__(self, req, timeout):
         self.calls.append((req.full_url, dict(req.header_items())))
         method = req.full_url.split("/0.2/")[1].split("?")[0]
+        self.bodies.append((method, json.loads(req.data) if req.data else None, req.get_method()))
         a = self.answers[method]
+        if callable(a):                                   # by the request: a(url, body)
+            a = a(req.full_url, json.loads(req.data) if req.data else None)
         if isinstance(a, int):
             raise urllib.error.HTTPError(req.full_url, a, "x", {}, io.BytesIO(b""))
         return FakeResp(a)
@@ -453,6 +457,125 @@ class LoginTests(unittest.TestCase):
         self.assertEqual(cm.exception.code, "qobuz_bad_token")
         self.assertFalse(s.connected)
 
+
+
+def raw_track(i, artist="Band %d", title="Song %d", streamable=True, previewable=True, **extra):
+    """A track as dynamic/suggest and track/get give it (performer, album with image, flags at the top)."""
+    return dict({"id": i, "title": title % i if "%d" in title else title, "duration": 200, "streamable": streamable, "previewable": previewable,
+                 "hires_streamable": False, "maximum_bit_depth": 16, "performer": {"id": 500 + i, "name": artist % i if "%d" in artist else artist},
+                 "album": {"id": "al%d" % i, "title": "Album %d" % i, "image": {"large": COVER}}}, **extra)
+
+
+def page_track(i, artist_id, name, title=None):
+    """A track as artist/page's top_tracks gives it: the artist's name is {"display": ...}, the flags are under "rights"."""
+    return {"id": i, "title": title or "Top %d" % i, "duration": 180, "artist": {"id": artist_id, "name": {"display": name}},
+            "rights": {"streamable": True, "hires_streamable": True, "previewable": True},
+            "album": {"id": "pa%d" % i, "title": "Disc %d" % i, "image": {"large": COVER}}}
+
+
+def page(artist_id, name, tops):
+    return {"id": artist_id, "name": {"display": name}, "biography": {"content": "Bio of " + name},
+            "top_tracks": [page_track(i, artist_id, name) for i in tops], "similar_artists": {"items": []}}
+
+
+class RadioTests(unittest.TestCase):
+    """Qobuz has no radio: tracks from dynamic/suggest (POST), the similar artists (artist/getSimilarArtists) and their top
+    tracks (artist/page), shaped like track_json's. Fake client, no network."""
+    def catalog(self, answers):
+        _, client, fake, clk, _ = make(answers)
+        return qobuz.QobuzCatalog(client, clock=clk), fake, clk
+
+    def test_artist_page_shapes_name_and_flags(self):
+        cat, _, _ = self.catalog({"artist/page": page(7, "Pink Band", [70, 71])})
+        a = cat.artist(7)
+        self.assertEqual(a["name"], "Pink Band")                                  # {"display": ...} -> a string
+        self.assertEqual((a["top"][0]["artist"], a["top"][0]["artistId"], a["top"][0]["quality"], a["top"][0]["available"]), ("Pink Band", 7, "hires", True))
+        t = qobuz.track_json(dict(page_track(1, 7, "X"), rights={"streamable": False, "previewable": True}))
+        self.assertEqual((t["available"], t["preview"]), (True, True))
+
+    def test_track_radio_posts_the_seed_and_keeps_only_streamable_unique_tracks(self):
+        suggest = {"algorithm": "reco", "tracks": {"items": [
+            raw_track(11), raw_track(12), raw_track(13, streamable=False, previewable=False),        # not available
+            raw_track(14, streamable=False, previewable=True),                                         # a 30 s extract
+            raw_track(15, title="Song 11", artist="Band 11"),                                          # the same song as #11
+            raw_track(16, title="Song 11 (2020 Remaster)", artist="Band 11"),                          # a remaster of it
+            raw_track(99), raw_track(17), raw_track(18), raw_track(19)]}}                                # 99: the seed itself
+        seed = raw_track(99, album={"id": "al99", "title": "Seed album", "image": {"large": COVER}, "genre": {"id": 112}, "label": {"id": 31}})
+        cat, fake, _ = self.catalog({"track/get": seed, "dynamic/suggest": suggest})
+        r = cat.track_radio(99)
+        self.assertEqual([t["id"] for t in r["items"]], [11, 12, 17, 18, 19])
+        method, body, verb = [b for b in fake.bodies if b[0] == "dynamic/suggest"][0]
+        self.assertEqual(verb, "POST")
+        self.assertEqual(body, {"limit": 30, "listened_tracks_ids": [99], "track_to_analyse": [{"track_id": 99, "artist_id": 599, "genre_id": 112, "label_id": 31}]})
+        n = len(fake.calls)
+        self.assertEqual(cat.track_radio("99"), r)                                  # kept a few minutes
+        self.assertEqual(len(fake.calls), n)
+        self.assertEqual([t["id"] for t in cat.track_radio(99, skip_ids={"11"}, skip_titles=set())["items"]], [12, 17, 18, 19])
+        self.assertEqual(cat.track(11)["title"], "Song 11")                          # the radio's tracks need no track/get each
+        self.assertEqual(len([b for b in fake.bodies if b[0] == "track/get"]), 1)
+
+    def test_suggest_is_asked_once_a_minute_then_the_similar_artists_stand_in(self):
+        answers = {"track/get": raw_track(99), "dynamic/suggest": {"tracks": {"items": [raw_track(i) for i in range(11, 21)]}},
+                   "artist/getSimilarArtists": {"artists": {"items": [{"id": 8, "name": "Close Band"}]}},
+                   "artist/page": lambda url, body: page(int(url.split("artist_id=")[1].split("&")[0]), "Band", [80, 81, 82])}
+        cat, fake, clk = self.catalog(answers)
+        self.assertEqual(len(cat.track_radio(99)["items"]), 10)
+        n = len([b for b in fake.bodies if b[0] == "dynamic/suggest"])
+        second = cat.track_radio(98)                                                 # a second seed within the minute: not asked again (Qobuz would answer the first seed's list)
+        self.assertEqual(len([b for b in fake.bodies if b[0] == "dynamic/suggest"]), n)
+        self.assertEqual({t["id"] for t in second["items"]}, {80, 81, 82})          # from artist/page instead
+        clk.t += 61
+        cat.track_radio(97)
+        self.assertEqual(len([b for b in fake.bodies if b[0] == "dynamic/suggest"]), n + 1)
+
+    def test_suggest_refused_falls_back_to_artist_radio(self):
+        answers = {"track/get": raw_track(99), "dynamic/suggest": 400,
+                   "artist/getSimilarArtists": {"artists": {"items": [{"id": 8, "name": "Close Band"}]}},
+                   "artist/page": lambda url, body: (lambda i: page(i, "Band", [i * 10 + k for k in range(4)]))(int(url.split("artist_id=")[1].split("&")[0]))}
+        cat, _, _ = self.catalog(answers)
+        ids = [t["id"] for t in cat.track_radio(99)["items"]]
+        self.assertTrue(ids)
+        self.assertTrue(set(ids) <= {5990, 5991, 5992, 5993, 80, 81, 82, 83})
+        with self.assertRaises(ValueError):
+            cat.track_radio("x")
+
+    def test_artist_radio_starts_with_the_artist_then_alternates_with_similar_artists(self):
+        tops = {7: [70, 71, 72, 73, 74, 75], 8: [80, 81, 82], 9: [90, 91], 10: [100]}
+        answers = {"artist/getSimilarArtists": {"artists": {"items": [{"id": 8, "name": "B8"}, {"id": 9, "name": "B9"}, {"id": 10, "name": "B10"}, {"id": 7, "name": "Himself"}]}},
+                   "artist/page": lambda url, body: (lambda i: page(i, "Lead" if i == 7 else "B%d" % i, tops[i]))(int(url.split("artist_id=")[1].split("&")[0]))}
+        cat, _, _ = self.catalog(answers)
+        r = cat.artist_radio(7, rng=random.Random(3))
+        self.assertEqual(r["artist"], "Lead")
+        self.assertEqual(r["similar"], ["B8", "B9", "B10"])                            # himself is not his own neighbour
+        ids = [t["id"] for t in r["items"]]
+        self.assertTrue(70 <= ids[0] <= 75)                                           # his own track first
+        self.assertEqual(len(ids), len(set(ids)))
+        self.assertEqual(len([i for i in ids if 70 <= i <= 75]), 5)                   # RADIO_OWN
+        self.assertEqual(len([i for i in ids if i >= 80]), 5)                         # 2 + 2 + 1 of the three neighbours
+        self.assertEqual(cat.artist_radio(7, own=2, rng=random.Random(3))["items"].__len__(), 2 + 5)
+
+    def test_artist_radio_without_qobuz_neighbours_uses_our_graph_by_search(self):
+        answers = {"artist/getSimilarArtists": {"artists": {"items": []}},
+                   "catalog/search": lambda url, body: {"artists": {"items": [{"id": 8, "name": "The Close Band"}, {"id": 9, "name": "Close Band Tribute"}]}} if "close" in url.lower() else {"artists": {"items": []}},
+                   "artist/page": lambda url, body: (lambda i: page(i, "Lead" if i == 7 else "Close", [i * 10, i * 10 + 1]))(int(url.split("artist_id=")[1].split("&")[0]))}
+        cat, fake, _ = self.catalog(answers)
+        asked = []
+        r = cat.artist_radio(7, extra=lambda name: asked.append(name) or ["close band", "unknown one"], same=lambda a, b: a.casefold().replace("the ", "") == b.casefold(),
+                             rng=random.Random(1))
+        self.assertEqual(asked, ["Lead"])
+        self.assertEqual(r["similar"], [])                                            # nothing learnt back from our own graph
+        self.assertTrue({80, 81} & {t["id"] for t in r["items"]})
+        self.assertFalse({90, 91} & {t["id"] for t in r["items"]})                    # only the exact match was kept
+        self.assertEqual([b[0] for b in fake.bodies].count("catalog/search"), 2)
+
+    def test_radio_calls_are_read_only_and_never_ask_for_a_stream(self):
+        answers = {"track/get": raw_track(99), "dynamic/suggest": {"tracks": {"items": [raw_track(11)]}},
+                   "artist/getSimilarArtists": {"artists": {"items": []}}, "artist/page": page(599, "Band 99", [1, 2, 3, 4, 5])}
+        cat, fake, _ = self.catalog(answers)
+        cat.track_radio(99)
+        cat.artist_radio(599)
+        self.assertFalse([m for m, _, _ in fake.bodies if "getFileUrl" in m or "favorite" in m or "create" in m])
+        self.assertTrue(all("request_sig" not in u for u, _ in fake.calls))
 
 
 if __name__ == "__main__":

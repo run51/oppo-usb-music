@@ -7621,6 +7621,7 @@ class PiPlayer:
         self.started_at = 0.0
         self.tidal = {}                       # URL token -> (TidalQueue, position)
         self.qobuz = {}                       # URL token -> (QobuzQueue, position)
+        self.qobuz_recent = collections.deque(maxlen=400)   # ids of the Qobuz tracks queued lately: the endless play does not repeat them
         self.radio = {}                       # stream address -> station (RadioDirectory)
         self.started_radio_at = 0.0
         self.kbps, self.measuring = {}, set()  # stream address -> bitrate measured on it (kbit/s)
@@ -8464,6 +8465,7 @@ class PiPlayer:
             token = uuid.uuid4().hex
             self.qobuz[token] = (q, pos)
             uris.append("%s/pi/qobuz/%s.flac" % (DLNA_BASE, token))
+        self.qobuz_recent.extend(str(t["id"]) for t in q.tracks)
         return uris
 
     def qobuz_of(self, uri):
@@ -8497,6 +8499,8 @@ class PiPlayer:
         log("Pi: Qobuz %s, %d track(s) from %d" % (q.key, len(uris), start + 1))
         self.prefetch_qobuz(q, start)
         self.refresh()
+        if kind in ("track_radio", "artist_radio"):
+            self.set_endless(True)                # a radio goes on when its tracks are played (Roon-style, as the library's radios)
         return {"ok": True, "mode": "pi", "start": start}
 
     def add_qobuz(self, body):
@@ -8943,19 +8947,42 @@ class PiPlayer:
                 return
             if index < count - 1:             # more tracks still queued: nothing to do yet
                 return
-            if (song.get("file") or "").startswith(("http://", "https://")) and not self.tidal_of(song.get("file")):
+            got, qgot = self.tidal_of(song.get("file")), self.qobuz_of(song.get("file"))
+            if (song.get("file") or "").startswith(("http://", "https://")) and not (got or qgot):
                 return                        # a radio station: nothing to extend
-            got = self.tidal_of(song.get("file"))
-            artist = of_artist or (got[0].tracks[got[1]].get("artist") if got else None) or song.get("AlbumArtist") or song.get("Artist") or ""
+            artist = (of_artist or (got[0].tracks[got[1]].get("artist") if got else None)
+                      or (qgot[0].tracks[qgot[1]].get("artist") if qgot else None) or song.get("AlbumArtist") or song.get("Artist") or "")
             items = self.mpd.objects(self.mpd.command("playlistinfo"), starts=("file",))
             queued_files, queued = {it.get("file") for it in items}, set()
+            qqueued, qtitles, last_qobuz, in_tidal = set(self.qobuz_recent), set(), None, False
             for it in items:
                 g = self.tidal_of(it.get("file"))
                 if g:
                     queued.add(str(g[0].tracks[g[1]]["id"]))
+                    in_tidal = True
+                qg = self.qobuz_of(it.get("file"))
+                if qg:
+                    tr = qg[0].tracks[qg[1]]
+                    qqueued.add(str(tr["id"]))
+                    qtitles.add(qobuz.QobuzCatalog.title_key(tr))
+                    last_qobuz = str(tr["id"])
+            # the streaming service that goes on is the one of the queue: Qobuz when the track playing is one (or, a round of
+            # library tracks having been added since, when the queue holds Qobuz and no Tidal), else Tidal as before
+            via_qobuz = bool(qobuz and QOBUZ_SESSION and QOBUZ_SESSION.connected and not got
+                             and (qgot or (last_qobuz and not in_tidal)))
             ids = []
-            tidal_on = TIDAL_ENABLED and TIDAL.status().get("connected")
-            if tidal_on:
+            tidal_on = not via_qobuz and TIDAL_ENABLED and TIDAL.status().get("connected")
+            if via_qobuz:
+                seed = str(qgot[0].tracks[qgot[1]]["id"]) if qgot else last_qobuz
+                if seed:
+                    qqueued.add(seed)
+                    radio = QOBUZ_CATALOG.track_radio(seed, qqueued, qtitles).get("items") or []
+                    names = collections.Counter(tr.get("artist") for tr in radio if tr.get("artist"))
+                    if artist and names:      # what Qobuz answers is kept: the graph works without Qobuz later
+                        SimGraph.learn(artist, [(n, min(3, c)) for n, c in names.items()])
+                        SimGraph.save()
+                    ids = [str(tr["id"]) for tr in radio]
+            elif tidal_on:
                 seed = self.tidal_seed(song)
                 if seed:
                     queued.add(seed)
@@ -8971,17 +8998,20 @@ class PiPlayer:
                             seen.add(tid)
                             ids.append(tid)
             if self.radio_mix == "library":
-                ids = []                      # Tidal's answer still taught the graph above
+                ids = []                      # the service's answer still taught the graph above
             local, learnt = self._local_picks(artist, queued_files, self.RADIO_ADD) if artist else ([], 0)
             n_local = min(len(local), self.RADIO_ADD if not ids else self.RADIO_MIXES.get(self.radio_mix, 5))
             local, ids = local[:n_local], ids[:self.RADIO_ADD - n_local]
             if local:
                 self.mpd.commands([("add", u) for u in local])
             if ids:
-                self.add_tidal({"tidal": {"kind": "tracks", "ids": ids}})
+                if via_qobuz:
+                    self.add_qobuz({"qobuz": {"kind": "tracks", "ids": ids}})
+                else:
+                    self.add_tidal({"tidal": {"kind": "tracks", "ids": ids}})
             if local or ids:
-                log("Pi: endless radio after %s: %d library track(s) (%d similar artist(s) known), %d from Tidal"
-                    % (artist or "?", len(local), learnt, len(ids)))
+                log("Pi: endless radio after %s: %d library track(s) (%d similar artist(s) known), %d from %s"
+                    % (artist or "?", len(local), learnt, len(ids), "Qobuz" if via_qobuz else "Tidal"))
         except Exception as ex:               # noqa: BLE001 - the radio is a convenience
             log("Pi: endless radio failed:", repr(ex))
         finally:
@@ -12783,7 +12813,8 @@ class QobuzQueue(TidalQueue):
 
 class QobuzPlayer:
     """Qobuz for the USB player (PiPlayer: POST /api/qobuz/play, the play queue): same role as TidalPlayer, with a
-    direct-URL fetch (QobuzTrackFile) instead of Tidal's DASH segments, and no mixes / track radio (Qobuz has none)."""
+    direct-URL fetch (QobuzTrackFile) instead of Tidal's DASH segments. Qobuz has no mixes and no radio of its own: the
+    radios (kinds track_radio, artist_radio) are built by QobuzCatalog from dynamic/suggest and the similar artists."""
     MAX_TRACKS, MAX_REFUSED = 500, 8
 
     def __init__(self, catalog, client, cache):
@@ -12812,6 +12843,25 @@ class QobuzPlayer:
             p = self.catalog.playlist(ident)
             return ("playlist:" + str(p["id"]), queue_folder("o", "playlist:" + str(p["id"])), p["title"], p.get("creator") or "",
                     None, [self.entry(t) for t in p["items"] if t.get("available")][:self.MAX_TRACKS])
+        if kind in ("track_radio", "artist_radio"):
+            if not ident.isdigit():
+                raise ValueError("bad_id")
+            if kind == "track_radio":
+                items = self.catalog.track_radio(ident)["items"]
+                seed = self.catalog.track(ident)                       # kept by the radio's own request: no second one
+                items = ([seed] if self.catalog.playable(seed) else []) + items
+                title, who = seed.get("title") or "", seed.get("artist") or ""
+            else:
+                got = self.catalog.artist_radio(ident, extra=lambda name: [k for k, _ in SimGraph.similar(name, 12)],
+                                                same=lambda a, b: sim_key(a) == sim_key(b))
+                if got["similar"]:                                      # Qobuz's own similar artists teach the graph
+                    SimGraph.learn(got["artist"], [(n, 2.0) for n in got["similar"]])
+                    SimGraph.save()
+                items, title, who = got["items"], got["artist"], got["artist"]
+            if not items:
+                raise RuntimeError("qobuz_empty")
+            key = "radio:%s:%s:%s" % (kind, ident, short_id(",".join(str(t["id"]) for t in items)))
+            return (key, queue_folder("o", key), "Radio · " + title, who, None, [self.entry(t) for t in items][:self.MAX_TRACKS])
         if kind in ("track", "tracks"):
             ids = [str(x) for x in ([ident] if kind == "track" else ids if isinstance(ids, list) else [])][:self.MAX_TRACKS]
             if not ids or not all(x.isdigit() for x in ids):
@@ -21101,7 +21151,8 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/api/pi/radio-mix":
             if not PI:
                 return self.send_json({"error": "pi_not_set"}, 409)
-            return self.send_json({"mix": PI.radio_mix, "tidal": bool(TIDAL_ENABLED and TIDAL.status().get("connected"))})
+            return self.send_json({"mix": PI.radio_mix, "tidal": bool(TIDAL_ENABLED and TIDAL.status().get("connected")),
+                                   "qobuz": bool(QOBUZ_SESSION and QOBUZ_SESSION.connected)})
         if url.path == "/api/pi/similar":         # the learned similarity graph: its size, and the artists like ?artist=
             name = (q.get("artist") or [""])[0]
             out = SimGraph.stats()

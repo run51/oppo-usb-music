@@ -29,6 +29,7 @@ TRACK = {"id": 1001, "title": "Opening", "artist": "The Quiet Meridian", "album"
 PNG = bytes.fromhex("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360f8cfc0f01f0005000201a5f645a60000000049454e44ae426082")
 ST = {"connected": False}
 CALLS = []
+PLAYS = []
 
 
 def answer(path, query):
@@ -88,6 +89,7 @@ class H(P.H):
             ST.clear(); ST.update(connected=False)
             return self._json(200, dict(ST))
         if self.path == "/api/qobuz/play":
+            PLAYS.append(body)
             return self._json(200, {"ok": True, "mode": "pi", "start": 0})
         self._json(404, {"error": "not_found"})
 
@@ -158,6 +160,34 @@ BODY_ON = r"""
       out.connectedSettings = text('#s-qb-state');
 """
 
+BODY_RADIO = r"""
+      await wait(800);
+      var acts = function () { return qa('.sheet .sheet-it').map(function (b) { return b.getAttribute('data-act'); }); };
+      // the artist page: a radio button, and a radio in the menu of each top track
+      location.hash = '#/qobuz/artist/42'; await wait(900);
+      out.artistRadioBtn = text('#qb-artist-radio');
+      q('#qb-artist-radio').click(); await wait(400);
+      out.rowMore = qa('#main .lrow .row-more').length;
+      q('#main .lrow .row-more').click(); await wait(300);
+      out.trackMenu = acts(); out.sheetTitle = text('.sheet .sheet-head .t1');
+      q('.sheet-it[data-act="radio"]').click(); await wait(400);
+      out.sheetClosed = !q('.sheet');
+      // the album page: the rows' menu offers the radio of the track too; a preview-only track has none
+      location.hash = '#/qobuz/album/abc123'; await wait(900);
+      out.albumMores = qa('.trow .row-more').length;
+      qa('.trow .row-more')[0].click(); await wait(300);
+      out.albumMenu = acts();
+      q('.sheet-it[data-act="radio"]').click(); await wait(400);
+      qa('.trow .row-more')[1].click(); await wait(300);
+      out.previewMenu = acts();
+      var go = q('.sheet-it[data-act="artist"]'); out.hasGoArtist = !!go;
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); await wait(200);
+      // the search results' tracks
+      location.hash = '#/qobuz/search'; await wait(600);
+      var inp = q('#qb-q'); inp.value = 'quiet'; inp.dispatchEvent(new Event('input', { bubbles: true })); await wait(1200);
+      out.searchTrackMores = qa('#main .lrow .row-more').length;
+"""
+
 BODY_AWAY = r"""
       await wait(800);
       out.tabs = qa('#tabbar a').map(function (a) { return a.getAttribute('data-nav'); });
@@ -181,6 +211,10 @@ class QobuzPage(unittest.TestCase):
         cls.on = P.run(cls.httpd, BODY_ON, width=420, ua=P.WEB_UA, lang="en")
         cls.on_calls = list(CALLS)
         cls.on_fr = P.run(cls.httpd, "await wait(800); location.hash = '#/qobuz'; await wait(900); out.rows = qa('#main .sec .sec-h h2').map(function (n) { return n.textContent; }); out.tab = text('#tabbar a[data-nav=\"qobuz\"]');", width=420, ua=P.WEB_UA, lang="fr")
+        del PLAYS[:]
+        cls.radio = P.run(cls.httpd, BODY_RADIO, width=420, ua=P.WEB_UA, lang="en")
+        cls.radio_plays = list(PLAYS)
+        cls.radio_fr = P.run(cls.httpd, "await wait(800); location.hash = '#/qobuz/artist/42'; await wait(900); out.btn = text('#qb-artist-radio'); q('#main .lrow .row-more').click(); await wait(300); out.item = text('.sheet-it[data-act=\"radio\"]');", width=420, ua=P.WEB_UA, lang="fr")
         del CALLS[:]
         cls.away = P.run(cls.httpd, BODY_AWAY, ua=P.APP_UA, query="")
         cls.away_calls = list(CALLS)
@@ -190,7 +224,7 @@ class QobuzPage(unittest.TestCase):
         cls.httpd.shutdown()
 
     def test_no_script_error(self):
-        for r in (self.off, self.on, self.on_fr, self.away):
+        for r in (self.off, self.on, self.on_fr, self.radio, self.radio_fr, self.away):
             self.assertNotIn("error", r)
 
     def test_no_tab_when_not_connected(self):
@@ -243,7 +277,22 @@ class QobuzPage(unittest.TestCase):
         self.assertTrue(o["badId"])
         self.assertIn("Test Listener", o["connectedSettings"])
 
+    def test_radios_of_an_artist_and_of_a_track(self):
+        o = self.radio
+        self.assertEqual(o["artistRadioBtn"], "Radio from this artist")
+        self.assertEqual(o["rowMore"], 1)
+        self.assertEqual(o["trackMenu"], ["radio", "album"])                      # not "artist": that is this very page
+        self.assertEqual(o["sheetTitle"], "Opening")
+        self.assertTrue(o["sheetClosed"])
+        self.assertEqual(o["albumMores"], 2)
+        self.assertEqual(o["albumMenu"], ["radio", "artist"])                     # not "album": that is this very page
+        self.assertEqual(o["previewMenu"], ["artist"])                            # a 30 s extract cannot start a radio
+        self.assertEqual(o["searchTrackMores"], 1)
+        self.assertEqual(self.radio_plays, [{"kind": "artist_radio", "id": "42"}, {"kind": "track_radio", "id": "1001"}, {"kind": "track_radio", "id": "1001"}])
+
     def test_french(self):
+        self.assertEqual(self.radio_fr["btn"], "Radio à partir de cet artiste")
+        self.assertEqual(self.radio_fr["item"], "Radio à partir de ce titre")
         self.assertEqual(self.on_fr["rows"], ["Album de la semaine", "Qobuzissime", "Nouveautés"])
         self.assertEqual(self.on_fr["tab"], "Qobuz")
 

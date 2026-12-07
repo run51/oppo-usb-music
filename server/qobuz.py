@@ -16,6 +16,7 @@ An explicit test of track/getFileUrl is added below, behind its own function, ca
 import hashlib
 import json
 import os
+import random
 import re
 import threading
 import time
@@ -47,9 +48,10 @@ def quality_of(item):
     if not isinstance(item, dict):
         return "lossless"
     bits = item.get("maximum_bit_depth") or 16
-    if item.get("hires_streamable") or (item.get("hires") and bits >= 24):
+    rights = item.get("rights") if isinstance(item.get("rights"), dict) else {}      # artist/page's tracks: flags under "rights"
+    if item.get("hires_streamable") or rights.get("hires_streamable") or (item.get("hires") and bits >= 24):
         return "hires"
-    if item.get("streamable") is False and not item.get("previewable"):
+    if item.get("streamable", rights.get("streamable")) is False and not (item.get("previewable") or rights.get("previewable")):
         return "high"
     return "lossless"
 
@@ -182,18 +184,29 @@ def album_json(a):
     return out
 
 
+def _name(x):
+    """A name that is a string (most answers) or {"display": ...} (artist/page's)."""
+    x = x.get("name") if isinstance(x, dict) else x
+    if isinstance(x, dict):
+        x = x.get("display")
+    return str(x) if x else ""
+
+
 def track_json(t):
-    ar = t.get("performer") or {}
+    rights = t.get("rights") if isinstance(t.get("rights"), dict) else {}
+    ar = t.get("performer") or t.get("artist") or {}
     al = t.get("album") or {}
     ar = ar or al.get("artist") or {}
+    streamable = t.get("streamable", rights.get("streamable", True))
+    previewable = t.get("previewable", rights.get("previewable"))
     title = t.get("title") or ""
     if t.get("version") and t["version"].casefold() not in title.casefold():
         title += " (%s)" % t["version"]
-    return {"id": t.get("id"), "title": title, "artist": ar.get("name") or "", "artistId": ar.get("id"),
+    return {"id": t.get("id"), "title": title, "artist": _name(ar), "artistId": ar.get("id"),
             "album": al.get("title") or "", "albumId": str(al["id"]) if al.get("id") is not None else None,
             "duration": t.get("duration"), "quality": quality_of(t), "explicit": bool(t.get("parental_warning")),
-            "available": bool(t.get("streamable", True)) or bool(t.get("previewable")),
-            "preview": bool(t.get("previewable")) and not t.get("streamable", True),
+            "available": bool(streamable) or bool(previewable),
+            "preview": bool(previewable) and not streamable,
             "cover": cover_path(image_of(al), 160)}
 
 
@@ -211,7 +224,7 @@ def credits_of(t):
 
 
 def artist_json(ar):
-    return {"id": ar.get("id"), "name": ar.get("name") or "", "picture": cover_path(image_of(ar), 320)}
+    return {"id": ar.get("id"), "name": _name(ar), "picture": cover_path(image_of(ar), 320)}
 
 
 def playlist_json(p):
@@ -321,7 +334,11 @@ class QobuzClient:
     def paused_for(self):
         return max(0, int(self.paused_until - self.clock()))
 
-    def get(self, method, params=None, signed=False, auth=True):
+    def post(self, method, body, auth=True):
+        """POST a JSON body (dynamic/suggest: a read, the answer is a list of tracks)."""
+        return self.get(method, None, auth=auth, body=body)
+
+    def get(self, method, params=None, signed=False, auth=True, body=None):
         s = self.session.load()
         if not s.get("app_id") or (auth and not s.get("token")):
             raise QobuzError("qobuz_not_connected", 401)
@@ -338,6 +355,9 @@ class QobuzClient:
             params["request_ts"], params["request_sig"] = ts, request_sig(method, params, ts, s["secret"])
         url = API_BASE + method + "?" + urllib.parse.urlencode(params)
         headers = {"X-App-Id": s["app_id"], "Accept": "application/json", "User-Agent": "OPPO-USB-Music"}
+        data = None
+        if body is not None:
+            data, headers["Content-Type"] = json.dumps(body).encode(), "application/json"
         if auth and s.get("token"):
             headers["X-User-Auth-Token"] = s["token"]
         with self.lock:                                  # one request at a time, spaced
@@ -345,7 +365,7 @@ class QobuzClient:
             if wait > 0:
                 self.sleep(wait)
             try:
-                resp = self.opener(urllib.request.Request(url, headers=headers), 20)
+                resp = self.opener(urllib.request.Request(url, data=data, headers=headers), 20)
                 body = resp.read()
             except urllib.error.HTTPError as ex:
                 self.last = self.clock()
@@ -387,6 +407,7 @@ class QobuzCatalog:
     def __init__(self, client, clock=time.time):
         self.client, self.clock = client, clock
         self.cache, self.lock = {}, threading.RLock()
+        self.suggest_at = -1e9
 
     def cached(self, key, ttl, build):
         with self.lock:
@@ -469,6 +490,145 @@ class QobuzCatalog:
         """One track by id (track/get): used to build a play queue of loose tracks, as the Tidal tab's `track` does."""
         track_id = str(int(track_id))
         return self.cached("track:" + track_id, self.PAGE_TTL, lambda: track_json(self.client.get("track/get", {"track_id": track_id})))
+
+    # ------------------------------------------------------------------ radios
+    # Qobuz has no radio of its own. What exists (checked against a real account, see notes/qobuz-radio.md):
+    #   dynamic/suggest (POST)         tracks "like" a seed track: up to 30, full track objects (no 'limit' above 30); the answer is
+    #                                  kept per account for a short while whatever the seed is, so it is asked once a minute at most
+    #   artist/getSimilarArtists       the similar artists of an artist (id, name, albums_count), up to the 'total' asked for
+    #   artist/page                    the artist's top tracks (and 5 similar artists)
+    # (track/getRadio, artist/getRadio, artist/get?extra=similarArtists answer 400.) A radio is a list of track dicts shaped
+    # like track_json's; only tracks that can be streamed are kept (no previews, no unavailable tracks), each once.
+    SUGGEST_MAX, SUGGEST_GAP = 30, 60.0
+    RADIO_SIMILAR, RADIO_PER_ARTIST, RADIO_OWN = 6, 2, 5
+
+    @staticmethod
+    def playable(tj):
+        return bool(tj.get("available")) and not tj.get("preview") and tj.get("id") is not None
+
+    @staticmethod
+    def title_key(tj):
+        """The artist and title of a track without its brackets and punctuation: a remaster is the same song."""
+        text = re.sub(r"[(\[][^)\]]*[)\]]", " ", "%s %s" % (tj.get("artist") or "", tj.get("title") or ""))
+        return re.sub(r"[\W_]+", " ", text.casefold()).strip()
+
+    def _unique(self, tracks, skip_ids=(), skip_titles=()):
+        """The playable tracks of the list, each song once, without the ids and songs to skip."""
+        ids, titles, out = {str(i) for i in skip_ids}, set(skip_titles), []
+        for tj in tracks:
+            key = self.title_key(tj)
+            if not self.playable(tj) or str(tj["id"]) in ids or key in titles:
+                continue
+            ids.add(str(tj["id"]))
+            titles.add(key)
+            out.append(tj)
+        return out
+
+    def remember(self, tracks):
+        """The tracks' JSON kept as `track(id)`'s answer: a queue of radio tracks needs no request per track."""
+        for tj in tracks:
+            if tj.get("id") is not None:
+                with self.lock:
+                    self.cache["track:%s" % tj["id"]] = (self.clock() + self.PAGE_TTL, tj)
+
+    def similar_artists(self, artist_id, limit=20):
+        """[{id, name, picture}] Qobuz gives as like this artist (artist/getSimilarArtists)."""
+        artist_id = str(int(artist_id))
+        def build():
+            raw = self.client.get("artist/getSimilarArtists", {"artist_id": artist_id, "limit": limit})
+            return [artist_json(a) for a in (((raw.get("artists") or {}).get("items")) or []) if isinstance(a, dict) and a.get("id")]
+        return self.cached("similar:%s:%d" % (artist_id, limit), self.PAGE_TTL, build)
+
+    def _seed(self, track_id):
+        """What dynamic/suggest wants of a seed track: its ids of track, artist, genre and label (track/get)."""
+        def build():
+            raw = self.client.get("track/get", {"track_id": track_id})
+            al = raw.get("album") or {}
+            who = raw.get("performer") or al.get("artist") or {}
+            self.remember([track_json(raw)])
+            return {"track_id": int(track_id), "artist_id": who.get("id"), "genre_id": (al.get("genre") or {}).get("id"),
+                    "label_id": (al.get("label") or {}).get("id")}
+        return self.cached("seed:" + track_id, self.PAGE_TTL, build)
+
+    def track_radio(self, track_id, skip_ids=(), skip_titles=()):
+        """{"items": [track JSON]}: Qobuz's suggestions from this track (dynamic/suggest), else, when it was asked a minute ago
+        or is empty, the top tracks of similar artists. The seed itself is not in it."""
+        track_id = str(int(track_id))
+        def build():
+            seed, items = self._seed(track_id), []
+            with self.lock:
+                free = self.clock() - self.suggest_at >= self.SUGGEST_GAP
+                if free:
+                    self.suggest_at = self.clock()
+            if free:
+                try:
+                    raw = self.client.post("dynamic/suggest", {"limit": self.SUGGEST_MAX, "listened_tracks_ids": [int(track_id)],
+                                                               "track_to_analyse": [{k: v for k, v in seed.items() if v is not None}]})
+                    items = [track_json(t) for t in (((raw.get("tracks") or {}).get("items")) or []) if isinstance(t, dict)]
+                except QobuzError as ex:
+                    if ex.code in ("qobuz_not_connected", "qobuz_login_required", "qobuz_paused"):
+                        raise
+            items = self._unique(items, {track_id})
+            if len(items) < 5 and seed.get("artist_id"):
+                items = self._unique(items + self.artist_radio(seed["artist_id"], own=2)["items"], {track_id})
+            self.remember(items)
+            return {"items": items}
+        out = self.cached("trackradio:" + track_id, self.FAV_TTL, build)
+        return {"items": self._unique(out["items"], skip_ids, skip_titles)} if (skip_ids or skip_titles) else out
+
+    def artist_radio(self, artist_id, own=None, rng=random, extra=None, same=None):
+        """{"artist", "similar": [names Qobuz gave], "items": [track JSON]}: the artist's top tracks, then those of similar artists, the artist's
+        first. Similar artists: Qobuz's; none known -> extra(name) gives names (our similarity graph) looked up in the
+        catalogue (same(a, b): whether two names are one artist)."""
+        artist_id = str(int(artist_id))
+        own = self.RADIO_OWN if own is None else own
+        page = self.artist(artist_id)
+        name = page.get("name") or ""
+        similar = [a for a in self.similar_artists(artist_id) if str(a["id"]) != artist_id]
+        known = [a["name"] for a in similar]                 # Qobuz's own answer (what the similarity graph may learn)
+        if not similar and extra and name:
+            same = same or (lambda a, b: str(a).casefold() == str(b).casefold())
+            for wanted in list(extra(name))[:self.RADIO_SIMILAR * 2]:
+                try:
+                    found = self.client.get("catalog/search", {"query": str(wanted)[:100], "limit": 5})
+                except QobuzError as ex:
+                    if ex.code in ("qobuz_not_connected", "qobuz_login_required", "qobuz_paused"):
+                        raise
+                    continue
+                hit = next((artist_json(a) for a in (((found.get("artists") or {}).get("items")) or [])
+                            if isinstance(a, dict) and a.get("id") and same(_name(a), wanted)), None)
+                if hit and str(hit["id"]) != artist_id and all(hit["id"] != x["id"] for x in similar):
+                    similar.append(hit)
+                if len(similar) >= self.RADIO_SIMILAR:
+                    break
+        mine = self._unique(page.get("top") or [])
+        rng.shuffle(mine)
+        mine = mine[:own]
+        theirs, seen = [], {str(t["id"]) for t in mine}
+        pool = list(similar[:self.RADIO_SIMILAR * 2])
+        rng.shuffle(pool)
+        for a in pool[:self.RADIO_SIMILAR]:
+            try:
+                top = self.artist(str(a["id"])).get("top") or []
+            except (QobuzError, ValueError) as ex:
+                if isinstance(ex, QobuzError) and ex.code in ("qobuz_not_connected", "qobuz_login_required", "qobuz_paused"):
+                    raise
+                continue
+            top = self._unique(top, seen)
+            rng.shuffle(top)
+            theirs.append(top[:self.RADIO_PER_ARTIST])
+            seen.update(str(t["id"]) for t in top[:self.RADIO_PER_ARTIST])
+        padded = [g + [None] * (self.RADIO_PER_ARTIST - len(g)) for g in theirs]
+        flat = [t for round_ in zip(*padded) for t in round_ if t]       # one of each artist, then their second ones
+        items, mine_left = mine[:1], mine[1:]
+        for i, t in enumerate(flat):                                      # the artist first, then two of theirs for one of his own
+            items.append(t)
+            if i % 2 == 1 and mine_left:
+                items.append(mine_left.pop(0))
+        items += mine_left
+        items = self._unique(items)
+        self.remember(items)
+        return {"artist": name, "similar": known, "items": items}
 
     def favorites(self, kind="albums", offset=0, limit=100):
         if kind not in ("albums", "tracks", "artists"):
