@@ -328,6 +328,9 @@ class QobuzClient:
         if self.paused_for():
             raise QobuzError("qobuz_paused", 503)
         params = {k: v for k, v in (params or {}).items() if v is not None}
+        tried_unsigned = False
+        if signed == "auto":                             # signed when a secret was given, else tried unsigned (the web player's own list calls are)
+            signed, tried_unsigned = bool(s.get("secret")), not s.get("secret")
         if signed:
             if not s.get("secret"):
                 raise QobuzError("qobuz_no_secret", 400)
@@ -359,6 +362,8 @@ class QobuzClient:
                     raise QobuzError("qobuz_login_required", 401)
                 if ex.code == 404:
                     raise QobuzError("not_found", 404)
+                if ex.code == 400 and tried_unsigned:        # an unsigned list call refused: it wants the signature, so the secret
+                    raise QobuzError("qobuz_no_secret", 400)
                 raise QobuzError("qobuz_refused", 502)
             except (urllib.error.URLError, OSError, ValueError):
                 self.last = self.clock()
@@ -466,7 +471,7 @@ class QobuzCatalog:
         offset, limit = max(0, int(offset)), max(1, min(100, int(limit)))
         shape = {"albums": album_json, "tracks": track_json, "artists": artist_json}[kind]
         def build():
-            raw = self.client.get("favorite/getUserFavorites", {"type": kind, "offset": offset, "limit": limit}, signed=True)
+            raw = self.client.get("favorite/getUserFavorites", {"type": kind, "offset": offset, "limit": limit}, signed="auto")
             node = raw.get(kind) or {}
             return {"items": [shape(x) for x in (node.get("items") or []) if isinstance(x, dict)], "total": node.get("total")}
         return self.cached("fav:%s:%d:%d" % (kind, offset, limit), self.FAV_TTL, build)
@@ -477,7 +482,7 @@ class QobuzCatalog:
         offset, limit = max(0, int(offset)), max(1, min(100, int(limit)))
         shape = album_json if kind == "albums" else track_json
         def build():
-            raw = self.client.get("purchase/getUserPurchases", {"type": kind, "offset": offset, "limit": limit}, signed=True)
+            raw = self.client.get("purchase/getUserPurchases", {"type": kind, "offset": offset, "limit": limit}, signed="auto")
             node = raw.get(kind) or {}
             return {"items": [shape(x) for x in (node.get("items") or []) if isinstance(x, dict)], "total": node.get("total")}
         return self.cached("buy:%s:%d:%d" % (kind, offset, limit), self.FAV_TTL, build)

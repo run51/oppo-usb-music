@@ -168,6 +168,20 @@ class ClientTests(unittest.TestCase):
             c.get("favorite/getUserFavorites", {"type": "albums"}, signed=True)
         self.assertEqual(cm.exception.code, "qobuz_no_secret")
 
+    def test_list_calls_try_unsigned_first_and_ask_for_the_secret_only_when_refused(self):
+        s, c, fake, _, _ = make({"favorite/getUserFavorites": {}})
+        s.save("tok-1234567890", "123456789", None)
+        c.get("favorite/getUserFavorites", {"type": "albums"}, signed="auto")
+        self.assertNotIn("request_sig=", fake.calls[-1][0])                 # no secret: unsigned
+        s.save("tok-1234567890", "123456789", "a" * 32)
+        c.get("favorite/getUserFavorites", {"type": "albums"}, signed="auto")
+        self.assertIn("request_sig=", fake.calls[-1][0])                    # a secret: signed
+        s2, c2, _, _, _ = make({"favorite/getUserFavorites": 400})
+        s2.save("tok-1234567890", "123456789", None)
+        with self.assertRaises(qobuz.QobuzError) as cm:
+            c2.get("favorite/getUserFavorites", {"type": "albums"}, signed="auto")
+        self.assertEqual(cm.exception.code, "qobuz_no_secret")
+
     def test_signature_scheme(self):
         import hashlib
         sig = qobuz.request_sig("track/getFileUrl", {"format_id": 6, "track_id": 5, "app_id": "x"}, 111, "s" * 32)
