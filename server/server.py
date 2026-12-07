@@ -20594,6 +20594,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_image(path, "public, max-age=2592000")
             if what == "home":
                 return self.send_json(QOBUZ_CATALOG.home())
+            if what == "favorite-ids":
+                return self.send_json({k: sorted(v) for k, v in QOBUZ_CATALOG.fav_ids().items()})
             if what == "search":
                 return self.send_json(QOBUZ_CATALOG.search(arg("q")))
             if what in ("album", "artist", "playlist") and ident:
@@ -20622,6 +20624,11 @@ class Handler(BaseHTTPRequestHandler):
                 QOBUZ_SESSION.clear()
                 QOBUZ_CATALOG.clear()
                 return self.send_json(qobuz_status())
+            if url.path == "/api/qobuz/favorite":
+                try:
+                    return self.send_json(QOBUZ_CATALOG.favorite(str(body.get("kind") or ""), body.get("id"), bool(body.get("on"))))
+                except ValueError as ex:
+                    return self.send_json({"error": str(ex)}, 400)
             if url.path == "/api/qobuz/secret":
                 s = QOBUZ_SESSION.load()
                 if not s.get("token"):

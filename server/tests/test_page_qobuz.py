@@ -30,6 +30,7 @@ PNG = bytes.fromhex("89504e470d0a1a0a0000000d49484452000000010000000108060000001
 ST = {"connected": False}
 CALLS = []
 PLAYS = []
+FAVS = []
 TR2 = dict(TRACK, id=1002, title="Second", n=2, artistId=42)
 NOWST = {}      # a Qobuz album playing, when set: what /api/status answers
 
@@ -47,6 +48,8 @@ def answer(path, query):
         return DETAIL
     if path == "/api/qobuz/artist/42":
         return {"id": 42, "name": "The Quiet Meridian", "picture": None, "bio": "A band.", "top": [TRACK], "similar": [{"id": 43, "name": "Other Band", "picture": None}]}
+    if path == "/api/qobuz/favorite-ids":
+        return {"album": ["abc123"], "track": [], "artist": []}
     if path == "/api/qobuz/favorites":
         return {"items": [ALB, CD], "total": 2}
     if path == "/api/qobuz/purchases":
@@ -96,6 +99,9 @@ class H(P.H):
         if self.path == "/api/qobuz/logout":
             ST.clear(); ST.update(connected=False)
             return self._json(200, dict(ST))
+        if self.path == "/api/qobuz/favorite":
+            FAVS.append(body)
+            return self._json(200, {"ok": True, "kind": body["kind"], "id": body["id"], "favorite": bool(body["on"])})
         if self.path == "/api/qobuz/play":
             PLAYS.append(body)
             return self._json(200, {"ok": True, "mode": "pi", "start": 0})
@@ -153,6 +159,15 @@ BODY_MENUS = r"""
       var card = q('#main a.acard');
       card.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 20 })); await wait(500);
       out.cardMenu = acts();
+      q('.sheet-it[data-act="fav"]') && q('.sheet-it[data-act="fav"]').click(); await wait(500);
+      location.hash = '#/qobuz/album/abc123'; await wait(1000);
+      var h = q('[data-qbfav="album:abc123"]');
+      out.heartBefore = h.getAttribute('aria-pressed');
+      h.click(); await wait(600);
+      out.heartAfter = h.getAttribute('aria-pressed');
+      location.hash = '#/qobuz/artist/42'; await wait(1000);
+      var ah = q('[data-qbfav="artist:42"]');
+      out.artistHeart = ah ? ah.getAttribute('aria-pressed') : null;
 """
 
 BODY_NOW = r"""
@@ -263,9 +278,10 @@ class QobuzPage(unittest.TestCase):
         cls.radio = P.run(cls.httpd, BODY_RADIO, width=420, ua=P.WEB_UA, lang="en")
         cls.radio_plays = list(PLAYS)
         cls.radio_fr = P.run(cls.httpd, "await wait(800); location.hash = '#/qobuz/artist/42'; await wait(900); out.btn = text('#qb-artist-radio'); q('#main .lrow .row-more').click(); await wait(300); out.item = text('.sheet-it[data-act=\"radio\"]');", width=420, ua=P.WEB_UA, lang="fr")
-        del CALLS[:]
+        del CALLS[:]; del FAVS[:]
         cls.menus = P.run(cls.httpd, BODY_MENUS, width=420, ua=P.WEB_UA, lang="en")
         cls.menu_calls = list(CALLS)
+        cls.favs = list(FAVS)
         cls.search = P.run(cls.httpd, BODY_SEARCH, width=420, ua=P.WEB_UA, lang="en")
         NOWST.update(reachable=True, state="PLAY", track=1, tracks=2, title="Opening", elapsed=10, remaining=190, duration=200, source="pi", player="pi",
                      signal="FLAC 24/96 · Qobuz", album={"id": "oabc123", "title": "Harbour Lights", "artist": "The Quiet Meridian", "cover": COVER},
@@ -342,12 +358,12 @@ class QobuzPage(unittest.TestCase):
         o = self.radio
         self.assertEqual(o["artistRadioBtn"], "Radio from this artist")
         self.assertEqual(o["rowMore"], 1)
-        self.assertEqual(o["trackMenu"], ["play", "next", "end", "radio", "album"])                      # not "artist": that is this very page
+        self.assertEqual(o["trackMenu"], ["play", "next", "end", "radio", "fav", "album"])                      # not "artist": that is this very page
         self.assertEqual(o["sheetTitle"], "Opening")
         self.assertTrue(o["sheetClosed"])
         self.assertEqual(o["albumMores"], 2)
-        self.assertEqual(o["albumMenu"], ["play", "next", "end", "radio", "artist"])                     # not "album": that is this very page
-        self.assertEqual(o["previewMenu"], ["artist"])                            # a 30 s extract cannot start a radio
+        self.assertEqual(o["albumMenu"], ["play", "next", "end", "radio", "fav", "artist"])                     # not "album": that is this very page
+        self.assertEqual(o["previewMenu"], ["fav", "artist"])                            # a 30 s extract cannot start a radio
         self.assertEqual(o["searchTrackMores"], 1)
         self.assertEqual(self.radio_plays, [{"kind": "artist_radio", "id": "42"}, {"kind": "track_radio", "id": "1001"}, {"kind": "track_radio", "id": "1001"}])
 
@@ -382,6 +398,10 @@ class QobuzPage(unittest.TestCase):
         self.assertIn("radio", o["trackMenu"])
         self.assertEqual(o["cardMenu"][:3], ["play", "next", "end"])
         self.assertIn('POST /api/queue/add ["qobuz", "where"]', self.menu_calls)
+        self.assertIn("fav", o["trackMenu"])
+        self.assertIn("fav", o["cardMenu"])
+        self.assertEqual((o["heartBefore"], o["heartAfter"], o["artistHeart"]), ("false", "true", "false"))
+        self.assertEqual(self.favs, [{"kind": "album", "id": "abc123", "on": False}, {"kind": "album", "id": "abc123", "on": True}])
 
     def test_nothing_away_from_home(self):
         self.assertNotIn("qobuz", self.away["tabs"])

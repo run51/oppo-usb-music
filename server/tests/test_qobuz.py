@@ -7,6 +7,7 @@ import tempfile
 import threading
 import unittest
 import urllib.error
+import urllib.parse
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import qobuz  # noqa: E402
@@ -35,6 +36,15 @@ class FakeResp:
         return json.dumps(self.data).encode()
 
 
+def body_of(req):
+    """The request's body: JSON, or the fields of a form (a dict of strings)."""
+    if not req.data:
+        return None
+    if dict(req.header_items()).get("Content-type") == "application/x-www-form-urlencoded":
+        return {k: v[0] for k, v in urllib.parse.parse_qs(req.data.decode()).items()}
+    return json.loads(req.data)
+
+
 class Fake:
     """An opener: answers by method name, records the requests (url, headers)."""
     def __init__(self, answers):
@@ -43,10 +53,10 @@ class Fake:
     def __call__(self, req, timeout):
         self.calls.append((req.full_url, dict(req.header_items())))
         method = req.full_url.split("/0.2/")[1].split("?")[0]
-        self.bodies.append((method, json.loads(req.data) if req.data else None, req.get_method()))
+        self.bodies.append((method, body_of(req), req.get_method()))
         a = self.answers[method]
         if callable(a):                                   # by the request: a(url, body)
-            a = a(req.full_url, json.loads(req.data) if req.data else None)
+            a = a(req.full_url, body_of(req))
         if isinstance(a, int):
             raise urllib.error.HTTPError(req.full_url, a, "x", {}, io.BytesIO(b""))
         return FakeResp(a)
@@ -288,6 +298,25 @@ class CatalogTests(unittest.TestCase):
                 cat.album(bad)
         with self.assertRaises(ValueError):
             cat.artist("x")
+
+    def test_favourite_ids_and_changes(self):
+        cat, fake = self.catalog({"favorite/getUserFavoriteIds": {"albums": ["abc123", "x9"], "tracks": [1001], "artists": [{"id": 42}]},
+                                  "favorite/create": {"status": "success"}, "favorite/delete": {"status": "success"},
+                                  "favorite/getUserFavorites": {"albums": {"items": [ALBUM], "total": 1}}})
+        ids = cat.fav_ids()
+        self.assertEqual(ids, {"album": {"abc123", "x9"}, "track": {"1001"}, "artist": {"42"}})
+        cat.favorites("albums")
+        self.assertEqual(cat.favorite("album", "abc123", False), {"ok": True, "kind": "album", "id": "abc123", "favorite": False})
+        self.assertEqual(cat.favorite("track", 1001, True)["favorite"], True)
+        posts = [(m, b, v) for m, b, v in fake.bodies if m.startswith("favorite/") and v == "POST"]
+        self.assertEqual(posts, [("favorite/delete", {"album_ids": "abc123"}, "POST"), ("favorite/create", {"track_ids": "1001"}, "POST")])
+        self.assertTrue(all("request_sig" not in u for u, _ in fake.calls if "favorite/create" in u or "favorite/delete" in u))
+        n = len(fake.calls)
+        cat.fav_ids(); cat.favorites("albums")
+        self.assertEqual(len(fake.calls), n + 2)          # the caches were dropped by the change
+        for kind, ident in (("playlist", "1"), ("album", "../x"), ("track", "abc"), ("artist", "")):
+            with self.assertRaises(ValueError):
+                cat.favorite(kind, ident, True)
 
     def test_favourites_and_purchases_are_signed_and_bounded(self):
         cat, fake = self.catalog({"favorite/getUserFavorites": {"albums": {"items": [ALBUM], "total": 1}},

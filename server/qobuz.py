@@ -338,7 +338,11 @@ class QobuzClient:
         """POST a JSON body (dynamic/suggest: a read, the answer is a list of tracks)."""
         return self.get(method, None, auth=auth, body=body)
 
-    def get(self, method, params=None, signed=False, auth=True, body=None):
+    def post_form(self, method, form):
+        """POST an application/x-www-form-urlencoded body, as the web player does (favorite/create, favorite/delete)."""
+        return self.get(method, None, form=form)
+
+    def get(self, method, params=None, signed=False, auth=True, body=None, form=None):
         s = self.session.load()
         if not s.get("app_id") or (auth and not s.get("token")):
             raise QobuzError("qobuz_not_connected", 401)
@@ -358,6 +362,8 @@ class QobuzClient:
         data = None
         if body is not None:
             data, headers["Content-Type"] = json.dumps(body).encode(), "application/json"
+        elif form is not None:
+            data, headers["Content-Type"] = urllib.parse.urlencode(form).encode(), "application/x-www-form-urlencoded"
         if auth and s.get("token"):
             headers["X-User-Auth-Token"] = s["token"]
         with self.lock:                                  # one request at a time, spaced
@@ -640,6 +646,34 @@ class QobuzCatalog:
             node = raw.get(kind) or {}
             return {"items": [shape(x) for x in (node.get("items") or []) if isinstance(x, dict)], "total": node.get("total")}
         return self.cached("fav:%s:%d:%d" % (kind, offset, limit), self.FAV_TTL, build)
+
+    FAV_KINDS = {"album": "albums", "track": "tracks", "artist": "artists"}
+
+    def fav_ids(self):
+        """{"album": set of ids, "track": set, "artist": set} of the favourites (strings), kept a few minutes."""
+        def build():
+            raw = self.client.get("favorite/getUserFavoriteIds", {}, signed="auto")
+            out = {}
+            for kind, plural in self.FAV_KINDS.items():
+                got = raw.get(plural + "_ids")
+                if not isinstance(got, list):
+                    got = raw.get(plural)
+                out[kind] = {str(x.get("id") if isinstance(x, dict) else x) for x in (got or [])}
+            return out
+        return self.cached("fav-ids", self.FAV_TTL, build)
+
+    def favorite(self, kind, item_id, on):
+        """Adds or removes an album, a track or an artist from the Qobuz favourites; returns {ok, kind, id, favorite}."""
+        item_id = str(item_id)
+        if kind not in self.FAV_KINDS:
+            raise ValueError("bad_kind")
+        if not (re.match(r"^[0-9A-Za-z]{1,40}$", item_id) if kind == "album" else item_id.isdigit() and len(item_id) < 20):
+            raise ValueError("bad_id")
+        self.client.post_form("favorite/create" if on else "favorite/delete", {kind + "_ids": item_id})
+        with self.lock:
+            for key in [k for k in self.cache if k.startswith(("fav:", "fav-ids", "home"))]:
+                del self.cache[key]
+        return {"ok": True, "kind": kind, "id": item_id, "favorite": bool(on)}
 
     def purchases(self, kind="albums", offset=0, limit=100):
         if kind not in ("albums", "tracks"):
