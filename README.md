@@ -27,6 +27,10 @@ path down to the OPPO's DAC, and drives the OPPO, the amplifier and the volume.
   or off in one tap; Pure Audio; the OPPO's remote.
 - **Phones**: the Android app adds lock-screen controls and the phone's **volume keys**. Optional AirPlay, Spotify
   Connect and UPnP renderers on the USB player play through the same chain.
+- **In the car, with Android Auto** (Android app): your music on the phone, never the OPPO at home. Tabs *Home*,
+  *Downloaded*, *Library* and *Radio stations*, a playback screen with the cover, progress, previous / next, a heart
+  and "Radio from this track", and voice ("Hey Google, play <artist> on OPPO USB Music"). Checked in a car on one
+  phone and one car; it needs one setting, see below.
 - **Roon**: optionally, the USB player also runs Roon Labs' Roon Bridge (downloaded from Roon at install time): it
   appears in Roon as an audio device, and what Roon plays shows up here as the source "Roon" in the signal chain.
   Add the **Roon extension** (Settings › Roon, switch it on) and the page also shows what Roon plays (title, artist,
@@ -100,6 +104,10 @@ path down to the OPPO's DAC, and drives the OPPO, the amplifier and the volume.
    [`player/README.md`](player/README.md).
 3. **The Android app** (optional): the APK comes with each release. It finds the server by itself and tells you of new
    versions.
+   - **Android Auto**: the app is not installed from the Play Store, so Android Auto hides it until you allow it. In
+     Android Auto's settings on the phone, tap *Version* about ten times (developer mode), open *Developer settings*
+     and tick **Unknown sources**. Android Auto can reset it (an update, clearing its data): tick it again if the app
+     vanishes from the car. Then reconnect the phone to the car. Details and what is covered: the CHANGELOG.
 
 **Updates**: the app checks GitHub once a day. A new version shows on the home page, in **Settings > Updates** and as
 a notification on the Android app; one button updates the app and the USB player (the Android app: a new APK to
