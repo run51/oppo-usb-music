@@ -1464,6 +1464,34 @@ body { font-feature-settings: "tnum" 1; }
 }
 @media (prefers-reduced-motion: reduce) { .side-fh { transition: none; } }
 
+/* album page: neutral light Play button, glass round buttons, glass chips and cards (as in the mock-up) */
+.a-hero .cv { border-radius: 18px; box-shadow: 0 24px 50px -20px rgba(0, 0, 0, .75), 0 0 0 1px rgba(255, 255, 255, .08); }
+.a-title { font-weight: 700; letter-spacing: -.02em; }
+.a-artist { color: var(--text); opacity: .86; font-weight: 600; }
+.a-artist:hover { opacity: 1; }
+.a-meta { color: var(--muted); font-size: 13.5px; }
+.specs .chip { height: 30px; padding: 0 12px; border-radius: 10px; background: var(--tint-2); border-color: transparent; color: var(--text); font-weight: 600; font-size: 13px;
+  -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); }
+.specs .chip.acc, .specs .chip.warn { color: var(--text); border-color: transparent; }
+.play-btn { background: var(--text); color: var(--ink); box-shadow: 0 10px 24px -12px rgba(0, 0, 0, .6); }
+.play-btn:hover { background: #fff; }
+.round { background: var(--tint-2); border-color: var(--line); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); transition: background .15s, transform .12s; }
+.round:hover { background: rgba(255, 255, 255, .18); }
+.round:active { transform: scale(var(--press)); }
+.round.on, .tool.on { color: var(--text); background: rgba(255, 255, 255, .2); }
+.tracks, .tile, .credits, .info { -webkit-backdrop-filter: blur(22px) saturate(1.5); backdrop-filter: blur(22px) saturate(1.5); }
+.tracks.card, .tracks { border-radius: 18px; }
+.trow { border-radius: 12px; }
+.trow + .trow { border-top-color: rgba(255, 255, 255, .07); }
+.trow.cur { background: rgba(255, 255, 255, .08); }
+.trow.cur .tt1 { color: var(--text); }
+.trow .tt1 { font-weight: 600; }
+.tile { border-radius: 16px; box-shadow: 0 10px 30px rgba(0, 0, 0, .18); }
+.tile .k { font: 550 12px var(--font-spec); letter-spacing: 0; text-transform: none; }
+.tile .sub { font-size: 12px; }
+.source a, .facts a, .credits a, .note-line button { color: var(--text); text-decoration: underline; text-decoration-color: rgba(255, 255, 255, .35); text-underline-offset: 3px; }
+.source a:hover, .facts a:hover, .credits a:hover { text-decoration-color: var(--text); }
+
 /* home: the library figures fold under one line */
 .libfold { margin-top: 12px; border-radius: 18px; background: var(--tint); border: 1px solid var(--line); box-shadow: 0 10px 30px rgba(0, 0, 0, .22);
   -webkit-backdrop-filter: blur(22px) saturate(1.5); backdrop-filter: blur(22px) saturate(1.5); }
