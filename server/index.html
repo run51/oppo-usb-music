@@ -4781,6 +4781,18 @@ details.su-dbg summary,
   // the receiver's sound modes that change the music (upmix, virtual, "DSP" modes): shown in orange
   var DENON_DSP = /PL2|PLII|PL IIX|NEO|NEURAL|DOLBY SURR|DSUR|MCH STEREO|MULTI CH STEREO|VIRTUAL|MATRIX|AURO|ROCK|JAZZ|CLASSIC|GAME|MONO MOVIE|ARENA|CLUB/i;
   function chainRate(hz) { return hz >= 2822400 ? 'DSD' + Math.round(hz / 44100) : hz ? tkHz(hz) : ''; }
+  function chainMhz(hz) { return (hz / 1e6).toFixed(1).replace('.', LANG === 'fr' ? ',' : '.') + ' MHz'; }
+  // The card shows only the format, the frequency and the channels under each step; the details sheet keeps every row.
+  function chainLite(f) {
+    var ch = f.ch || '', dsd = !!f.dsd;
+    var src = { v: f.src.v, s: ch }, oppo = { v: f.oppo.v, s: f.oppo.sc ? f.oppo.s : ch, sc: f.oppo.sc };
+    if (dsd && f.dsdRate) src.v = chainRate(f.dsdRate) + ' ' + chainMhz(f.dsdRate);
+    if (f.pi && f.oppoRateFallback && oppo.v === 'PCM') oppo.v = 'PCM ' + f.oppoRateFallback + ' kHz';
+    if (f.pi && dsd && oppo.v === 'DSD' && f.badge && f.badge[0] === 'ok') oppo.v = t('ch_dsd_native');
+    var out = { src: src, pi: f.pi ? { v: f.pi.v, s: ch } : null, oppo: oppo, denon: null };
+    if (f.denon) out.denon = { v: f.denon.v, s: f.denon.off || f.denon.vc ? f.denon.s : ch, vc: f.denon.vc, off: f.denon.off };
+    return out;
+  }
   function chainPort(o, playing) {
     if (!o) return ['—'];
     var what = o.codec === 'DSD' ? (o.rate ? chainRate(o.rate) : 'DSD') : (o.codec || '?') + (o.rate ? ' ' + chainRate(o.rate) + ' kHz' : '');
@@ -4790,7 +4802,7 @@ details.su-dbg summary,
   function piChainFacts(s, ctx) {
     var c = s.chain, p = c.pi, dac = c.dac, dn = s.denon, dsd = p.codec === 'DSD', playing = s.state === 'PLAY';
     var kind = ctx.kind === 'iso' ? 'ISO' : ctx.kind === 'tidal' ? 'Tidal' : ctx.kind === 'radio' ? 'Radio' : ctx.kind === 'renderer' ? (p.via || '') : t('ch_file');
-    var f = { src: {}, pi: {}, oppo: {}, denon: null, badge: null, known: true, rows: [] };
+    var f = { src: {}, pi: {}, oppo: {}, denon: null, badge: null, known: true, rows: [], ch: p.channels || '', dsd: dsd, dsdRate: dsd ? p.rate : 0, oppoRateFallback: !dsd && p.rate ? chainRate(p.rate) : '' };
     f.src.v = dsd ? chainRate(p.rate) + (p.channels ? ' ' + p.channels : '') : (p.file && p.file !== 'ISO' ? p.file : 'PCM') + ' ' + (p.bits ? p.bits + '/' : '') + chainRate(p.rate);
     f.src.s = ctx.kind === 'iso' ? 'ISO' + (ctx.dst ? ' · DST' : '') : ctx.kind === 'radio' && s.bitrate ? kind + ' · ' + t('rd_kbps', nf(s.bitrate))
       : kind + (p.channels && !dsd ? ' · ' + p.channels : '');
@@ -4821,11 +4833,11 @@ details.su-dbg summary,
     var c = s.chain, dn = s.denon, sig = String(s.signal || ''), playing = s.state === 'PLAY';
     var bits = (/(\d+)\/[\d.]+/.exec(sig) || [])[1] || '', chans = (/(\d\.\d)/.exec(sig) || [])[1] || '';
     var kind = ctx.kind === 'iso' ? 'ISO' : ctx.kind === 'tidal' ? 'Tidal' : t('ch_file');
-    var f = { src: {}, oppo: {}, denon: null, badge: null, known: false, rows: [] };
+    var f = { src: {}, oppo: {}, denon: null, badge: null, known: false, rows: [], ch: chans, dsd: false, dsdRate: 0 };
     var analog = dn && dn.connected && dn.power === 'ON' && dn.output === 'analog';
     if (c && c.decoded && c.decoded.codec) {
       var d = c.decoded, dsd = d.codec === 'DSD', o = c.hdmi2 || c.hdmi1, port = c.hdmi2 ? 'HDMI 2' : c.hdmi1 ? 'HDMI 1' : '';
-      f.known = true;
+      f.known = true; f.ch = d.channels || chans; f.dsd = dsd; f.dsdRate = dsd ? d.rate : 0;
       f.src.v = dsd ? chainRate(d.rate) + (d.channels ? ' ' + d.channels : '')
         : (ctx.fmt && ctx.fmt !== 'DSF' ? ctx.fmt : ctx.kind === 'tidal' ? 'FLAC' : d.codec) + ' ' + (bits ? bits + '/' : '') + chainRate(d.rate);
       f.src.s = ctx.kind === 'iso' ? 'ISO' + (ctx.dst ? ' · DST' : '') : dsd ? kind + (ctx.kind === 'file' ? ' DSF' : '') : kind + (d.channels ? ' · ' + d.channels : '');
@@ -4871,17 +4883,18 @@ details.su-dbg summary,
   function renderChain(s, ctx) {
     var f = chainFacts(s, ctx);
     NP.chainFacts = f;
-    var key = JSON.stringify([f.src, f.pi, f.oppo, f.denon, f.badge, f.known]);
+    var key = JSON.stringify([f.src, f.pi, f.oppo, f.denon, f.badge, f.known, f.ch]);
     if (NP.chainKey === key) return;
     NP.chainKey = key;
+    var L = chainLite(f);
     function step(icon, label, x, off) {
       return el('span', { 'class': 'chain-step' + (off ? ' off' : '') }, [el('span', { 'class': 'ic' }, [strokeSvg(CHAIN_SVG[icon])]),
         el('span', { 'class': 'lb', text: label }), el('span', { 'class': 'v' + (x.vc ? ' ' + x.vc : ''), text: x.v || '—' }),
         x.s ? el('span', { 'class': 's' + (x.sc ? ' ' + x.sc : ''), text: x.s }) : null]);
     }
-    var steps = [step('src', t('ch_source'), f.src), strokeSvg(CHAIN_SVG.arrow, 'chain-arrow')].concat(
-      f.pi ? [step('pi', t('ch_pi'), f.pi), strokeSvg(CHAIN_SVG.arrow, 'chain-arrow')] : [], [step('oppo', 'OPPO', f.oppo)]);
-    if (f.denon) steps.push(strokeSvg(CHAIN_SVG.arrow, 'chain-arrow'), step('amp', 'Denon', f.denon, f.denon.off));
+    var steps = [step('src', t('ch_source'), L.src), strokeSvg(CHAIN_SVG.arrow, 'chain-arrow')].concat(
+      L.pi ? [step('pi', t('ch_pi'), L.pi), strokeSvg(CHAIN_SVG.arrow, 'chain-arrow')] : [], [step('oppo', f.pi ? 'OPPO DAC' : 'OPPO', L.oppo)]);
+    if (L.denon) steps.push(strokeSvg(CHAIN_SVG.arrow, 'chain-arrow'), step('amp', 'Denon', L.denon, L.denon.off));
     NP.chain.replaceChildren.apply(NP.chain, [
       el('span', { 'class': 'chain-head' }, [el('span', { text: t('ch_title') }), f.badge ? el('span', { 'class': 'chain-badge ' + f.badge[0], text: f.badge[1] }) : null]),
       el('span', { 'class': 'chain-steps' }, steps),
