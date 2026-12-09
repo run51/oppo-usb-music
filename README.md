@@ -211,7 +211,7 @@ Installing the USB player from the app, and updates:
 - [tidalapi](https://github.com/tamland/python-tidal), [Radio Browser](https://www.radio-browser.info/),
   [MusicBrainz](https://musicbrainz.org/), [ListenBrainz](https://listenbrainz.org/),
   [TheAudioDB](https://www.theaudiodb.com/), [LRCLIB](https://lrclib.net/).
-- Fonts: Inter, Inter Tight, IBM Plex Mono (SIL Open Font License).
+- Fonts: Onest (the page), with Inter, Inter Tight and IBM Plex Mono kept as fallbacks (SIL Open Font License).
 
 ## Licence
 

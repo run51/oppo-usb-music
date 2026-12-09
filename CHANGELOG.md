@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **New look for the web page** (same structure and data, only the style changes): the Onest font, calmer translucent panels over the blurred cover backdrop, a floating rounded tab bar on phones and a floating side panel with a gliding hover highlight on computers, sentence-case labels instead of small capitals, the library figures folding under a *Library* line on the home page (the state is remembered), and the album page with a light Play button, glass round buttons and chips. Onest is under the SIL Open Font License (`fonts/OFL-onest.txt`).
+
 ## 1.0.32 — 2026-12-09
 
 The first final version: the "-beta" is dropped. Android Auto is checked in a car, the phone's offline mode is fixed, and several features are now checked on real hardware.
