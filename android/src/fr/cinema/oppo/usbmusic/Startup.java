@@ -129,4 +129,10 @@ final class Startup {
     static boolean reloadDue(long lastAt, long now, long minGapMs) {
         return lastAt <= 0 || now - lastAt >= minGapMs;
     }
+
+    /** At home the page comes straight from the server, so the copy that airplane mode / a lost network will show is not renewed by loading it:
+     *  while paired and in home mode it is asked for in the background (a 304 when it is current), at most once every minGapMs. */
+    static boolean pageCopyDue(boolean paired, String mode, long lastAt, long now, long minGapMs) {
+        return paired && "home".equals(mode) && reloadDue(lastAt, now, minGapMs);
+    }
 }

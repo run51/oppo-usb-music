@@ -72,6 +72,25 @@ final class RemoteProxy {
         });
     }
 
+    private static final java.util.concurrent.atomic.AtomicBoolean refreshing = new java.util.concurrent.atomic.AtomicBoolean();
+
+    /** Renews the copy of the page (If-None-Match: a 304 when it is current), in the background, single flight. Used while the page itself
+     *  is loaded from the home address: nothing else would renew the copy that the offline view shows. */
+    static void refreshPageCopy(final Context c) {
+        if (!refreshing.compareAndSet(false, true)) return;
+        final Context app = c.getApplicationContext();
+        NET.execute(() -> {
+            try {
+                String key = name("/");
+                Entry have = read(app, key);
+                Entry e = network(app, key, have != null && have.status == 200 ? have : null, "/");
+                Diag.record("page copy: " + (e == null ? "server not reached" : e.stale ? "kept" : "status " + e.status));
+            } catch (Throwable t) {
+                Diag.error("page copy", t);
+            } finally { refreshing.set(false); }
+        });
+    }
+
     /** A copy of the page itself is on the phone: the offline view can be shown. */
     static boolean hasCachedPage(Context c) {
         String key = name("/");

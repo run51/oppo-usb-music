@@ -57,6 +57,7 @@ public class MainActivity extends Activity {
     private WebView web;
     private boolean errorShown;
     private volatile boolean revokedNow, revokedHome, revokedDismissed, revokedShown;    // the server refused this phone (and the plain service answers at home)
+    private volatile long lastCopyAt;                       // last renewal of the page copy while at home
     private volatile boolean pairedNow;                     // from the last mode check: paired and usable
     private volatile String mode = "";                       // "home" (the service on the local network), "remote" (the paired server, away), "" before the first check
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -160,6 +161,11 @@ public class MainActivity extends Activity {
             public void onPageFinished(WebView view, String url) {
                 errorShown = false;
                 shownAt = android.os.SystemClock.elapsedRealtime();
+                long now = android.os.SystemClock.elapsedRealtime();
+                if (Startup.pageCopyDue(pairedNow, mode, lastCopyAt, now, 120000)) {      // home: the copy for the offline view is renewed too
+                    lastCopyAt = now;
+                    RemoteProxy.refreshPageCopy(getApplicationContext());
+                }
             }
 
             @Override
@@ -749,6 +755,19 @@ public class MainActivity extends Activity {
         private void callPage(String function, String json) {
             final String js = "window." + function + " && window." + function + "(" + org.json.JSONObject.quote(json) + ")";
             runOnUiThread(() -> web.evaluateJavascript(js, null));
+        }
+
+        /** Whether the phone has a network with Internet right now (false in airplane mode); the page does not rely on the WebView's navigator.onLine alone. */
+        @JavascriptInterface
+        public boolean online() {
+            try {
+                ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+                Network n = cm == null ? null : cm.getActiveNetwork();
+                android.net.NetworkCapabilities nc = n == null ? null : cm.getNetworkCapabilities(n);
+                return nc != null && nc.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET);
+            } catch (RuntimeException e) {
+                return true;                                    // unknown: not claimed offline
+            }
         }
 
         /** "remote" when the page comes from the paired server (away from home), else "home". */

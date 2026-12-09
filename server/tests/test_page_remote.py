@@ -431,6 +431,13 @@ window.addEventListener('load', function () {
       out.polledBanner = getComputedStyle(q('.off-banner')).display;
       navOn = true; await wait(3300);
       out.polledBack = getComputedStyle(q('.off-banner')).display;
+      // the app's own answer (OppoMusic.online) wins when the WebView still says it is online
+      var brOn = false; window.OppoMusic.online = function () { return brOn; };
+      await wait(3300);
+      out.bridgeOffBanner = getComputedStyle(q('.off-banner')).display;
+      brOn = true; await wait(3300);
+      out.bridgeBackBanner = getComputedStyle(q('.off-banner')).display;
+      delete window.OppoMusic.online;
       location.hash = '#/library'; await wait(700);
       out.channelChips = Array.prototype.filter.call(document.querySelectorAll('.fchip'), function (b) { return /^\d\.\d$|^mono$/.test(b.textContent.trim()); }).length;
       // the album: Shuffle plays it in a random order, every track row has its own download icon
@@ -976,6 +983,7 @@ class PageTests(unittest.TestCase):
         self.assertEqual((r["airBanner"], r["airStats"], r["airBadge"]), ("flex", "none", "Server unreachable"))
         self.assertEqual((r["backBanner"], r["backBadge"]), ("none", "Remote"))
         self.assertEqual((r["polledBanner"], r["polledBack"]), ("flex", "none"))
+        self.assertEqual((r["bridgeOffBanner"], r["bridgeBackBanner"]), ("flex", "none"))
 
     def test_offline_banner_and_no_counts_that_would_lie(self):
         r = self.en

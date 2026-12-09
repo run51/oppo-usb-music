@@ -979,6 +979,8 @@ public class LogicTest {
                 "stall: not paired: a copy means nothing");
         check(Startup.stall(1000, 0, 7000, H, true, true, false) == Startup.STALL_TO_REMOTE && Startup.stall(1000, 0, 6999, H, true, true, false) == Startup.STALL_NONE
                 && Startup.stall(1000, 0, 7000, H, false, true, false) == Startup.STALL_NONE, "stall: home page not coming at the edge of the Wi-Fi: remote mode after 6 s (paired only)");
+        check(Startup.pageCopyDue(true, "home", 0, 5, 120000) && !Startup.pageCopyDue(true, "home", 1000, 50000, 120000) && Startup.pageCopyDue(true, "home", 1000, 130000, 120000)
+                && !Startup.pageCopyDue(false, "home", 0, 5, 120000) && !Startup.pageCopyDue(true, "remote", 0, 5, 120000), "at home the page copy is renewed in the background, spaced, only when paired");
         check(!Startup.reloadDue(10000, 11000, 3000) && Startup.reloadDue(10000, 13000, 3000) && Startup.reloadDue(0, 1, 3000), "recovery reloads are spaced");
 
         ExecutorService pool = Executors.newCachedThreadPool();

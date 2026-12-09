@@ -11013,15 +11013,19 @@ html.remote body.np-mode .r-badge { display: none; }
   // so airplane mode, a lost network and its return are followed from the browser's online/offline state (events, and a light check
   // every 3 s for a WebView that misses an event).
   var NAV_ON = true;
+  function nativeOnline() {
+    try { if (window.OppoMusic && typeof window.OppoMusic.online === 'function' && window.OppoMusic.online() === false) return false; } catch (e) { /* older app */ }
+    return navigator.onLine !== false;
+  }
   function netCheck() {
     if (!REMOTE) return;
-    var on = navigator.onLine !== false;
+    var on = nativeOnline();
     if (on === NAV_ON) return;
     NAV_ON = on;
     setReach(on);
   }
   if (REMOTE) {
-    NAV_ON = navigator.onLine !== false;
+    NAV_ON = nativeOnline();
     if (!NAV_ON) setReach(false);
     window.addEventListener('offline', netCheck);
     window.addEventListener('online', netCheck);
