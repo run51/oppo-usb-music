@@ -1464,6 +1464,16 @@ body { font-feature-settings: "tnum" 1; }
 }
 @media (prefers-reduced-motion: reduce) { .side-fh { transition: none; } }
 
+/* phone tab bar with 5-7 tabs: more room per tab, and a quiet highlight on the current one (it overlapped its neighbours and looked too bright) */
+@media (max-width: 979px) {
+  .tabbar { left: 8px; right: 8px; padding: 5px 3px; }
+  .tabbar.six, .tabbar.seven { padding-left: 3px; padding-right: 3px; }
+  .tab { margin: 0; padding: 7px 0 5px; border-radius: 12px; }
+  .tab[aria-current="page"] { background: rgba(255, 255, 255, .085); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .06); }
+  .tab[aria-current="page"] svg { fill: currentColor; opacity: .92; }
+  .tabbar.six .tab, .tabbar.seven .tab { font-size: 9.5px; letter-spacing: -.01em; }
+}
+
 /* home: the six figures are one glass panel (no card in each cell); the update banner keeps its accent but loses the hard border */
 .stats { gap: 0; padding: 6px; border-radius: 18px; background: var(--tint); border: 1px solid var(--line); box-shadow: 0 10px 30px rgba(0, 0, 0, .22);
   -webkit-backdrop-filter: blur(22px) saturate(1.5); backdrop-filter: blur(22px) saturate(1.5); }
