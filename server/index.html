@@ -1464,6 +1464,18 @@ body { font-feature-settings: "tnum" 1; }
 }
 @media (prefers-reduced-motion: reduce) { .side-fh { transition: none; } }
 
+/* home: the library figures fold under one line */
+.libfold { margin-top: 12px; border-radius: 18px; background: var(--tint); border: 1px solid var(--line); box-shadow: 0 10px 30px rgba(0, 0, 0, .22);
+  -webkit-backdrop-filter: blur(22px) saturate(1.5); backdrop-filter: blur(22px) saturate(1.5); }
+.libfold > summary { display: flex; align-items: baseline; gap: 10px; padding: 14px 44px 14px 16px; cursor: pointer; list-style: none; position: relative; }
+.libfold > summary::-webkit-details-marker { display: none; }
+.libfold > summary::after { content: ""; position: absolute; right: 18px; top: 50%; width: 8px; height: 8px; margin-top: -6px; border: solid var(--muted); border-width: 0 2px 2px 0; transform: rotate(45deg); transition: transform .2s; }
+.libfold[open] > summary::after { transform: rotate(-135deg); margin-top: -2px; }
+.libfold .lf-t { font: 650 17px var(--font-display); }
+.libfold .lf-s { color: var(--muted); font-size: 13px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.libfold > .stats { margin-top: 0; border: 0; box-shadow: none; background: none; -webkit-backdrop-filter: none; backdrop-filter: none; padding: 0 6px 8px; }
+.libfold[open] > summary .lf-s { display: none; }
+
 /* phone tab bar with 5-7 tabs: more room per tab, and a quiet highlight on the current one (it overlapped its neighbours and looked too bright) */
 @media (max-width: 979px) {
   .tabbar { left: 8px; right: 8px; padding: 5px 3px; }
@@ -1829,7 +1841,7 @@ details.su-dbg summary,
     nav_home: 'Home', nav_library: 'Library', nav_search: 'Search', nav_remote: 'Remote', settings_short: 'Settings',
     hello_morning: 'Good morning', hello_day: 'Hello', hello_evening: 'Good evening', hello_night: 'Good night',
     st_playing: 'Playing', st_paused: 'Paused', st_stopped: 'Stopped', st_standby: 'Standby', st_offline: 'Not reachable', st_on: 'On',
-    stat_albums: 'albums', stat_artists: 'artists', stat_composers: 'composers', stat_tracks: 'tracks', stat_sacd: 'SACD discs', stat_mch: 'multichannel',
+    home_library: 'Library', stat_albums: 'albums', stat_artists: 'artists', stat_composers: 'composers', stat_tracks: 'tracks', stat_sacd: 'SACD discs', stat_mch: 'multichannel',
     now_card: 'Now playing', resume: 'Played last', recent_artists: 'Recent artists', genres: 'Genres', see_all: 'All', other_ones: 'More',
     rel_today: 'today', rel_yesterday: 'yesterday', rel_days: '{0} d ago', rel_weeks: '{0} wk ago', rel_months: '{0} mo ago',
     tab_albums: 'Albums', tab_artists: 'Artists', tab_composers: 'Composers', tab_genres: 'Genres', tab_tracks: 'Tracks', tab_folders: 'Folders', tab_playlists: 'Playlists',
@@ -1863,7 +1875,7 @@ details.su-dbg summary,
     nav_home: 'Accueil', nav_library: 'Bibliothèque', nav_search: 'Recherche', nav_remote: 'Télécommande', settings_short: 'Réglages',
     hello_morning: 'Bonjour', hello_day: 'Bonjour', hello_evening: 'Bonsoir', hello_night: 'Bonne nuit',
     st_playing: 'Lecture', st_paused: 'Pause', st_stopped: 'À l’arrêt', st_standby: 'En veille', st_offline: 'Injoignable', st_on: 'Allumé',
-    stat_albums: 'albums', stat_artists: 'artistes', stat_composers: 'compositeurs', stat_tracks: 'pistes', stat_sacd: 'disques SACD', stat_mch: 'multicanal',
+    home_library: 'Bibliothèque', stat_albums: 'albums', stat_artists: 'artistes', stat_composers: 'compositeurs', stat_tracks: 'pistes', stat_sacd: 'disques SACD', stat_mch: 'multicanal',
     now_card: 'En cours', resume: 'Écouté en dernier', recent_artists: 'Artistes récents', genres: 'Genres', see_all: 'Tout', other_ones: 'Autres',
     rel_today: 'aujourd’hui', rel_yesterday: 'hier', rel_days: 'il y a {0} j', rel_weeks: 'il y a {0} sem.', rel_months: 'il y a {0} mois',
     tab_albums: 'Albums', tab_artists: 'Artistes', tab_composers: 'Compositeurs', tab_genres: 'Genres', tab_tracks: 'Pistes', tab_folders: 'Dossiers', tab_playlists: 'Listes de lecture',
@@ -3033,6 +3045,7 @@ details.su-dbg summary,
     list.sort(compareAlbums);
     main.append(el('div', { style: 'height:12px' }), chunkGrid(list, function (a) { return albumCard(a); }));
   }
+  var HOME_LIB_OPEN = (function () { try { return localStorage.getItem('oppoMusic.homeLib') === '1'; } catch (e) { return false; } })();
   function viewHome(main) {
     ambient();
     var hour = new Date().getHours();
@@ -3061,10 +3074,16 @@ details.su-dbg summary,
       box.appendChild(el('div', { id: 'home-dev' }, [deviceCard()]));
       var formats = {}; LIB.albums.forEach(function (a) { formats[a.format] = (formats[a.format] || 0) + 1; });
       var mch = LIB.albums.filter(function (a) { return (a.layouts || []).some(function (x) { return /^[3-7]\./.test(x || ''); }); }).length;
-      box.appendChild(el('div', { 'class': 'stats' + (REMOTE ? ' hide-offline' : '') }, [
+      var statsEl = (el('div', { 'class': 'stats' + (REMOTE ? ' hide-offline' : '') }, [
         [LIB.albums.length, 'stat_albums', 'albums'], [LIB.artists.length, 'stat_artists', 'artists'], [(LIB.composers || []).length, 'stat_composers', 'composers'],
         [trackCount(), 'stat_tracks', 'tracks'], [formats.SACD || 0, 'stat_sacd', 'albums'], [mch, 'stat_mch', 'albums']
       ].filter(function (x) { return !(REMOTE && x[1] === 'stat_mch'); }).map(function (s) { return el('button', { 'class': 'stat', type: 'button', onclick: function () { LIB_TAB = s[2]; saveLibTab(); location.hash = '#/library'; } }, [el('b', { text: nf(s[0]) }), el('span', { text: t(s[1]) })]); })));
+      // the figures fold under a "Library" line (state remembered; redrawn at each status without closing or opening it)
+      var libFold = el('details', { 'class': 'libfold' + (REMOTE ? ' hide-offline' : '') }, [
+        el('summary', {}, [el('span', { 'class': 'lf-t', text: t('home_library') }), el('span', { 'class': 'lf-s', text: nf(LIB.albums.length) + ' ' + t('stat_albums') + ' · ' + nf(trackCount()) + ' ' + t('stat_tracks') }),]), statsEl]);
+      libFold.open = HOME_LIB_OPEN;
+      libFold.addEventListener('toggle', function () { HOME_LIB_OPEN = libFold.open; try { localStorage.setItem('oppoMusic.homeLib', libFold.open ? '1' : '0'); } catch (e) { /* not remembered */ } });
+      box.appendChild(libFold);
       var resumeBox = el('div', { id: 'home-resume' });
       box.appendChild(resumeBox);
       HOME_RESUME = function () {
