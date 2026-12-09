@@ -2892,7 +2892,7 @@ class TvScene:
                 "recent": "Écoutés récemment", "added": "Ajoutés récemment", "mch": "Multicanal 5.1 / 7.1", "sacd": "SACD",
                 "hires": "Hi-res", "again": "Redécouvrir", "mixes": "Tidal · mes mixes", "now": "En cours", "track": "Piste",
                 "next": "À suivre", "nothing": "Rien en cours", "start": "Choisis un album à gauche", "play": "Lecture",
-                "pause": "Pause", "source": "Source", "usb": "Lecteur USB", "dac_usb": "USB DAC", "dac": "OPPO DAC", "amp": "Ampli", "dsd_native": "DSD natif", "amp_off": "Éteint", "h_full": "OK : plein écran",
+                "pause": "Pause", "source": "Source", "usb": "Lecteur USB", "dac_usb": "USB DAC", "dac": "OPPO DAC", "amp": "Ampli", "chain": "Chaîne du signal", "dsd_native": "DSD natif", "amp_off": "Éteint", "h_full": "OK : plein écran",
                 "native": "● Natif", "converted": "● Converti", "btn_play": "Lire", "btn_shuffle": "Aléatoire", "area_mch": "Multicanal %s", "area_st": "Stéréo 2.0",
                 "btn_queue": "+ À la file", "btn_all": "Tout lire", "btn_radio": "Radio de l'artiste", "btn_top": "Titres populaires",
                 "tracks": "pistes", "titles": "titres", "albums": "albums", "album": "album", "all": "Tout", "multi": "Multicanal",
@@ -2916,7 +2916,7 @@ class TvScene:
                 "recent": "Recently played", "added": "Recently added", "mch": "Multichannel 5.1 / 7.1", "sacd": "SACD",
                 "hires": "Hi-res", "again": "Rediscover", "mixes": "Tidal · my mixes", "now": "Now playing", "track": "Track",
                 "next": "Up next", "nothing": "Nothing playing", "start": "Pick an album on the left", "play": "Playing",
-                "pause": "Paused", "source": "Source", "usb": "USB player", "dac_usb": "USB DAC", "dac": "OPPO DAC", "amp": "Amp", "dsd_native": "DSD native", "amp_off": "Off", "h_full": "OK: full screen",
+                "pause": "Paused", "source": "Source", "usb": "USB player", "dac_usb": "USB DAC", "dac": "OPPO DAC", "amp": "Amp", "chain": "Signal chain", "dsd_native": "DSD native", "amp_off": "Off", "h_full": "OK: full screen",
                 "native": "● Native", "converted": "● Converted", "btn_play": "Play", "btn_shuffle": "Shuffle", "area_mch": "Multichannel %s", "area_st": "Stereo 2.0",
                 "btn_queue": "+ Queue", "btn_all": "Play all", "btn_radio": "Artist radio", "btn_top": "Top tracks",
                 "tracks": "tracks", "titles": "tracks", "albums": "albums", "album": "album", "all": "All", "multi": "Multichannel",
@@ -3696,21 +3696,30 @@ class TvScene:
 
     @classmethod
     def chain(cls, cv, st, t):
+        """The home pages' signal chain: one glass card like the web page's (title and verdict on top, four stages with an
+        icon, the format and the frequency, the channels under it)."""
         chips, verdict = cls.chain_values(st, t)
-        cv.shapes.append(("line", 80, 996, 1840, 996, (169, 208, 232, 110), 2))
-        for k, (cap, val) in enumerate(chips):
-            x = 80 + k * 420
-            cv.rr(x, 962, 394, 68, 34, (18, 22, 30, 236), (169, 208, 232, 95), 2)
-            cv.shapes.append(("dot", x + 33, 996, 13, (169, 208, 232, 255)))
-            cv.text(x + 62, 976, cap, 15, (169, 208, 232, 220), mono=True)
-            cv.txt(x + 60, 990, 324, 34, "d0", "ffffffff", val or "–")
+        cv.rr(80, 934, 1760, 104, 28, (255, 255, 255, 24), (255, 255, 255, 46), 2)
         if verdict in ("native", "converted"):          # a pill drawn in: green native, orange converted
             line, colour = ((127, 227, 160), (159, 240, 184)) if verdict == "native" else ((255, 176, 96), (255, 200, 140))
             label = t[verdict].lstrip("● ")
-            w = 52 + TvImages.measure(label, 16, mono=True)
-            cv.rr(1860 - w, 977, w, 38, 19, line + (40,), line + (155,), 2)
-            cv.shapes.append(("dot", 1860 - w + 20, 996, 5, line + (255,)))
-            cv.text(1860 - w + 34, 997, label, 16, colour + (255,), mono=True)
+            w = 52 + TvImages.measure(label, 18, mono=True)
+            cv.rr(1812 - w, 976, w, 34, 17, line + (40,), line + (140,), 2)
+            cv.shapes.append(("dot", 1812 - w + 20, 993, 5, line + (255,)))
+            cv.text(1812 - w + 32, 994, label, 18, colour + (255,), mono=True)
+        for k, (cap, val) in enumerate(chips):
+            x = 112 + k * 392
+            if k:
+                cv.shapes.append(("line", x - 34, 986, x - 12, 986, (255, 255, 255, 90), 3))
+            cv.rr(x, 960, 52, 52, 15, (255, 255, 255, 30))
+            cv.shapes.append(("dot", x + 26, 986, 8, (156, 202, 255, 255)))
+            cv.text(x + 66, 958, cap, 17, (255, 255, 255, 150), mono=True)
+            main, _, chans = (val or "–").rpartition(" · ")
+            if not main:
+                main, chans = chans, ""
+            cv.txt(x + 64, 966, 300, 32, "d0", "ffffffff", main)
+            if chans:
+                cv.txt(x + 64, 998, 300, 26, "s0", "b0ffffff", chans)
 
     @classmethod
     def player_page(cls, cv, st, album, t):
