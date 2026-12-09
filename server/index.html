@@ -1397,6 +1397,77 @@ html.remote body.np-mode .r-badge { display: none; }
 .sigpath .step { max-width: 100%; overflow-wrap: anywhere; }
 .rp-note { margin: 10px 0 0; text-align: center; color: var(--muted); font-size: 13px; }
 .rp-note.err { color: var(--dr-mid); }
+
+/* ------------------------------------------------------------ restyle (Onest, calmer glass, floating bars)
+   Layered over the rules above: same structure and data, only the look changes. */
+@font-face { font-family: "Onest"; font-style: normal; font-weight: 300 800; font-display: swap; src: url(fonts/onest.woff2) format("woff2"); }
+:root {
+  --font-display: "Onest", "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-ui: "Onest", "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-spec: "Onest", "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --line: rgba(255, 255, 255, .14);
+  --tint: rgba(255, 255, 255, .075);
+  --tint-2: rgba(255, 255, 255, .12);
+  --bar: rgba(20, 28, 24, .55);
+  --muted: rgba(240, 244, 241, .72);
+  --faint: rgba(240, 244, 241, .55);
+  --press: .97;
+}
+body { font-feature-settings: "tnum" 1; }
+.display, .page-h, .sec-h h2, .card h3, .brand, .stat b, .gname { font-family: var(--font-display); }
+.page-h { font-weight: 700; letter-spacing: -.02em; }
+.sec-h h2 { font-weight: 650; font-size: 20px; letter-spacing: -.005em; }
+.brand { letter-spacing: -.01em; font-size: 20px; }
+
+/* the small caps-in-mono labels become plain sentence-case text */
+.eyebrow, .side-h, .sec-h .more, .stat span, .gcount, .chip, .cv .badge, .cv .rel, .cv .dr, .m-sub, .dev-state, .note { font-family: var(--font-spec); text-transform: none; letter-spacing: 0; font-weight: 550; }
+.eyebrow, .side-h { font-size: 12.5px; color: var(--muted); }
+.sec-h .more { font-size: 13px; }
+.stat span { font-size: 12px; color: var(--muted); }
+.gcount { font-size: 12px; }
+.chip { font-size: 12.5px; height: 28px; border-radius: 14px; }
+.cv .badge, .cv .rel, .cv .dr { font-size: 11px; border-radius: 8px; }
+.m-sub, .dev-state { font-size: 12.5px; }
+@media (max-width: 430px) { .stat span { font-size: 11.5px; letter-spacing: 0; } }
+
+/* panels: calmer edge, rounder, more blur */
+.card, .stat, .gtile, .resume, .device { border-color: var(--line); }
+.card { border-radius: 18px; -webkit-backdrop-filter: blur(22px) saturate(1.5); backdrop-filter: blur(22px) saturate(1.5); box-shadow: 0 10px 30px rgba(0, 0, 0, .22); }
+.stat { border-radius: 16px; -webkit-backdrop-filter: blur(18px) saturate(1.4); backdrop-filter: blur(18px) saturate(1.4); }
+.stat b { font-weight: 700; letter-spacing: -.02em; }
+.btn { border-radius: 12px; font-weight: 600; }
+.btn:active { transform: scale(var(--press)); }
+.cv { border-radius: 10px; box-shadow: 0 6px 18px rgba(0, 0, 0, .35); }
+.acard .cv { transition: transform .25s cubic-bezier(.16, 1, .3, 1); }
+
+/* phone: the tab bar floats as a rounded glass pill */
+@media (max-width: 979px) {
+  .tabbar { left: 10px; right: 10px; bottom: calc(10px + env(safe-area-inset-bottom, 0px)); border: 1px solid var(--line); border-radius: 20px; padding: 6px 4px;
+    -webkit-backdrop-filter: blur(24px) saturate(1.6); backdrop-filter: blur(24px) saturate(1.6); box-shadow: 0 14px 34px rgba(0, 0, 0, .35); }
+  .tab { border-radius: 14px; padding: 7px 2px 5px; color: var(--muted); font-weight: 520; transition: background .2s, color .2s; }
+  .tab[aria-current="page"] { color: var(--text); background: var(--tint-2); }
+  .tab[aria-current="page"] svg { fill: currentColor; }
+  .mini { bottom: calc(84px + env(safe-area-inset-bottom, 0px)); background: rgba(20, 28, 24, .6); border-color: var(--line); }
+}
+
+/* desktop: the sidebar is a floating glass panel with a gliding hover highlight */
+@media (min-width: 980px) {
+  .sidebar { top: 16px; bottom: 108px; left: 16px; width: calc(var(--side) - 28px); padding: 22px 12px 14px; border: 1px solid var(--line); border-radius: 20px; background: var(--tint);
+    -webkit-backdrop-filter: blur(24px) saturate(1.5); backdrop-filter: blur(24px) saturate(1.5); }
+  .side-link { position: relative; z-index: 1; font-weight: 560; background: none !important; }
+  .side-link:hover { color: var(--text); }
+  .side-link[aria-current="page"] { color: var(--text); background: var(--tint-2) !important; }
+  .side-link[aria-current="page"] svg { fill: currentColor; }
+  .side-fh { position: absolute; left: 0; top: 0; width: 0; height: 0; border-radius: 12px; background: rgba(255, 255, 255, .08); opacity: 0; pointer-events: none; z-index: 0;
+    transition: transform .22s cubic-bezier(.16, 1, .3, 1), width .22s cubic-bezier(.16, 1, .3, 1), height .22s cubic-bezier(.16, 1, .3, 1), opacity .15s; }
+  .mini { background: rgba(20, 28, 24, .6); }
+}
+@media (prefers-reduced-motion: reduce) { .side-fh { transition: none; } }
+.tab { min-width: 0; font-size: 10.5px; } @media (max-width: 430px) { .tab { font-size: 10px; } }
+.tab span, .tab { white-space: nowrap; }
+.fchip[aria-pressed="true"], .seg button[aria-pressed="true"] { background: var(--text); color: var(--ink); border-color: var(--text); }
+.searchbox { border-radius: 18px; background: var(--tint-2); -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px); }
+.pill, .fchip, .seg { -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); }
 </style>
 </head>
 <body>
@@ -11062,6 +11133,19 @@ html.remote body.np-mode .r-badge { display: none; }
   }
   startLoad();
   poll();
+})();
+</script>
+<script>
+/* sidebar: a soft highlight glides from link to link under the pointer (the bar is rebuilt on each page, so it is recreated on demand) */
+(function () {
+  var sb = document.getElementById('sidebar'); if (!sb) return;
+  function fh() { var h = sb.querySelector('.side-fh'); if (!h) { h = document.createElement('i'); h.className = 'side-fh'; sb.appendChild(h); } return h; }
+  sb.addEventListener('mouseover', function (e) {
+    var a = e.target.closest && e.target.closest('.side-link'); if (!a || a.getAttribute('aria-current') === 'page') return;
+    var h = fh(); h.style.width = a.offsetWidth + 'px'; h.style.height = a.offsetHeight + 'px';
+    h.style.transform = 'translate(' + a.offsetLeft + 'px,' + a.offsetTop + 'px)'; h.style.opacity = 1;
+  });
+  sb.addEventListener('mouseleave', function () { var h = sb.querySelector('.side-fh'); if (h) h.style.opacity = 0; });
 })();
 </script>
 </body>
