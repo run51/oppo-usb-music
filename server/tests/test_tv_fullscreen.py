@@ -111,14 +111,14 @@ class FullScreen(unittest.TestCase):
     def test_flac_stereo_scene(self):
         self.open()
         txts = self.txts()
-        self.assertIn("NOW PLAYING · TRACK 3 / 12", txts)
+        self.assertIn("Now playing · Track 3 / 12", txts)
         self.assertIn("Concept2", txts)
         self.assertIn("2CELLOS", txts)
         self.assertIn("Let There Be Cello", txts)
         self.assertIn("{e}", txts)
         self.assertIn("Denon −32 dB", txts)
-        self.assertIn("FLAC 24/44.1", txts)               # compact source
-        self.assertIn("MPD · PCM 2.0", txts)
+        self.assertIn("FLAC 24/44.1 · 2.0", txts)         # format, frequency, channels
+        self.assertIn("PCM 44.1 kHz · 2.0", txts)
         text = self.scene()
         self.assertEqual(len([l for l in text.splitlines() if l.startswith("img ")]), 1)       # the background only: cover is in it
         self.assertIn("bar 0 80 836 1760 10 ffffffff 5", text)
@@ -133,7 +133,7 @@ class FullScreen(unittest.TestCase):
         cv = S.TvCanvas()
         S.TvScene.player_page(cv, self.pi.status(), Lib.albums["a1"], S.TvScene.T["en"])
         shown = [sh[3] for sh in cv.shapes if sh[0] == "txt"]
-        for want in ("FLAC", "24 BIT", "44.1 KHZ", "HI-RES", "DR 9", "Stereo 2.0", "SOURCE", "USB PLAYER", "USB DAC", "DAC", "AMP", "NATIVE"):
+        for want in ("FLAC", "24 bits", "44.1 kHz", "Hi-Res", "DR 9", "Stereo 2.0", "Source", "USB player", "OPPO DAC", "Amp", "Native"):
             self.assertIn(want, shown)
         self.assertNotIn("Multichannel 5.1", shown)
         self.assertTrue(any(sh[0] == "pic" for sh in cv.shapes))
@@ -147,12 +147,12 @@ class FullScreen(unittest.TestCase):
         cv = S.TvCanvas()
         S.TvScene.player_page(cv, self.pi.status(), Lib.albums["a2"], S.TvScene.T["en"])
         shown = [sh[3] for sh in cv.shapes if sh[0] == "txt"]
-        for want in ("SACD", "5.1", "DSD64", "HI-RES", "DR 11", "Multichannel 5.1", "Stereo 2.0", "NATIVE"):
+        for want in ("SACD", "5.1", "DSD64", "Hi-Res", "DR 11", "Multichannel 5.1", "Stereo 2.0", "Native"):
             self.assertIn(want, shown)
         self.assertNotIn("24 BIT", shown)
         txts = self.txts()
-        self.assertIn("ISO DSD64 5.1", txts)
-        self.assertIn("DSD64 5.1", txts)
+        self.assertIn("DSD64 2.8 MHz · 5.1", txts)
+        self.assertIn("DSD native · 5.1", txts)
 
     def test_converted_badge_is_amber(self):
         self.pi.st["chain"]["verdict"] = "converted"
@@ -160,8 +160,8 @@ class FullScreen(unittest.TestCase):
         cv = S.TvCanvas()
         S.TvScene.player_page(cv, self.pi.status(), Lib.albums["a1"], S.TvScene.T["en"])
         shown = [sh[3] for sh in cv.shapes if sh[0] == "txt"]
-        self.assertIn("CONVERTED", shown)
-        self.assertNotIn("NATIVE", shown)
+        self.assertIn("Converted", shown)
+        self.assertNotIn("Native", shown)
         badge = [sh for sh in cv.shapes if sh[0] == "rr" and sh[6][:3] == (255, 176, 96)]
         self.assertTrue(badge)
 
@@ -172,18 +172,18 @@ class FullScreen(unittest.TestCase):
         cv = S.TvCanvas()
         S.TvScene.player_page(cv, self.pi.status(), Lib.albums["a1"], S.TvScene.T["en"])
         shown = [sh[3] for sh in cv.shapes if sh[0] == "txt"]
-        self.assertNotIn("NATIVE", shown)
-        self.assertNotIn("CONVERTED", shown)
+        self.assertNotIn("Native", shown)
+        self.assertNotIn("Converted", shown)
 
     def test_french(self):
         self.open()
         txts = self.txts("fr")
-        self.assertIn("EN COURS · PISTE 3 / 12", txts)
+        self.assertIn("En cours · Piste 3 / 12", txts)
         S.TvScene.lang = "fr"
         cv = S.TvCanvas()
         S.TvScene.player_page(cv, self.pi.status(), Lib.albums["a1"], S.TvScene.T["fr"])
         shown = [sh[3] for sh in cv.shapes if sh[0] == "txt"]
-        for want in ("44,1 KHZ", "Stéréo 2.0", "LECTEUR USB", "AMPLI", "NATIF"):
+        for want in ("44,1 kHz", "Stéréo 2.0", "Lecteur USB", "Ampli", "Natif"):
             self.assertIn(want, shown)
 
     def test_no_top_banner_on_the_player_page_but_elsewhere(self):
