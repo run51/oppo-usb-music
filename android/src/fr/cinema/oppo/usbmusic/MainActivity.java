@@ -162,9 +162,10 @@ public class MainActivity extends Activity {
                 errorShown = false;
                 shownAt = android.os.SystemClock.elapsedRealtime();
                 long now = android.os.SystemClock.elapsedRealtime();
-                if (Startup.pageCopyDue(pairedNow, mode, lastCopyAt, now, 120000)) {      // home: the copy for the offline view is renewed too
+                String homeBase = server().replaceAll("/+$", "");
+                if (url != null && url.startsWith(homeBase) && Startup.pageCopyDue(pairedNow, mode, lastCopyAt, now, 120000)) {      // home: the copy for the offline view is renewed too
                     lastCopyAt = now;
-                    RemoteProxy.refreshPageCopy(getApplicationContext());
+                    RemoteProxy.refreshPageCopy(getApplicationContext(), homeBase);
                 }
             }
 
@@ -359,6 +360,10 @@ public class MainActivity extends Activity {
             }
             return;
         }
+        if (Startup.keepPageOffline(first, mode, target, networkUp(), shownAt > 0, errorShown, RemoteProxy.hasCachedPage(this))) {
+            Diag.record("no network and no copy of the page: the page on the screen stays");
+            return;
+        }
         boolean wasShown = revokedShown;
         revokedShown = false;
         if (!wasShown && !first && target.equals(mode) && !RemoteProxy.degraded()) return;     // a copy on the screen is asked for again
@@ -455,6 +460,18 @@ public class MainActivity extends Activity {
 
     String server() {
         return getSharedPreferences(PREFS, MODE_PRIVATE).getString(KEY_SERVER, DEFAULT_SERVER);
+    }
+
+    /** A default network exists (false in airplane mode). Unknown counts as up. */
+    private boolean networkUp() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+            Network n = cm == null ? null : cm.getActiveNetwork();
+            android.net.NetworkCapabilities nc = n == null ? null : cm.getNetworkCapabilities(n);
+            return nc != null && nc.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET);
+        } catch (RuntimeException e) {
+            return true;
+        }
     }
 
     private void load() {
@@ -759,16 +776,7 @@ public class MainActivity extends Activity {
 
         /** Whether the phone has a network with Internet right now (false in airplane mode); the page does not rely on the WebView's navigator.onLine alone. */
         @JavascriptInterface
-        public boolean online() {
-            try {
-                ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
-                Network n = cm == null ? null : cm.getActiveNetwork();
-                android.net.NetworkCapabilities nc = n == null ? null : cm.getNetworkCapabilities(n);
-                return nc != null && nc.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET);
-            } catch (RuntimeException e) {
-                return true;                                    // unknown: not claimed offline
-            }
-        }
+        public boolean online() { return networkUp(); }
 
         /** "remote" when the page comes from the paired server (away from home), else "home". */
         @JavascriptInterface

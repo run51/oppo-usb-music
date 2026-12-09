@@ -135,4 +135,11 @@ final class Startup {
     static boolean pageCopyDue(boolean paired, String mode, long lastAt, long now, long minGapMs) {
         return paired && "home".equals(mode) && reloadDue(lastAt, now, minGapMs);
     }
+
+    /** The decision says "remote" while the home page is on the screen and the phone has no network at all (airplane mode), and there is no copy
+     *  of the page to switch to (the copy has the offline banner and the downloads): the page on the screen stays, instead of an error screen.
+     *  The mode check runs again when a network comes back. */
+    static boolean keepPageOffline(boolean first, String mode, String target, boolean networkUp, boolean pageShown, boolean errorShown, boolean hasCopy) {
+        return !hasCopy && !first && "home".equals(mode) && "remote".equals(target) && !networkUp && pageShown && !errorShown;
+    }
 }

@@ -981,6 +981,10 @@ public class LogicTest {
                 && Startup.stall(1000, 0, 7000, H, false, true, false) == Startup.STALL_NONE, "stall: home page not coming at the edge of the Wi-Fi: remote mode after 6 s (paired only)");
         check(Startup.pageCopyDue(true, "home", 0, 5, 120000) && !Startup.pageCopyDue(true, "home", 1000, 50000, 120000) && Startup.pageCopyDue(true, "home", 1000, 130000, 120000)
                 && !Startup.pageCopyDue(false, "home", 0, 5, 120000) && !Startup.pageCopyDue(true, "remote", 0, 5, 120000), "at home the page copy is renewed in the background, spaced, only when paired");
+        check(Startup.keepPageOffline(false, "home", "remote", false, true, false, false) && !Startup.keepPageOffline(false, "home", "remote", false, true, false, true)
+                && !Startup.keepPageOffline(false, "home", "remote", true, true, false, false) && !Startup.keepPageOffline(true, "home", "remote", false, true, false, false)
+                && !Startup.keepPageOffline(false, "remote", "remote", false, true, false, false) && !Startup.keepPageOffline(false, "home", "remote", false, false, false, false)
+                && !Startup.keepPageOffline(false, "home", "remote", false, true, true, false), "airplane mode, home page shown, no copy: the page stays; with a copy the offline view replaces it");
         check(!Startup.reloadDue(10000, 11000, 3000) && Startup.reloadDue(10000, 13000, 3000) && Startup.reloadDue(0, 1, 3000), "recovery reloads are spaced");
 
         ExecutorService pool = Executors.newCachedThreadPool();

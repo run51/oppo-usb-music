@@ -74,19 +74,41 @@ final class RemoteProxy {
 
     private static final java.util.concurrent.atomic.AtomicBoolean refreshing = new java.util.concurrent.atomic.AtomicBoolean();
 
-    /** Renews the copy of the page (If-None-Match: a 304 when it is current), in the background, single flight. Used while the page itself
-     *  is loaded from the home address: nothing else would renew the copy that the offline view shows. */
-    static void refreshPageCopy(final Context c) {
+    /** Keeps a copy of the home page for the offline view: the page is fetched from the SAME address the WebView loaded it from (the home
+     *  address, plain HTTP: the paired remote path is not needed and may not answer on the home network). Background, single flight. */
+    static void refreshPageCopy(final Context c, final String homeBase) {
         if (!refreshing.compareAndSet(false, true)) return;
         final Context app = c.getApplicationContext();
         NET.execute(() -> {
             try {
                 String key = name("/");
-                Entry have = read(app, key);
-                Entry e = network(app, key, have != null && have.status == 200 ? have : null, "/");
-                Diag.record("page copy: " + (e == null ? "server not reached" : e.stale ? "kept" : "status " + e.status));
+                java.net.HttpURLConnection h = (java.net.HttpURLConnection) new java.net.URL(homeBase.replaceAll("/+$", "") + "/").openConnection();
+                h.setConnectTimeout(4000);
+                h.setReadTimeout(8000);
+                try {
+                    int code = h.getResponseCode();
+                    String ct = h.getContentType();
+                    if (code != 200 || ct == null || !ct.toLowerCase(java.util.Locale.ROOT).startsWith("text/html")) {
+                        Diag.record("page copy: home answered " + code + " " + ct + ", copy kept");
+                        return;
+                    }
+                    java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+                    try (java.io.InputStream in = h.getInputStream()) {
+                        byte[] buf = new byte[16384];
+                        int n;
+                        while ((n = in.read(buf)) > 0) { bo.write(buf, 0, n); if (bo.size() > MAX_BODY) return; }
+                    }
+                    Entry e = new Entry();
+                    e.body = bo.toByteArray();
+                    e.mime = "text/html";
+                    e.enc = "utf-8";
+                    String et = h.getHeaderField("ETag");
+                    e.etag = et != null && !et.isEmpty() ? et : "\"home-" + name(new String(e.body, StandardCharsets.ISO_8859_1)) + "\"";
+                    e.time = System.currentTimeMillis();
+                    if (e.body.length > 1000) { write(app, key, e); Diag.record("page copy: written from the home address (" + e.body.length + " bytes)"); }
+                } finally { h.disconnect(); }
             } catch (Throwable t) {
-                Diag.error("page copy", t);
+                Diag.record("page copy: not renewed (" + t + ")");
             } finally { refreshing.set(false); }
         });
     }
