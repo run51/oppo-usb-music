@@ -594,6 +594,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif path == "/__reset":
             STATE["hits"] = {}
             body = b"{}"
+        elif path == "/__libfail":
+            STATE["libfail"] = self.path.endswith("=1")
+            body = b"{}"
+        elif path == "/api/library" and STATE.get("libfail"):
+            body = b'{"error":"unreachable"}'
+            self.send_response(503)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         elif path == "/api/library":
             if STATE.get("libdelay"):
                 time.sleep(STATE["libdelay"])                         # the library arrives after the phone's own player state
@@ -1185,6 +1196,78 @@ class MiniPlayerLateLibraryTests(unittest.TestCase):
         self.assertNotIn("error", r)
         self.assertTrue(r["miniShown"])
         self.assertNotEqual(r["mark"], "♪", r)
+
+
+NOLIB_CHECKS = r"""
+<script>
+window.addEventListener('load', function () {
+  var out = {}, q = function (s) { return document.querySelector(s); };
+  function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  (async function () {
+    try {
+      await wait(1500);
+      out.offlineClass = document.documentElement.classList.contains('offline');
+      out.bannerShown = !!q('[data-off-notice] .off-banner') && getComputedStyle(q('.off-banner')).display === 'flex';
+      out.bannerText = q('.off-banner') ? q('.off-banner').textContent.trim() : null;
+      out.btnText = q('[data-off-downloads]') ? q('[data-off-downloads]').textContent.trim() : null;
+      out.bareError = !!Array.prototype.filter.call(document.querySelectorAll('#main .empty'), function (n) { return /unreachable|injoignable/i.test(n.textContent); }).length;
+      location.hash = '#/library'; await wait(300);
+      out.libraryBanner = !!q('#main [data-off-notice]');
+      q('[data-off-downloads]') && q('[data-off-downloads]').click(); await wait(500);
+      out.hashAfter = location.hash;
+      out.dlView = !!q('#main [data-dl-none]') || !!q('#main .rc-head');
+      // the server answers again and the phone is online again: the page loads its library by itself
+      await fetch('/__libfail?0');
+      var brOn = false; window.OppoMusic.online = function () { return brOn; };
+      await wait(3300); brOn = true; await wait(3600);
+      out.reloaded = document.documentElement.classList.contains('offline') === false && !q('#main [data-off-notice]');
+      location.hash = '#/home'; await wait(600);
+      out.homeAlbums = document.querySelectorAll('#main a[href*="#/album/"]').length > 0;
+    } catch (e) { out.error = String(e && e.stack || e); }
+    var pre = document.createElement('pre'); pre.id = '__result'; pre.textContent = JSON.stringify(out); document.body.appendChild(pre);
+  })();
+});
+</script>
+"""
+
+
+@unittest.skipUnless(CHROME and os.path.exists(CHROME), "no headless Chromium")
+class NoLibraryOfflineTests(unittest.TestCase):
+    """Away from home, offline, and the library does not answer (503 unreachable): the airplane banner and a Downloaded button, not a bare error."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=cls.httpd.serve_forever, daemon=True).start()
+        STATE.update(favs=[], pending={}, bridge=True, checks=NOLIB_CHECKS, libfail=True)
+        try:
+            cls.en = run_page(cls.httpd, "en", budget=40000)
+            STATE.update(libfail=True)
+            cls.fr = run_page(cls.httpd, "fr", budget=40000)
+        finally:
+            STATE.update(checks=None, libfail=False)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+
+    def test_banner_and_downloads_button_instead_of_the_bare_error(self):
+        for r in (self.en, self.fr):
+            self.assertNotIn("error", r, r)
+            self.assertTrue(r["offlineClass"], r)
+            self.assertTrue(r["bannerShown"], r)
+            self.assertTrue(r["btnText"], r)
+            self.assertFalse(r["bareError"], r)
+            self.assertTrue(r["libraryBanner"], r)
+            self.assertEqual(r["hashAfter"], "#/downloaded")
+            self.assertTrue(r["dlView"], r)
+        self.assertEqual(self.en["bannerText"], "Offline – only downloads are available")
+        self.assertEqual(self.en["btnText"], "Downloaded")
+
+    def test_the_library_is_asked_for_again_when_the_network_returns(self):
+        for r in (self.en, self.fr):
+            self.assertTrue(r["reloaded"], r)
+            self.assertTrue(r["homeAlbums"], r)
 
 
 @unittest.skipUnless(CHROME and os.path.exists(CHROME), "no headless Chromium")
