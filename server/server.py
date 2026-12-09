@@ -2475,17 +2475,16 @@ class TvImages:
 
     @classmethod
     def font(cls, size, weight=700, mono=False):
-        """Inter Tight (or IBM Plex Mono) of the page, Pillow's own font without them."""
+        """Onest of the page (the new look), Pillow's own font without it."""
         key = (size, weight, mono)
         if key not in cls.fonts:
             image_font = importlib.import_module("PIL.ImageFont")
             try:
-                f = image_font.truetype(os.path.join(HERE, "fonts", "plex-mono-500-latin.woff2" if mono else "inter-tight-latin.woff2"), size)
-                if not mono:
-                    try:
-                        f.set_variation_by_axes([weight])
-                    except Exception:             # noqa: BLE001 - a FreeType without variable fonts: its default weight
-                        pass
+                f = image_font.truetype(os.path.join(HERE, "fonts", "onest.woff2"), size)
+                try:
+                    f.set_variation_by_axes([560 if mono else weight])       # "mono": the small labels (Onest, a little lighter)
+                except Exception:                 # noqa: BLE001 - a FreeType without variable fonts: its default weight
+                    pass
             except Exception:                     # noqa: BLE001 - a Pillow that cannot read WOFF2
                 try:
                     f = image_font.load_default(size=size)
@@ -2579,7 +2578,7 @@ class TvImages:
         colour = (185, 220, 255, 255) if re.search(r"[4-7]\.\d|ATMOS", text) else (255, 233, 168, 255) if "HI-RES" in text else (255, 255, 255, 255)
         layer = Thumbs.PIL.new("RGBA", im.size, (0, 0, 0, 0))
         d = image_draw.Draw(layer)
-        d.rounded_rectangle((x, y, x + w, y + h), radius=int(6 * k), fill=(10, 10, 12, 200))
+        d.rounded_rectangle((x, y, x + w, y + h), radius=int(h / 2), fill=(10, 10, 12, 175))
         d.text((x + w / 2, y + h / 2), text, font=f, fill=colour, anchor="mm")
         return Thumbs.PIL.alpha_composite(im.convert("RGBA"), layer)
 
@@ -2855,15 +2854,15 @@ class TvCanvas:
             x += w + 12
 
     def pills(self, x, y, pills, size=18, h=38):
-        """Format pills drawn in: (text, style) with style "" | "hr" (yellow) | "ok" (green)."""
-        colours = {"": ((169, 208, 232, 115), (207, 230, 245, 255)), "hr": ((255, 214, 102, 140), (255, 227, 154, 255)),
-                   "ok": ((127, 227, 160, 140), (159, 240, 184, 255))}
+        """Format pills drawn in (filled and rounded): (text, style) with style "" | "hr" (gold text) | "ok" (green text)."""
+        colours = {"": ((255, 255, 255, 46), (255, 255, 255, 235)), "hr": ((255, 214, 102, 52), (255, 227, 154, 255)),
+                   "ok": ((127, 227, 160, 52), (159, 240, 184, 255))}
         for text, style in pills:
-            w = 28 + TvImages.measure(text, size, mono=True)
-            line, colour = colours.get(style, colours[""])
-            self.rr(x, y, w, h, 8, (18, 22, 30, 150), line, 2)
+            w = 30 + TvImages.measure(text, size, mono=True)
+            fill, colour = colours.get(style, colours[""])
+            self.rr(x, y, w, h, h // 2, fill)
             self.text(x + w // 2, y + h // 2, text, size, colour, mono=True, anchor="mm")
-            x += w + 12
+            x += w + 10
         return x
 
     def layout_id(self):
@@ -2891,16 +2890,16 @@ class TvScene:
     TABS = ("home", "library", "tidal", "radios", "search")
     T = {"fr": {"home": "Accueil", "library": "Bibliothèque", "tidal": "Tidal", "radios": "Radios", "search": "Recherche",
                 "recent": "Écoutés récemment", "added": "Ajoutés récemment", "mch": "Multicanal 5.1 / 7.1", "sacd": "SACD",
-                "hires": "Hi-res", "again": "Redécouvrir", "mixes": "Tidal · mes mixes", "now": "EN COURS", "track": "PISTE",
+                "hires": "Hi-res", "again": "Redécouvrir", "mixes": "Tidal · mes mixes", "now": "En cours", "track": "Piste",
                 "next": "À suivre", "nothing": "Rien en cours", "start": "Choisis un album à gauche", "play": "Lecture",
-                "pause": "Pause", "source": "SOURCE", "usb": "LECTEUR USB", "dac_usb": "USB DAC", "dac": "DAC", "amp": "AMPLI", "amp_off": "Éteint", "h_full": "OK : plein écran",
-                "native": "● NATIF", "converted": "● CONVERTI", "btn_play": "Lire", "btn_shuffle": "Aléatoire", "area_mch": "Multicanal %s", "area_st": "Stéréo 2.0",
+                "pause": "Pause", "source": "Source", "usb": "Lecteur USB", "dac_usb": "USB DAC", "dac": "OPPO DAC", "amp": "Ampli", "dsd_native": "DSD natif", "amp_off": "Éteint", "h_full": "OK : plein écran",
+                "native": "● Natif", "converted": "● Converti", "btn_play": "Lire", "btn_shuffle": "Aléatoire", "area_mch": "Multicanal %s", "area_st": "Stéréo 2.0",
                 "btn_queue": "+ À la file", "btn_all": "Tout lire", "btn_radio": "Radio de l'artiste", "btn_top": "Titres populaires",
                 "tracks": "pistes", "titles": "titres", "albums": "albums", "album": "album", "all": "Tout", "multi": "Multicanal",
                 "added_f": "Ajoutés", "artists": "Artistes", "sort_artist": "Tri : artiste A–Z", "sort_name": "Tri : nom A–Z",
                 "sort_added": "Tri : date d'ajout", "t_mixes": "Mes mixes", "t_new": "Nouveautés", "t_albums": "Albums favoris",
                 "t_hires": "Hi-res", "t_playlists": "Playlists", "t_artists": "Artistes favoris", "mix": "Mix Tidal",
-                "playlist": "Playlist Tidal", "tidal_artist": "Artiste Tidal", "tidal_state": "TIDAL · CONNECTÉ · %s",
+                "playlist": "Playlist Tidal", "tidal_artist": "Artiste Tidal", "tidal_state": "Tidal · connecté · %s",
                 "tidal_off": "Tidal n'est pas connecté : connecte-le dans OPPO Music (Réglages)", "loading": "Chargement…",
                 "unavailable": "Indisponible pour le moment", "r_fav": "Favoris", "r_rf": "Radio France", "r_lossless": "Sans perte",
                 "r_jazz": "Jazz", "no_radio": "Aucune radio favorite (ajoute-les dans OPPO Music)", "fav_on": "Dans tes favoris",
@@ -2915,16 +2914,16 @@ class TvScene:
                 "h_radios": "OK : écouter", "h_search": "OK : taper · flèche droite : résultats"},
          "en": {"home": "Home", "library": "Library", "tidal": "Tidal", "radios": "Radios", "search": "Search",
                 "recent": "Recently played", "added": "Recently added", "mch": "Multichannel 5.1 / 7.1", "sacd": "SACD",
-                "hires": "Hi-res", "again": "Rediscover", "mixes": "Tidal · my mixes", "now": "NOW PLAYING", "track": "TRACK",
+                "hires": "Hi-res", "again": "Rediscover", "mixes": "Tidal · my mixes", "now": "Now playing", "track": "Track",
                 "next": "Up next", "nothing": "Nothing playing", "start": "Pick an album on the left", "play": "Playing",
-                "pause": "Paused", "source": "SOURCE", "usb": "USB PLAYER", "dac_usb": "USB DAC", "dac": "DAC", "amp": "AMP", "amp_off": "Off", "h_full": "OK: full screen",
-                "native": "● NATIVE", "converted": "● CONVERTED", "btn_play": "Play", "btn_shuffle": "Shuffle", "area_mch": "Multichannel %s", "area_st": "Stereo 2.0",
+                "pause": "Paused", "source": "Source", "usb": "USB player", "dac_usb": "USB DAC", "dac": "OPPO DAC", "amp": "Amp", "dsd_native": "DSD native", "amp_off": "Off", "h_full": "OK: full screen",
+                "native": "● Native", "converted": "● Converted", "btn_play": "Play", "btn_shuffle": "Shuffle", "area_mch": "Multichannel %s", "area_st": "Stereo 2.0",
                 "btn_queue": "+ Queue", "btn_all": "Play all", "btn_radio": "Artist radio", "btn_top": "Top tracks",
                 "tracks": "tracks", "titles": "tracks", "albums": "albums", "album": "album", "all": "All", "multi": "Multichannel",
                 "added_f": "Added", "artists": "Artists", "sort_artist": "Sorted by artist A–Z", "sort_name": "Sorted by name A–Z",
                 "sort_added": "Sorted by date added", "t_mixes": "My mixes", "t_new": "New releases", "t_albums": "Favourite albums",
                 "t_hires": "Hi-res", "t_playlists": "Playlists", "t_artists": "Favourite artists", "mix": "Tidal mix",
-                "playlist": "Tidal playlist", "tidal_artist": "Tidal artist", "tidal_state": "TIDAL · CONNECTED · %s",
+                "playlist": "Tidal playlist", "tidal_artist": "Tidal artist", "tidal_state": "Tidal · connected · %s",
                 "tidal_off": "Tidal is not connected: connect it in OPPO Music (Settings)", "loading": "Loading…",
                 "unavailable": "Unavailable for now", "r_fav": "Favourites", "r_rf": "Radio France", "r_lossless": "Lossless",
                 "r_jazz": "Jazz", "no_radio": "No favourite radio yet (add them in OPPO Music)", "fav_on": "In your favourites",
@@ -3173,7 +3172,7 @@ class TvScene:
             if a.get("format") in ("SACD", "DSD"):
                 pills.append(("DSD64", ""))
             if a.get("hires"):
-                pills.append(("HI-RES", "hr"))
+                pills.append(("Hi-Res", "hr"))
             if a.get("dr"):
                 pills.append(("DR %s" % a["dr"], ""))
             total = sum(int(x.get("duration") or 0) for x in tracks)
@@ -3191,7 +3190,7 @@ class TvScene:
         items = d.get("items") or []
         total = sum(int(x.get("duration") or 0) for x in items)
         if kind == "tidal":
-            pills = [("TIDAL", ""), ("HI-RES", "hr") if d.get("quality") == "hires" else ("16/44", "")] + ([("ATMOS", "")] if d.get("atmos") else [])
+            pills = [("Tidal", ""), ("Hi-Res", "hr") if d.get("quality") == "hires" else ("16/44", "")] + ([("Atmos", "")] if d.get("atmos") else [])
             artist, meta = d.get("artist"), " · ".join(str(x) for x in (d.get("year"), "Tidal") if x)
         else:
             pills = [("TIDAL", ""), ("MIX" if kind == "mix" else "PLAYLIST", "")]
@@ -3655,32 +3654,36 @@ class TvScene:
 
     @classmethod
     def chain_values(cls, st, t, compact=False):
-        """The signal chain's five (caption, value) chips and the verdict ("native", "converted", or something else).
-        compact: a shorter source (the full-screen page's capsules are narrower)."""
+        """The signal chain's four (caption, value) chips and the verdict ("native", "converted", or something else).
+        Each value: the format, the frequency and the channels, nothing else (as on the web page's chain card)."""
         ch = st.get("chain") or {}
         pi, dac = ch.get("pi") or {}, ch.get("dac") or {}
         rate = cls.rate_txt
         dsd = (pi.get("codec") or "").upper() == "DSD"
-        if compact:
-            fmt = ("%s/%s" % (pi["bits"], ("%g" % (pi["rate"] / 1000)).replace(".", ",") if cls.lang == "fr" else "%g" % (pi["rate"] / 1000))) \
-                if pi.get("bits") and pi.get("rate") and not dsd else rate(pi.get("rate"), dsd)
-            src = " ".join(x for x in (pi.get("file") or "", fmt, pi.get("channels") if dsd else "") if x)
+        chs = pi.get("channels") or ""
+        fr = cls.lang == "fr"
+
+        def khz(hz):
+            return ("%g" % (hz / 1000)).replace(".", ",") if fr else "%g" % (hz / 1000)
+
+        def join(*parts):
+            return " · ".join(x for x in parts if x)
+        if dsd:
+            mhz = ("%.1f MHz" % (pi["rate"] / 1e6)).replace(".", ",") if fr else "%.1f MHz" % (pi["rate"] / 1e6)
+            src = join(rate(pi.get("rate"), True) + (" " + mhz if pi.get("rate") else ""), chs)
         else:
-            src = " ".join(x for x in (pi.get("file") or "", ("%s bits" % pi["bits"]) if pi.get("bits") else "", rate(pi.get("rate"), dsd), pi.get("channels") or "") if x)
-        chs = pi.get("channels") or ""                  # the stream the USB player sends carries these channels
-        usb = " ".join(x for x in ((pi.get("via") or "MPD") + " · " + (pi.get("codec") or ""), chs) if x) if pi else ""   # via: a renderer (AirPlay, Roon…)
-        # what the DAC's USB receiver takes: its own DSD name (DSD64, DSD128…), as the web page shows it, else PCM and the rate
-        # (seen on the TV: a rate computed from the USB frames read "DSD2")
-        if dac.get("usbDsd"):
-            dmode = str(dac["usbDsd"])
-        elif (dac.get("mode") or "").upper() == "DSD":
-            dmode = "DSD"
-        elif dac.get("usbRate"):
-            dmode = "PCM " + rate(dac["usbRate"])
+            fmt = ("%s/%s" % (pi["bits"], khz(pi["rate"]))) if pi.get("bits") and pi.get("rate") else rate(pi.get("rate"))
+            src = join(" ".join(x for x in (pi.get("file") or "", fmt) if x), chs)
+        native = ch.get("verdict") == "native"
+        if dsd:
+            usb = join(t["dsd_native"] if native else "DSD", chs)
+            dmode = usb
         else:
-            dmode = (dac.get("mode") or "").upper()
-        if dmode and chs:                               # the receiver reports no channel count: the stream's own
-            dmode += " " + chs
+            usb = join(("PCM " + rate(pi["rate"])) if pi.get("rate") else (pi.get("codec") or ""), chs) if pi else ""
+            hz = dac.get("usbRate") or pi.get("rate")
+            dmode = join(("PCM " + rate(hz)) if hz else (dac.get("mode") or "").upper(), chs)
+        if not pi:
+            usb = dmode = ""
         vol = st.get("volume") or {}
         amp = ""
         if vol.get("control") == "denon":
@@ -3688,7 +3691,7 @@ class TvScene:
                 amp = "Denon %s dB" % ("%g" % vol["volume"]).replace("-", "−")
             else:                                       # the unit answers nothing in standby (or is off): say so, not a blank
                 amp = "Denon " + t["amp_off"]
-        chips = [(t["source"], src), (t["usb"], usb), (t["dac_usb"], dmode or "3.40"), (t["dac"], "ES9038PRO 7.1"), (t["amp"], amp)]
+        chips = [(t["source"], src), (t["usb"], usb), (t["dac"], dmode or "–"), (t["amp"], amp)]
         return chips, ch.get("verdict")
 
     @classmethod
@@ -3696,11 +3699,11 @@ class TvScene:
         chips, verdict = cls.chain_values(st, t)
         cv.shapes.append(("line", 80, 996, 1840, 996, (169, 208, 232, 110), 2))
         for k, (cap, val) in enumerate(chips):
-            x = 80 + k * 332
-            cv.rr(x, 962, 306, 68, 34, (18, 22, 30, 236), (169, 208, 232, 95), 2)
+            x = 80 + k * 420
+            cv.rr(x, 962, 394, 68, 34, (18, 22, 30, 236), (169, 208, 232, 95), 2)
             cv.shapes.append(("dot", x + 33, 996, 13, (169, 208, 232, 255)))
             cv.text(x + 62, 976, cap, 15, (169, 208, 232, 220), mono=True)
-            cv.txt(x + 60, 990, 236, 34, "d0", "ffffffff", val or "–")
+            cv.txt(x + 60, 990, 324, 34, "d0", "ffffffff", val or "–")
         if verdict in ("native", "converted"):          # a pill drawn in: green native, orange converted
             line, colour = ((127, 227, 160), (159, 240, 184)) if verdict == "native" else ((255, 176, 96), (255, 200, 140))
             label = t[verdict].lstrip("● ")
@@ -3760,11 +3763,11 @@ class TvScene:
             tags.append((cls.rate_txt(pi.get("rate"), True), ""))
         else:
             if pi.get("bits"):
-                tags.append(("%s BIT" % pi["bits"], ""))
+                tags.append(("%s bits" % pi["bits"], ""))
             if pi.get("rate"):
-                tags.append((cls.rate_txt(pi["rate"]).upper(), ""))
+                tags.append((cls.rate_txt(pi["rate"]), ""))
         if album.get("hires"):
-            tags.append(("HI-RES", "hr"))
+            tags.append(("Hi-Res", "hr"))
         if album.get("dr"):
             tags.append(("DR %s" % album["dr"], ""))
         # the tags and the mode on one row (the mode: both areas of a hybrid disc, the one that plays lit, else the layout)
@@ -3803,11 +3806,11 @@ class TvScene:
             cv.box(80, 836, 1760, 10, "ffffffff", "bar", 5)
             cv.txt(80, 856, 400, 40, "s2", "ffffffff", "{e}")
             cv.txt(1440, 856, 400, 40, "s2", "ffffffff", "{r}", "r")
-        # the signal chain: five linked capsules, then the verdict
+        # the signal chain: four linked capsules, then the verdict
         chips, verdict = cls.chain_values(st, t, compact=True)
         label = t[verdict].lstrip("● ") if verdict in ("native", "converted") else ""
         wb = 58 + TvImages.measure(label, 20, mono=True) if label else 0
-        pw = (1760 - (wb + 18 if wb else 0) - 4 * 26) // 5
+        pw = (1760 - (wb + 18 if wb else 0) - (len(chips) - 1) * 26) // len(chips)
         for k, (cap, val) in enumerate(chips):
             x = 80 + k * (pw + 26)
             if k:
