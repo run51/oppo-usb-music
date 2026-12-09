@@ -418,6 +418,19 @@ window.addEventListener('load', function () {
       out.statsOffline = getComputedStyle(q('.stats')).display;
       out.rediscoverOffline = Array.prototype.filter.call(document.querySelectorAll('.sec.hide-offline'), function (n) { return getComputedStyle(n).display !== 'none'; }).length;
       document.documentElement.classList.remove('offline'); await wait(50);
+      // airplane mode with the home page open: the offline event alone brings the banner, the badge and "Offline"; the online event undoes it
+      var navOn = true; Object.defineProperty(navigator, 'onLine', { get: function () { return navOn; }, configurable: true });
+      navOn = false; window.dispatchEvent(new Event('offline')); await wait(150);
+      out.airBanner = getComputedStyle(q('.off-banner')).display;
+      out.airStats = getComputedStyle(q('.stats')).display;
+      out.airBadge = text('#r-badge');
+      navOn = true; window.dispatchEvent(new Event('online')); await wait(150);
+      out.backBanner = getComputedStyle(q('.off-banner')).display;
+      out.backBadge = text('#r-badge');
+      navOn = false; await wait(3300);                        // an event the WebView missed: the 3 s check finds it
+      out.polledBanner = getComputedStyle(q('.off-banner')).display;
+      navOn = true; await wait(3300);
+      out.polledBack = getComputedStyle(q('.off-banner')).display;
       location.hash = '#/library'; await wait(700);
       out.channelChips = Array.prototype.filter.call(document.querySelectorAll('.fchip'), function (b) { return /^\d\.\d$|^mono$/.test(b.textContent.trim()); }).length;
       // the album: Shuffle plays it in a random order, every track row has its own download icon
@@ -957,6 +970,12 @@ class PageTests(unittest.TestCase):
             self.assertEqual(len(r["statLabels"]), 5)
             self.assertFalse([x for x in r["statLabels"] if "ulticha" in x or "ulticanal" in x.lower()], r["statLabels"])
             self.assertEqual(r["channelChips"], 0)
+
+    def test_airplane_mode_on_the_open_home_page(self):
+        r = self.en
+        self.assertEqual((r["airBanner"], r["airStats"], r["airBadge"]), ("flex", "none", "Server unreachable"))
+        self.assertEqual((r["backBanner"], r["backBadge"]), ("none", "Remote"))
+        self.assertEqual((r["polledBanner"], r["polledBack"]), ("flex", "none"))
 
     def test_offline_banner_and_no_counts_that_would_lie(self):
         r = self.en

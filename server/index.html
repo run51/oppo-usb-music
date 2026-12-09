@@ -11009,6 +11009,25 @@ html.remote body.np-mode .r-badge { display: none; }
 
   if (!REMOTE) loadTidal();
   if (REMOTE) setReach(true);
+  // Away from home the phone's own connectivity drives the banner too: a fetch cannot tell (the app answers from its copies with a 200),
+  // so airplane mode, a lost network and its return are followed from the browser's online/offline state (events, and a light check
+  // every 3 s for a WebView that misses an event).
+  var NAV_ON = true;
+  function netCheck() {
+    if (!REMOTE) return;
+    var on = navigator.onLine !== false;
+    if (on === NAV_ON) return;
+    NAV_ON = on;
+    setReach(on);
+  }
+  if (REMOTE) {
+    NAV_ON = navigator.onLine !== false;
+    if (!NAV_ON) setReach(false);
+    window.addEventListener('offline', netCheck);
+    window.addEventListener('online', netCheck);
+    document.addEventListener('visibilitychange', netCheck);
+    setInterval(netCheck, 3000);
+  }
   renderShell();
   route();
   (function () {
