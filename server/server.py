@@ -285,6 +285,11 @@ class TagCache:
                 log("cannot keep the tags", repr(ex))
 
 
+def uhr_label(bits, rate):
+    """"DXD" for PCM of 24 bits or more at 352.8 kHz and up (24/352.8, 24/384, 32/384, 32/705.6, 32/768), else ""."""
+    return "DXD" if (bits or 0) >= 24 and (rate or 0) >= 352800 else ""
+
+
 def audio_info(path, fresh=False):
     """Tags and format of a FLAC or DSF file: title, track, artist, album, genre, composer (list), label,
     MusicBrainz release id, duration (s), channels, rate, bits. FLAC: STREAMINFO and VORBIS_COMMENT metadata
@@ -761,6 +766,7 @@ class Library:
                     problems.append({"kind": "iso_unreadable", "path": os.path.join(rel_dir, discs[0])})
                 layouts = [x["channels"] for x in toc.get("areas") or [] if x.get("channels")]
                 genre, hires, label = toc.get("genre") or "", True, toc.get("label") or ""
+                uhr = ""
                 meta = {"title": toc.get("textTitle") or "", "artist": toc.get("textArtist") or "", "catalog": toc.get("catalog") or ""}
                 tocs = [toc] + [sacd_toc(os.path.join(folder, d)) or {} for d in discs[1:]]
                 composers = composer_names(t.get("composer") for x in tocs for t in x.get("tracks") or [])
@@ -774,6 +780,7 @@ class Library:
                 layouts = [channels] if channels else []
                 genre = clean_genre(first.get("genre"))
                 hires = fmt == "DSD" or (first.get("bits") or 0) > 16 or (first.get("rate") or 0) > 48000
+                uhr = "" if fmt == "DSD" else uhr_label(first.get("bits"), first.get("rate"))
                 label, mb_release = clean_label(first.get("label")), first.get("mbRelease")
                 n_tracks = len(tracks)
                 composers = composer_names(c for f in tracks for c in audio_info(os.path.join(folder, f)).get("composer") or [])
@@ -786,7 +793,7 @@ class Library:
             albums[album_id] = {
                 "id": album_id, "artist": artist_shown, "artistId": None, "lib": lib,
                 "title": title, "year": year, "tags": display_tags(tags), "format": fmt, "channels": channels,
-                "layouts": layouts, "added": added, "dir": rel_dir, "genre": genre, "hires": hires,
+                "layouts": layouts, "added": added, "dir": rel_dir, "genre": genre, "hires": hires, "uhr": uhr,
                 "cover": folder_cover, "folder_cover": folder_cover, "label": label, "mbRelease": mb_release,
                 "tagComposers": composers, "n": n_tracks, "meta": meta,
                 # what the folders and tags say, before the edits made in the app
@@ -857,7 +864,7 @@ class Library:
                 c = colors.get(a["id"]) or {}
                 albums.append({k: a[k] for k in ("id", "artist", "artistId", "title", "year", "tags", "format", "channels",
                                                  "layouts", "added", "genre", "hires", "dr", "composers")}
-                              | {"cover": bool(a["cover"]), "inFolder": in_folder(a), "count": len(a["discs"]) or len(a["tracks"]), "n": a.get("n") or 0,
+                              | {"uhr": a.get("uhr") or "", "cover": bool(a["cover"]), "inFolder": in_folder(a), "count": len(a["discs"]) or len(a["tracks"]), "n": a.get("n") or 0,
                                  "col": c.get("col"), "deep": c.get("deep"), "bg": c.get("bg")})
             return {"artists": [{"id": a["id"], "name": a["name"], "cover": a["cover"], "albums": a["albums"],
                                  "photo": Artists.has_photo(a["id"]) or os.path.isfile(Artists.path(a["id"], "custom.jpg"))}

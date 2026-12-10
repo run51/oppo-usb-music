@@ -2713,7 +2713,8 @@ details.su-dbg summary,
   // More than two channels (a number, "5.1", "6"...): never offered or shown on the phone, which plays stereo only
   function isMch(v) { var n = parseFloat(v); return !isNaN(n) && n > 2; }
   function showCh(v) { return !!v && !(REMOTE && isMch(v)); }
-  function albumBadge(a) { return a.format === 'SACD' ? 'SACD' : (a.format === 'DSD' ? 'DSF' : a.format) + (showCh(a.channels) ? ' ' + a.channels : ''); }
+  function uhrText(u) { return LANG === 'fr' ? String(u || '').replace('.', ',') : String(u || ''); }      // DXD, 24/384, 32/768, 24/705,6
+  function albumBadge(a) { return a.format === 'SACD' ? 'SACD' : (a.format === 'DSD' ? 'DSF' : a.format) + (a.uhr === 'DXD' ? ' DXD' : '') + (showCh(a.channels) ? ' ' + a.channels : ''); }
   // Cover of an album (the 0.8 signature: id, label, size, then a badge text or options)
   function coverEl(albumId, label, size, opts) {
     var a = albumId && ALBUMS[albumId];
@@ -2789,7 +2790,7 @@ details.su-dbg summary,
   function fileSpecs(tr, a) {
     tr = tr || {};
     var res = tr.bits === 1 && tr.rate ? 'DSD' + Math.round(tr.rate / 44100) : (tr.bits && tr.rate ? tr.bits + '/' + rateText(tr.rate) : null);
-    return [a.format === 'DSD' ? 'DSF' : a.format, res, showCh(tr.channels || a.channels) ? (tr.channels || a.channels) : null].filter(Boolean);
+    return [a.format === 'DSD' ? 'DSF' : a.format, res, a.uhr === 'DXD' ? 'DXD' : null, showCh(tr.channels || a.channels) ? (tr.channels || a.channels) : null].filter(Boolean);
   }
   function sacdSpecs(areas) {
     areas = areas || [];
@@ -3217,22 +3218,22 @@ details.su-dbg summary,
   var FILTER = (function () {
     try {
       var f = JSON.parse(localStorage.getItem(FILTER_KEY) || '{}');
-      return { fmt: asArr(f.fmt), ch: asArr(f.ch), genre: asArr(f.genre), decade: asArr(f.decade), label: asArr(f.label),
+      return { fmt: asArr(f.fmt), ch: asArr(f.ch), genre: asArr(f.genre), decade: asArr(f.decade), label: asArr(f.label), uhr: asArr(f.uhr),
         dr: f.dr || '', sort: f.sort || 'artist', fav: f.fav || '', hires: f.hires || '', nocover: f.nocover || '', dl: f.dl || '' };
-    } catch (e) { return { fmt: [], ch: [], genre: [], decade: [], label: [], dr: '', sort: 'artist', fav: '', hires: '', nocover: '', dl: '' }; }
+    } catch (e) { return { fmt: [], ch: [], genre: [], decade: [], label: [], uhr: [], dr: '', sort: 'artist', fav: '', hires: '', nocover: '', dl: '' }; }
   })();
   function saveFilter() { try { localStorage.setItem(FILTER_KEY, JSON.stringify(FILTER)); } catch (e) { /* not remembered */ } }
   function toggleFilter(group, value) { var a = FILTER[group], i = a.indexOf(value); if (i >= 0) a.splice(i, 1); else a.push(value); saveFilter(); }
-  function clearFilters() { ['fmt', 'ch', 'genre', 'decade', 'label'].forEach(function (g) { FILTER[g] = []; }); FILTER.dr = ''; FILTER.fav = ''; FILTER.hires = ''; FILTER.nocover = ''; FILTER.dl = ''; saveFilter(); refresh(); }
+  function clearFilters() { ['fmt', 'ch', 'genre', 'decade', 'label', 'uhr'].forEach(function (g) { FILTER[g] = []; }); FILTER.dr = ''; FILTER.fav = ''; FILTER.hires = ''; FILTER.nocover = ''; FILTER.dl = ''; saveFilter(); refresh(); }
   function inAny(arr, val) { return !arr.length || arr.indexOf(val) >= 0; }
   function passes(a) {
     return inAny(FILTER.fmt, a.format) && (!FILTER.ch.length || (a.layouts || []).some(function (l) { return FILTER.ch.indexOf(l) >= 0; }))
       && (!FILTER.fav || !!FAVS[a.id]) && (!FILTER.hires || !!a.hires) && inAny(FILTER.genre, genreFamily(a.genre))
-      && inAny(FILTER.decade, decadeOf(a)) && inAny(FILTER.label, a.label || '')
+      && inAny(FILTER.decade, decadeOf(a)) && inAny(FILTER.label, a.label || '') && inAny(FILTER.uhr, a.uhr || '')
       && (!FILTER.dr || (a.dr != null && a.dr >= FILTER.dr)) && (!FILTER.nocover || a.inFolder === false)
       && (!FILTER.dl || !REMOTE_DL || !!dlAlbumState(a.id));
   }
-  function activeFilters() { return FILTER.fmt.length + FILTER.ch.length + FILTER.genre.length + FILTER.decade.length + FILTER.label.length + (FILTER.dr ? 1 : 0) + (FILTER.fav ? 1 : 0) + (FILTER.hires ? 1 : 0) + (FILTER.nocover ? 1 : 0) + (FILTER.dl && REMOTE_DL ? 1 : 0); }
+  function activeFilters() { return FILTER.fmt.length + FILTER.ch.length + FILTER.genre.length + FILTER.decade.length + FILTER.label.length + FILTER.uhr.length + (FILTER.dr ? 1 : 0) + (FILTER.fav ? 1 : 0) + (FILTER.hires ? 1 : 0) + (FILTER.nocover ? 1 : 0) + (FILTER.dl && REMOTE_DL ? 1 : 0); }
   function filtering() { return activeFilters() > 0; }
   var FORMAT_ORDER = ['SACD', 'FLAC', 'DSD'], LAYOUT_ORDER = ['7.1', '6.1', '5.1', '5.0', '4.0', '3.0', '2.0', 'mono'];
   if (REMOTE) FILTER.ch = [];            // the phone plays stereo only: no channel filter is ever kept there
@@ -3866,6 +3867,8 @@ details.su-dbg summary,
     chips.appendChild(el('span', { 'class': 'chip-sep' }));
     chip('fav', '1', t('favorites'), 'heart');
     chip('hires', '1', t('hires'));
+    var uhrs = {}; LIB.albums.forEach(function (a) { if (a.uhr) uhrs[a.uhr] = (a.uhr === 'DXD' ? 0 : parseInt(a.uhr, 10) * 1000 + parseFloat(a.uhr.split('/')[1])); });
+    Object.keys(uhrs).sort(function (x, y) { return uhrs[x] - uhrs[y]; }).forEach(function (u) { chip('uhr', u, uhrText(u)); });
     if (REMOTE_DL) chip('dl', '1', t('dl_filter'), 'dlDone');
     if (LIB.albums.some(function (a) { return a.inFolder === false; }) || FILTER.nocover) chip('nocover', '1', t('f_nocover'));
     function select(group, first, values, label) {
