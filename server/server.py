@@ -299,7 +299,7 @@ def audio_info(path, fresh=False):
     except OSError:
         return {}
     cached = None if fresh else TagCache.get(path, st)
-    if cached is not None:
+    if cached is not None and not (path.lower().endswith(".wv") and "rate" not in cached):       # a .wv read before WavPack was: read again
         return cached
     info = {}
     try:
