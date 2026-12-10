@@ -307,6 +307,8 @@ def audio_info(path, fresh=False):
             ext = os.path.splitext(path)[1].lower()
             if ext == ".flac" and f.read(4) == b"fLaC":
                 info = flac_info(f)
+            elif ext == ".wv":
+                info = wv_info(f, st.st_size)
             elif ext in (".dsf", ".dff"):
                 magic = f.read(4)
                 info = dsf_info(f) if magic == b"DSD " else dff_info(f) if magic == b"FRM8" else {}
@@ -359,6 +361,76 @@ def flac_info(f):
                         info["track"] = int(m.group(0))
         else:
             f.seek(size, 1)
+    return info
+
+
+WV_RATES = (6000, 8000, 9600, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000, 64000, 88200, 96000, 192000)
+
+
+def wv_info(f, size):
+    """WavPack: the first block's header gives the bits (bytes stored less the shift; 32 for float data), the rate (a
+    table, else the 0x27 sub-block: 352.8, 384, 705.6, 768 kHz...), the length, and the 0x0d sub-block the channel count
+    of a multichannel file; the APEv2 tag at the end the title, artist, album, genre, composer and track."""
+    head = f.read(32)
+    if len(head) < 32 or head[:4] != b"wvpk":
+        return {}
+    cksize, = struct.unpack("<I", head[4:8])
+    total, = struct.unpack("<I", head[12:16])
+    flags, = struct.unpack("<I", head[24:28])
+    bits = 32 if flags & 0x80 else (((flags & 3) + 1) * 8 - ((flags >> 13) & 31))
+    rate = WV_RATES[(flags >> 23) & 15] if ((flags >> 23) & 15) < 15 else 0
+    channels = 1 if flags & 4 else 2
+    body = f.read(max(0, min(cksize - 24, 65536)))            # the sub-blocks of the first block
+    pos = 0
+    while pos + 2 <= len(body):
+        ident, n = body[pos], body[pos + 1]
+        pos += 2
+        if ident & 0x80:                                      # large block: 3-byte size
+            n = n | int.from_bytes(body[pos:pos + 2], "little") << 8
+            pos += 2
+        length = n * 2 - (1 if ident & 0x40 else 0)
+        data = body[pos:pos + length]
+        pos += n * 2
+        kind = ident & 0x3F
+        if kind == 0x27 and len(data) >= 3:
+            rate = int.from_bytes(data[:3], "little")
+        elif kind == 0x0D and data:
+            channels = data[0] or channels
+    info = {"rate": rate or None, "channels": channels, "bits": bits,
+            "duration": round(total / rate, 2) if rate and total != 0xFFFFFFFF else None}
+    try:                                                      # APEv2 footer (before an optional ID3v1 tag)
+        for tail in (32, 160):
+            if size < tail + 32:
+                continue
+            f.seek(size - tail)
+            foot = f.read(32)
+            if foot[:8] == b"APETAGEX":
+                tsize, count = struct.unpack("<II", foot[12:20])
+                f.seek(size - tail - tsize + 32)
+                blob = f.read(tsize - 32)
+                q = 0
+                for _ in range(count):
+                    vlen, = struct.unpack("<I", blob[q:q + 4])
+                    q += 8
+                    end = blob.index(b"\0", q)
+                    key = blob[q:end].decode("latin-1").lower()
+                    value = blob[end + 1:end + 1 + vlen].decode("utf-8", "replace").strip("\0 ")
+                    q = end + 1 + vlen
+                    if key in ("title", "artist", "album", "genre") and value:
+                        info.setdefault(key, value)
+                    elif key in ("album artist", "albumartist") and value:
+                        info.setdefault("albumartist", value)
+                    elif key == "composer" and value:
+                        info.setdefault("composer", []).append(value)
+                    elif key in ("label", "publisher") and value:
+                        info.setdefault("label", value)
+                    elif key == "track":
+                        m = re.match(r"\d+", value)
+                        if m:
+                            info["track"] = int(m.group(0))
+                break
+    except (OSError, ValueError, struct.error):
+        pass
     return info
 
 
