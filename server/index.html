@@ -1464,6 +1464,13 @@ body { font-feature-settings: "tnum" 1; }
 }
 @media (prefers-reduced-motion: reduce) { .side-fh { transition: none; } }
 
+/* desktop sidebar: the device card is narrow, so its icon goes and the Source / power buttons keep their room inside the card */
+@media (min-width: 980px) {
+  .sidebar .device .dev-icon { display: none; }
+  .sidebar .device { padding: 12px 14px; }
+  .sidebar .dev-actions { gap: 6px; }
+}
+
 /* album page: neutral light Play button, glass round buttons, glass chips and cards (as in the mock-up) */
 .a-hero .cv { border-radius: 18px; box-shadow: 0 24px 50px -20px rgba(0, 0, 0, .75), 0 0 0 1px rgba(255, 255, 255, .08); }
 .a-title { font-weight: 700; letter-spacing: -.02em; }
