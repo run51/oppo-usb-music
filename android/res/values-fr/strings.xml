@@ -103,6 +103,8 @@
     <string name="auto_library">Bibliothèque</string>
     <string name="auto_radio">Stations de radio</string>
     <string name="auto_recent">Écoutés récemment</string>
+    <string name="auto_resume">Reprendre</string>
+    <string name="auto_resume_album">Reprendre : %s</string>
     <string name="auto_later">À écouter plus tard</string>
     <string name="auto_favorites">Favoris</string>
     <string name="auto_featured">Stations à la une</string>
