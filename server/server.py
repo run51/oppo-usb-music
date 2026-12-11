@@ -4159,7 +4159,7 @@ class TvScene:
                 log("tv: %s failed:" % what, repr(ex))
         threading.Thread(target=run, daemon=True).start()
 
-    TAB_REST = 1.8                   # s the focus rests on a tab before that tab's section replaces the page's content (each switch loads a full-screen background and covers: slow on the player, and it blocks the keys while it runs)
+    TAB_REST = 1.0                   # s the focus rests on a tab before that tab's section replaces the page's content (each switch loads a full-screen background and covers: slow on the player, and it blocks the keys while it runs)
 
     @classmethod
     def settle(cls, force=False):
