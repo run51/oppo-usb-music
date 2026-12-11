@@ -75,7 +75,7 @@ public class AutoBrowserService extends MediaBrowserService {
     // ---------------------------------------------------------------- the tree
 
     private String title(Context c, String key) {
-        int id = c.getResources().getIdentifier(key, "string", c.getPackageName());
+        int id = c.getResources().getIdentifier(key, "string", R.class.getPackage().getName());
         return id == 0 ? key : c.getString(id);
     }
 
@@ -85,7 +85,7 @@ public class AutoBrowserService extends MediaBrowserService {
         ex.putInt(STYLE_PLAYABLE, d.style);
         MediaDescription.Builder b = new MediaDescription.Builder().setMediaId(d.id).setTitle(title(c, d.titleKey)).setExtras(ex);
         if (!d.icon.isEmpty()) {
-            int res = c.getResources().getIdentifier(d.icon, "drawable", c.getPackageName());
+            int res = c.getResources().getIdentifier(d.icon, "drawable", R.class.getPackage().getName());
             if (res != 0) b.setIconUri(Uri.parse("android.resource://" + c.getPackageName() + "/" + res));
         }
         return new MediaBrowser.MediaItem(b.build(), MediaBrowser.MediaItem.FLAG_BROWSABLE);
@@ -94,7 +94,7 @@ public class AutoBrowserService extends MediaBrowserService {
     private MediaBrowser.MediaItem item(Context c, AutoTree.Row r, String group) {
         MediaDescription.Builder b = new MediaDescription.Builder().setMediaId(r.mediaId).setTitle(r.title).setSubtitle(r.subtitle);
         if (r.icon.startsWith("res/")) {
-            int res = c.getResources().getIdentifier(r.icon.substring(4), "drawable", c.getPackageName());
+            int res = c.getResources().getIdentifier(r.icon.substring(4), "drawable", R.class.getPackage().getName());
             if (res != 0) b.setIconUri(Uri.parse("android.resource://" + c.getPackageName() + "/" + res));
         } else if (!r.icon.isEmpty()) b.setIconUri(Uri.parse("content://" + CoverProvider.AUTHORITY + "/" + r.icon));
         Bundle ex = new Bundle();
@@ -175,13 +175,20 @@ public class AutoBrowserService extends MediaBrowserService {
         }
         if (AutoTree.HOME.equals(id)) {          // the groups, as album grids under their titles
             boolean reachable = false;
+            AutoTree.Album last = null;              // the album played last: one tap on it resumes it, ahead of the groups
             for (AutoTree.Def g : AutoTree.groups(AutoTree.HOME)) {
                 AutoLibrary.Listing l = AutoLibrary.albums(c, g.id);
                 reachable |= l.reachable;
+                if (AutoTree.RECENT.equals(g.id) && !l.albums.isEmpty()) last = l.albums.get(0);
                 List<AutoTree.Album> some = l.albums.size() > AutoTree.GROUP_CAP ? l.albums.subList(0, AutoTree.GROUP_CAP) : l.albums;
                 for (AutoTree.Row r : AutoTree.albumRows(some)) out.add(item(c, r, title(c, g.titleKey)));
             }
             if (out.isEmpty() && !reachable) return serverDown(c);
+            if (last != null) {
+                AutoTree.Row r = new AutoTree.Row(AutoTree.album(last.id), String.format(java.util.Locale.ROOT, c.getString(R.string.auto_resume_album), last.title.isEmpty() ? last.id : last.title),
+                        last.artist, "cover/" + last.id, false, true);
+                out.add(0, item(c, r, c.getString(R.string.auto_resume)));
+            }
             return out;
         }
         if (AutoTree.LIBRARY.equals(id)) {
@@ -220,7 +227,7 @@ public class AutoBrowserService extends MediaBrowserService {
         }
         if (AutoTree.FEATURED.equals(id)) {
             for (String key : AutoLibrary.featuredSections(c)) {
-                int res = c.getResources().getIdentifier("auto_sec_" + key.toLowerCase(java.util.Locale.ROOT), "string", c.getPackageName());
+                int res = c.getResources().getIdentifier("auto_sec_" + key.toLowerCase(java.util.Locale.ROOT), "string", R.class.getPackage().getName());
                 out.add(new MediaBrowser.MediaItem(new MediaDescription.Builder().setMediaId(AutoTree.section(key)).setTitle(res == 0 ? key : c.getString(res)).build(),
                         MediaBrowser.MediaItem.FLAG_BROWSABLE));
             }

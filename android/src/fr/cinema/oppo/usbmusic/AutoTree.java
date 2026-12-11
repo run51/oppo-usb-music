@@ -261,7 +261,7 @@ final class AutoTree {
     }
 
     static Row albumRow(Album a) {
-        return new Row(album(a.id), a.title.isEmpty() ? a.id : a.title, a.artist, "cover/" + a.id, true, true);
+        return new Row(album(a.id), a.title.isEmpty() ? a.id : a.title, a.artist, "cover/" + a.id, true, false);
     }
 
     static Row stationRow(Station s) {

@@ -181,7 +181,7 @@ final class AutoLibrary {
     /** The name of a list: its own, else the ready-made list's, in the phone's language. */
     private static String smartName(Context c, String name, String preset) {
         if (!name.isEmpty() || !preset.matches("^[a-z0-9]{1,12}$")) return name;
-        int res = c.getResources().getIdentifier("auto_sl_" + preset, "string", c.getPackageName());
+        int res = c.getResources().getIdentifier("auto_sl_" + preset, "string", R.class.getPackage().getName());
         return res == 0 ? preset : c.getString(res);
     }
 
