@@ -81,7 +81,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.0.32"
+VERSION = "1.0.33"
 ENV = os.environ.get
 
 try:                                     # live spectrum building blocks, next to server.py (an incomplete copy only loses it)

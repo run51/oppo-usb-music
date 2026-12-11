@@ -1,8 +1,17 @@
 # Changelog
 
-## Unreleased
+## 1.0.33 — 2026-12-11
+
+A new look for the page, the DXD format, WavPack files, and fixes found while using it. The Android app goes to 1.0.16.
 
 - **New look for the web page** (same structure and data, only the style changes): the Onest font, calmer translucent panels over the blurred cover backdrop, a floating rounded tab bar on phones and a floating side panel with a gliding hover highlight on computers, sentence-case labels instead of small capitals, the library figures folding under a *Library* line on the home page (the state is remembered), and the album page with a light Play button, glass round buttons and chips. Onest is under the SIL Open Font License (`fonts/OFL-onest.txt`).
+- **Signal chain, simpler**: each stage shows only the format, the frequency and the channels ("FLAC 24/352,8" and "5.1"), and the OPPO stage is called "OPPO DAC" when the USB player plays. The details sheet keeps every row. Alerts (sound cut, amplifier in standby or off) keep their text.
+- **DXD**: albums of PCM at 24 bits or more and 352.8 kHz or more (24/352.8, 24/384, 32/384, 32/705.6, 32/768) are labelled DXD on their cover and on the album page, and can be filtered (a *DXD* chip after *Hi-res*, shown only when the library has some).
+- **WavPack**: the rate, bits, channels, length and APEv2 tags of `.wv` files are read, so they get their channel layout, the Hi-res and DXD marks and their tags (a `.wv` read before is read again).
+- **Amplifier input follows the album at once**: with the USB player, the Denon goes to its multichannel or stereo input as soon as an audio-file album is started (from its channel layout) instead of about ten seconds later when the stream plays, and asks again when MPD has not given the stream's format yet (a 5.1 album started right after a stereo one could stay on the stereo input). A Denon that stops answering is shown without a state (not "on") and the connection is made again.
+- **The player's own TV page**: the same look (Onest for what the server draws, sentence-case labels, filled format pills), the signal chain as one glass card, and a tab's content follows the cursor after 1 s of rest instead of 0.45 s (each switch loaded a full-screen background and covers, and made the next key wait for seconds).
+- **Android app 1.0.16 (versionCode 21)**: Android Auto's now-playing screen shows the artist ("Artist — Album") and the file's quality ("FLAC 24/96", also on the subtitle line because many head units hide the description), a *Resume* row opens Home, and an album opens its page instead of playing at once. These were checked in a car, but the 1.0.15 app did not contain them. Install it over the previous one, or from *Settings > Updates*.
+- **Known limits, said plainly**: at 768 kHz the USB DAC crackles with the USB player (24/768 FLAC), while 705.6 kHz and 384 kHz are clean; the cause is not found yet, so keep such files at 705.6 kHz or below for now. `.wv` files with no length in their header show no duration.
 
 ## 1.0.32 — 2026-12-09
 
