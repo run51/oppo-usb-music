@@ -8300,7 +8300,7 @@ class PiPlayer:
             self.oppo_on_usb(reopen=True, wake=wake)
             self.denon_on()
 
-    def follow_denon(self):
+    def follow_denon(self, attempt=0):
         """The Denon on the input of what plays: multichannel analog for more than two channels, stereo (XLR) for two."""
         st = self.st
         if not DENON or st.get("state") != "play" or not DENON.state.get("connected") or DENON.state.get("power") != "ON":
@@ -8308,6 +8308,15 @@ class PiPlayer:
         try:
             channels = int((st.get("audio") or "").rsplit(":", 1)[1])
         except (IndexError, ValueError):
+            # MPD gives the stream's format a moment after the track starts (nothing else tells us again): ask again
+            if attempt < 6:
+                def again():
+                    try:
+                        self.refresh()
+                        self.follow_denon(attempt + 1)
+                    except (MpdError, OSError):
+                        pass
+                threading.Timer(1.2, again).start()
             return
         output = "multich" if channels > 2 else "analog"
         sent = getattr(self, "denon_sent", None)
