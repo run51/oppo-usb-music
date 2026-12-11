@@ -8322,9 +8322,29 @@ class PiPlayer:
                 pass
 
     # ------------------------------------------------------------------ playback
+    def denon_early(self, album):
+        """The Denon goes to the input of what is asked as soon as the playback is asked, not about ten seconds later when the
+        stream plays (the player takes that long to switch on and lock): from the album's channel layout, audio files only;
+        follow_denon corrects it once the stream's own channel count is known."""
+        if not DENON or not DENON.state.get("connected") or DENON.state.get("power") != "ON" or album.get("discs"):
+            return
+        m = re.fullmatch(r"(\d)\.(\d)", str(album.get("channels") or ""))
+        if not m:
+            return
+        channels = int(m.group(1)) + int(m.group(2))
+        output = "multich" if channels > 2 and DENON.multich_input else "analog"
+        if DENON.view().get("output") != output:
+            self.denon_sent = (output, time.time())
+            log("Pi: Denon on its %s input at once (%d channels)" % ("multichannel" if output == "multich" else "stereo", channels))
+            try:
+                DENON.set_output(output)
+            except ValueError:
+                pass
+
     def play(self, album, disc=None, track=None):
         uris, start = self.album_uris(album, disc, track)
         self.ensure_chain()
+        self.denon_early(album)
         self.dsp_follow(uris[start] if 0 <= start < len(uris) else None)
         self.mpd.commands([("clear",)] + [("add", u) for u in uris] + [("play", start)])
         self.started_at = time.time()
