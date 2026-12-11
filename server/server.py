@@ -7045,10 +7045,30 @@ class Denon:
             pass
 
     def _poll(self):
+        silent = False
         while True:
             time.sleep(self.POLL_S)
             if self.state["connected"]:
                 self.refresh()
+                time.sleep(2)
+                # The unit (or its bridge) answers nothing any more while the connection looks open: the last state is
+                # old news, not "on": forget it (the page then shows no state) and reconnect, until it answers again.
+                if self.state.get("at") and time.time() - self.state["at"] > 3 * self.POLL_S:
+                    if not silent:
+                        log("Denon: no answer for %d s, its last state is dropped and the connection is made again" % (time.time() - self.state["at"]))
+                        silent = True
+                    with self.lock:
+                        for k in ("power", "source", "volume", "mute", "mode", "inputMode"):
+                            self.state[k] = None
+                        s = self.sock
+                    try:
+                        if s:
+                            s.shutdown(socket.SHUT_RDWR)       # the reader thread sees it and reconnects
+                    except OSError:
+                        pass
+                elif silent:
+                    log("Denon: answers again")
+                    silent = False
 
     def set_volume(self, db):
         db = max(-80.0, min(float(self.max_volume), float(db)))
