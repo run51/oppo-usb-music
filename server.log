@@ -1,0 +1,19 @@
+2026-12-11 19:49:39 not set up yet: open the page's settings (the OPPO's and the USB player's addresses are needed)
+2026-12-11 19:49:39 OPPO USB Music 1.0.33 | music: /music | libraries: ['(all)'] | OPPO: 192.0.2.1 | USB player: - | audio files: on | app address: :0
+2026-12-11 19:49:39 installing Pillow into /data/pylib (once) for cover thumbnails…
+2026-12-11 19:49:39 indexed 0 artists, 0 albums in 0.0 s
+2026-12-11 19:49:39 library index not saved: FileNotFoundError(2, 'No such file or directory')
+2026-12-11 19:49:39 listening on port 8098
+2026-12-11 19:49:48 USB player assistant: 2 computer(s) with SSH, 0 NAS on 172.18.0
+2026-12-11 19:49:51 installing paramiko 5.1.0 into /data/pylib-ssh (once) for the USB player's install…
+2026-12-11 19:49:59 installing ffmpeg in the container (once) for the dynamic range…
+2026-12-11 19:50:27 USB player installed at 172.18.0.3 (1.0.33)
+2026-12-11 19:50:27 settings saved: restarting
+2026-12-11 19:50:29 OPPO USB Music 1.0.33 | music: /music | libraries: ['(all)'] | OPPO: 192.0.2.1 | USB player: 172.18.0.3 | audio files: on | app address: 172.18.0.4:0
+2026-12-11 19:50:29 Pi: MPD at 172.18.0.3:6600 plays everything (the OPPO is its DAC)
+2026-12-11 19:50:29 indexed 0 artists, 0 albums in 0.0 s
+2026-12-11 19:50:29 spectrum: off (create spectrum.on in the data folder to turn it on) (UDP 192.0.2.1:47281, delay 0.40 s)
+2026-12-11 19:50:29 listening on port 8098
+2026-12-11 19:50:29 spectrum: MPD output control failed: MpdError('mpd_unreachable: [Errno 111] Connection refused')
+2026-12-11 19:50:29 Pi: MPD unreachable ([Errno 111] Connection refused), retrying
+2026-12-11 19:50:45 USB player updated at 172.18.0.3 (1.0.33)
