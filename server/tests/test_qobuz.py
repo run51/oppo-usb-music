@@ -41,6 +41,8 @@ def body_of(req):
     """The request's body: JSON, or the fields of a form (a dict of strings)."""
     if not req.data:
         return None
+    if dict(req.header_items()).get("Content-type", "").startswith("text/plain"):
+        return {"text": req.data.decode()}
     if dict(req.header_items()).get("Content-type") == "application/x-www-form-urlencoded":
         return {k: v[0] for k, v in urllib.parse.parse_qs(req.data.decode()).items()}
     return json.loads(req.data)
@@ -205,7 +207,7 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(info, {"url": "https://stream.example/abc.flac", "format": "flac", "bits": 16, "rate": 44.1, "mime": "audio/flac"})
         url, _ = fake.calls[-1]
         q = dict(x.split("=") for x in url.split("?", 1)[1].split("&"))
-        self.assertEqual(set(q) - {"request_ts", "request_sig"}, {"track_id", "format_id"})   # no "intent" and no others
+        self.assertEqual(set(q) - {"request_ts", "request_sig"}, {"track_id", "format_id", "intent"})   # the scheme of the open tools: format_id, intent=stream, track_id
         self.assertEqual(q["format_id"], "6")                                                  # lossless -> format_id 6
 
     def test_file_url_quality_picks_the_format_id(self):
@@ -596,13 +598,14 @@ class SignInTests(unittest.TestCase):
 
 SECRET_OK = "ab" * 16
 FAKE_APP = "987654321"
+FAKE_KEY = "Zk3pQ9wLm2"
 
 
 def fake_bundle(app_id=FAKE_APP, secrets=("0" * 32, SECRET_OK)):
     """A fake of the web player's script, in the shape the parser reads: seeds, then info and extras per time zone.
     Each secret is stored as base64 split in three, with 44 junk characters after the extras (dropped by the scheme)."""
     zones = ["alpha", "bravo", "charlie"]
-    out = 'x={production:{api:{appId:"%s",appSecret:"%s"}}};' % (app_id, "f" * 32)
+    out = 'x={production:{api:{appId:"%s",appSecret:"%s"}},privateKey: "%s"};' % (app_id, "f" * 32, FAKE_KEY)
     for i, sec in enumerate(secrets):
         b = base64.b64encode(sec.encode()).decode()
         z = zones[i]
@@ -641,7 +644,7 @@ class DiscoverTests(unittest.TestCase):
     def test_parse_and_discover(self):
         calls = []
         found = qobuz.discover(fake_web(fake_bundle(), calls=calls))
-        self.assertEqual(found, {"app_id": FAKE_APP, "candidates": ["0" * 32, SECRET_OK]})
+        self.assertEqual(found, {"app_id": FAKE_APP, "candidates": ["0" * 32, SECRET_OK], "private_key": FAKE_KEY})
         self.assertEqual([c[0] for c in calls], ["https://play.qobuz.com/login", "https://play.qobuz.com/resources/9.9.9-b001/bundle.js"])
         self.assertEqual(calls[0][1]["User-agent"], "OPPO-USB-Music")
 
@@ -666,7 +669,7 @@ class DiscoverTests(unittest.TestCase):
 
 def sig_of(url, secret):
     ts = int(url.split("request_ts=")[1].split("&")[0])
-    return qobuz.request_sig("trackgetFileUrl", {"format_id": 5, "track_id": 77}, ts, secret)
+    return qobuz.request_sig("trackgetFileUrl", {"format_id": 5, "intent": "stream", "track_id": 77}, ts, secret)
 
 
 class AutoSignInTests(unittest.TestCase):
@@ -716,6 +719,103 @@ class AutoSignInTests(unittest.TestCase):
         qobuz.sign_in(self.s, self.client, self.cat, MAIL, PW, discover=lambda: 1 / 0)
         self.assertFalse(self.s.load().get("auto"))
         self.assertEqual([m for m, b, g in self.fake.bodies], ["user/login"])
+
+
+class OAuthTests(unittest.TestCase):
+    CODE = "code-FAKE-1234abcd"
+
+    def setUp(self):
+        self.logs = []
+        self.seen = {}
+
+        def callback(url, body):
+            q = dict(urllib.parse.parse_qsl(url.split("?", 1)[1]))
+            self.seen["cb"] = q
+            if q.get("code") != self.CODE or q.get("private_key") != FAKE_KEY or q.get("app_id") != FAKE_APP:
+                return 401
+            return {"token": "oauth-token-123456"}
+        self.answers = {"oauth/callback": callback, "user/login": LOGIN_OK["user"] and {"user": {"display_name": "Oauth Person"}},
+                        "user/get": {"display_name": "Oauth Person"},
+                        "catalog/search": {"tracks": {"items": [{"id": 77, "streamable": True}]}},
+                        "track/getFileUrl": lambda url, body: {"url": "https://cdn/never-read"} if sig_of(url, SECRET_OK) in url else 400}
+        self.s, self.client, self.fake, self.clk, self.path = make(self.answers, connected=False)
+        self.client.log = lambda *a: self.logs.append(" ".join(map(str, a)))
+        self.cat = qobuz.QobuzCatalog(self.client, clock=self.clk)
+        self.found = lambda: {"app_id": FAKE_APP, "candidates": ["0" * 32, SECRET_OK], "private_key": FAKE_KEY}
+
+    def test_code_of_accepts_the_address_or_the_bare_code(self):
+        c = self.CODE
+        for pasted in (c, "http://localhost:47283/?code=%s" % c, "http://localhost:47283/?code_autorisation=%s&x=1" % c, "localhost:47283/?code=%s" % c,
+                       "  http://localhost:1/#code=%s " % c, "?code=%s" % c):
+            self.assertEqual(qobuz.code_of(pasted), c, pasted)
+        for bad in ("", None, "http://localhost:1/", "has space in it", "<script>", "http://localhost:1/?error=denied", "a"):
+            self.assertIsNone(qobuz.code_of(bad), bad)
+
+    def test_the_address_to_open(self):
+        url = qobuz.oauth_url(self.s, "http://localhost:47283", discover=self.found)
+        self.assertEqual(url, "https://www.qobuz.com/signin/oauth?ext_app_id=%s&redirect_url=http://localhost:47283" % FAKE_APP)
+        d = self.s.load()
+        self.assertEqual((d["app_id"], d["private_key"], d["auto"]), (FAKE_APP, FAKE_KEY, True))
+        self.assertNotIn(FAKE_KEY, url)
+        for bad in ("https://evil.example", "http://evil.example:80", "javascript:alert(1)", ""):
+            with self.assertRaises(qobuz.QobuzError):
+                qobuz.oauth_url(self.s, bad, discover=self.found)
+
+    def test_no_private_key_in_the_player_means_unavailable(self):
+        with self.assertRaises(qobuz.QobuzError) as cm:
+            qobuz.oauth_url(self.s, "http://localhost:47283", discover=lambda: {"app_id": FAKE_APP, "candidates": [], "private_key": None})
+        self.assertEqual(cm.exception.code, "qobuz_oauth_unavailable")
+
+    def test_finish_exchanges_the_code_and_keeps_only_the_token_and_the_name(self):
+        qobuz.oauth_url(self.s, "http://localhost:47283", discover=self.found)
+        name = qobuz.oauth_finish(self.s, self.client, self.cat, "http://localhost:47283/?code=" + self.CODE)
+        self.assertEqual(name, "Oauth Person")
+        self.assertEqual(self.seen["cb"], {"code": self.CODE, "private_key": FAKE_KEY, "app_id": FAKE_APP})
+        d = self.s.load()
+        self.assertEqual((d["token"], d["user"], d["secret"]), ("oauth-token-123456", "Oauth Person", SECRET_OK))
+        methods = [(m, g) for m, b, g in self.fake.bodies]
+        self.assertEqual(methods[:2], [("oauth/callback", "GET"), ("user/login", "POST")])
+        profile = self.fake.bodies[1][1]
+        self.assertEqual(profile, {"text": "extra=partner"})
+        self.assertEqual(self.fake.calls[1][1]["X-user-auth-token"], "oauth-token-123456")
+        self.assertNotIn("X-user-auth-token", self.fake.calls[0][1])
+        self.assertEqual(oct(os.stat(self.path).st_mode & 0o777), "0o600")
+        with open(self.path) as f:
+            stored = f.read()
+        for v in (self.CODE, "never-read"):
+            self.assertNotIn(v, stored)
+        for v in (self.CODE, FAKE_KEY, "oauth-token-123456", SECRET_OK):
+            self.assertNotIn(v, "\n".join(self.logs))
+
+    def test_refusals_are_coded_and_never_pause_or_leak(self):
+        qobuz.oauth_url(self.s, "http://localhost:47283", discover=self.found)
+        for status in (401, 403, 400):
+            self.answers["oauth/callback"] = status
+            with self.assertRaises(qobuz.QobuzError) as cm:
+                qobuz.oauth_finish(self.s, self.client, self.cat, self.CODE)
+            self.assertEqual(cm.exception.code, "qobuz_oauth_refused")
+            self.assertEqual(self.client.paused_for(), 0)                  # a refused code does not pause Qobuz for half an hour
+            self.assertNotIn(self.CODE, repr(cm.exception))
+        self.assertFalse(self.s.connected)
+        with self.assertRaises(qobuz.QobuzError) as cm:
+            qobuz.oauth_finish(self.s, self.client, self.cat, "nothing usable here")
+        self.assertEqual(cm.exception.code, "qobuz_oauth_bad_code")
+        self.answers["oauth/callback"] = {"nope": 1}
+        with self.assertRaises(qobuz.QobuzError) as cm:
+            qobuz.oauth_finish(self.s, self.client, self.cat, self.CODE)
+        self.assertEqual(cm.exception.code, "qobuz_error")
+
+    def test_finish_without_start_is_unavailable_and_a_rejected_token_is_not_kept(self):
+        with self.assertRaises(qobuz.QobuzError) as cm:
+            qobuz.oauth_finish(self.s, self.client, self.cat, self.CODE)
+        self.assertEqual(cm.exception.code, "qobuz_oauth_unavailable")
+        self.s.save_app(FAKE_APP, private_key=FAKE_KEY)
+        self.answers["user/login"] = 401                                       # profile refused, then user/get refused too
+        self.answers["user/get"] = 401
+        with self.assertRaises(qobuz.QobuzError) as cm:
+            qobuz.oauth_finish(self.s, self.client, self.cat, self.CODE)
+        self.assertEqual(cm.exception.code, "qobuz_oauth_refused")
+        self.assertFalse(self.s.connected)
 
 
 class FileRouteTests(unittest.TestCase):

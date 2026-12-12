@@ -123,6 +123,30 @@ class QobuzApi(unittest.TestCase):
         self.assertEqual((st["state"], st["connected"], st["user"]), ("expired", False, "Some One"))
         self.assertEqual(call("POST", "/api/qobuz/logout", {})[0]["state"], "missing_app_id")
 
+    def test_browser_sign_in_routes(self):
+        code, key = "code-FAKE-1234abcd", "Zk3pQ9wLm2"
+        found = lambda: {"app_id": "123456789", "candidates": [], "private_key": key}
+        self.fake.answers["oauth/callback"] = lambda url, body: {"token": "oauth-token-123456"} if "code=" + code in url else 401
+        self.fake.answers["user/login"] = {"user": {"display_name": "Oauth Person"}}
+        self.fake.answers["catalog/search"] = {"tracks": {"items": []}}
+        with mock.patch.object(S.qobuz, "discover", found):
+            out, status = call("POST", "/api/qobuz/oauth-start", {})
+        self.assertEqual(status, 200)
+        self.assertEqual(out["url"], "https://www.qobuz.com/signin/oauth?ext_app_id=123456789&redirect_url=http://localhost:%d" % S.PORT)
+        self.assertNotIn(key, json.dumps(out))
+        self.assertEqual(call("POST", "/api/qobuz/oauth-finish", {"pasted": "nonsense words"}), ({"error": "qobuz_oauth_bad_code"}, 400))
+        self.assertEqual(call("POST", "/api/qobuz/oauth-finish", {"pasted": "http://localhost:1/?code=wrong-code"}), ({"error": "qobuz_oauth_refused"}, 401))
+        st, status = call("POST", "/api/qobuz/oauth-finish", {"pasted": "http://localhost:%d/?code=%s" % (S.PORT, code)})
+        self.assertEqual((st["state"], st["user"], status), ("connected", "Oauth Person", 200))
+        self.assertNotIn(key, json.dumps(st))
+        self.assertNotIn(code, open(self.session.path).read())
+
+    def test_oauth_start_when_the_player_cannot_be_read(self):
+        def down():
+            raise S.qobuz.QobuzError("qobuz_discovery_failed", 502)
+        with mock.patch.object(S.qobuz, "discover", down):
+            self.assertEqual(call("POST", "/api/qobuz/oauth-start", {}), ({"error": "qobuz_discovery_failed"}, 502))
+
     def test_paused_state(self):
         call("POST", "/api/qobuz/login", {"token": "tok-1234567890", "app_id": "123456789"})
         self.fake.answers["album/getFeatured"] = 429

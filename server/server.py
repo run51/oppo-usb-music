@@ -20756,7 +20756,7 @@ class Handler(BaseHTTPRequestHandler):
         return self.send_json({"error": "not_found"}, 404)
 
     def qobuz_post(self, url, body):
-        """POST /api/qobuz/signin {email, password} (finds the web player's application id itself, one user/login call, only the token is kept), /api/qobuz/detect, /api/qobuz/app {app_id, secret?},
+        """POST /api/qobuz/signin {email, password} (finds the web player's application id itself, one user/login call, only the token is kept), /api/qobuz/oauth-start, /api/qobuz/oauth-finish {pasted} (browser sign-in), /api/qobuz/detect, /api/qobuz/app {app_id, secret?},
         /api/qobuz/check {track_id?}, /api/qobuz/login {token, app_id, secret?} (the owner's own, pasted: kept in a private file, never logged),
         /api/qobuz/logout, /api/qobuz/secret {secret}, /api/qobuz/play {kind: album|playlist|track|tracks, id | ids, start}."""
         if qobuz is None:
@@ -20765,11 +20765,22 @@ class Handler(BaseHTTPRequestHandler):
             return self.qobuz_play(body)
         try:
             if url.path == "/api/qobuz/login":
+                app_id = str(body.get("app_id") or "").strip() or QOBUZ_SESSION.load().get("app_id") or ""
+                if not app_id:                       # a pasted token with no application number: the web player's own is used
+                    found = qobuz.discover()
+                    QOBUZ_SESSION.save_app(found["app_id"], candidates=found["candidates"], auto=True, private_key=found.get("private_key"))
+                    app_id = found["app_id"]
                 qobuz.login(QOBUZ_SESSION, QOBUZ_CLIENT, QOBUZ_CATALOG, str(body.get("token") or "").strip(),
-                            str(body.get("app_id") or "").strip(), body.get("secret") or None)
+                            app_id, body.get("secret") or QOBUZ_SESSION.load().get("secret") or None)
+                qobuz.detect_secret(QOBUZ_SESSION, QOBUZ_CLIENT)
                 return self.send_json(qobuz_status())
             if url.path == "/api/qobuz/signin":      # {email, password}: used once, kept nowhere (only the token comes back from Qobuz)
                 qobuz.sign_in(QOBUZ_SESSION, QOBUZ_CLIENT, QOBUZ_CATALOG, body.get("email"), body.get("password"))
+                return self.send_json(qobuz_status())
+            if url.path == "/api/qobuz/oauth-start":     # the address to open on Qobuz (its own sign-in page: the password never comes here)
+                return self.send_json({"url": qobuz.oauth_url(QOBUZ_SESSION, "http://localhost:%d" % PORT)})
+            if url.path == "/api/qobuz/oauth-finish":    # {pasted}: the address the browser landed on (or its code); becomes the token
+                qobuz.oauth_finish(QOBUZ_SESSION, QOBUZ_CLIENT, QOBUZ_CATALOG, str(body.get("pasted") or "")[:2000])
                 return self.send_json(qobuz_status())
             if url.path == "/api/qobuz/detect":      # 'Detect again': the web player is read once more (application id / signing secret)
                 qobuz.redetect(QOBUZ_SESSION, QOBUZ_CLIENT)

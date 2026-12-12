@@ -723,6 +723,7 @@ input[type="range"]:disabled { opacity: .4; }
 @media (max-width: 360px) { .settings .libs { columns: 1; } }
 .settings .adv { margin-top: 30px; border-top: 1px solid var(--line); padding-top: 14px; }
 .qb-step { font: 700 15px var(--font-display); letter-spacing: -.01em; margin: 14px 0 8px; }
+#s-qb-oauth-link { color: var(--accent); text-decoration: underline; }
 .qb-card { border: 1px solid var(--line); border-radius: 18px; padding: 16px; background: rgba(255, 255, 255, .035); }
 .qb-card .qb-step:first-child { margin-top: 0; }
 .settings .adv summary { font: 500 11px var(--font-spec); letter-spacing: .1em; text-transform: uppercase; color: var(--muted); margin-bottom: 14px; }
@@ -2368,7 +2369,7 @@ details.su-dbg summary,
     s_qb_connected: "Connected",
     s_qb_connected_as: "Connected as {0}",
     s_qb_token: "Token",
-    s_qb_token_help: "The user token of your account (the application number above must be the one that issued it).",
+    s_qb_token_help: "A token you already have: on play.qobuz.com, signed in, browser developer tools, Local Storage, the \"localuser\" entry, its \"token\" value.",
     s_qb_app: "Application number",
     s_qb_app_help: "The number of the application your token belongs to (digits only).",
     s_qb_secret: "Secret (optional)",
@@ -2376,7 +2377,14 @@ details.su-dbg summary,
     s_qb_secret2_help: "Add it now, or later from here: 32 hexadecimal characters. Not needed to browse.",
     s_qb_step1: "Your account", s_qb_step2: "Test", s_qb_live: "This card acts at once: the Save button of the page is for the other settings.", s_qb_secret_missing: "Qobuz’s signing secret was not found yet: browsing works, playback needs it.", s_qb_detect: "Detect again",
     s_qb_email: "E-mail", s_qb_pass: "Password", s_qb_pass_help: "Sent to Qobuz once to get your token, then forgotten: the server keeps only the token and your name.",
-    s_qb_signin: "Sign in", s_qb_signing: "Signing in to Qobuz…",
+    s_qb_signin: "Sign in with Qobuz", s_qb_signing: "Signing in to Qobuz…", s_qb_oauth_starting: "Preparing Qobuz’s sign-in page…", s_qb_oauth_finish: "Finish the sign-in",
+    s_qb_oauth_help: "Qobuz’s own sign-in page opens in a new tab: your password never comes to this server.",
+    s_qb_oauth_steps: "1. Sign in on the Qobuz tab. 2. Qobuz then sends your browser to an address that starts with http://localhost and does not load (unless the browser runs on this server): that is normal. 3. Copy that whole address from the address bar and paste it below.",
+    s_qb_oauth_open: "Open Qobuz’s sign-in page again", s_qb_oauth_paste: "Address you were sent to", s_qb_oauth_paste_help: "The full address (or only the code after code=).",
+    s_qb_pw_title: "Password sign-in", s_qb_pw_help: "Qobuz refuses this way for most accounts since spring 2026: kept in case it works for yours.", s_qb_pw_signin: "Sign in with the password",
+    err_qobuz_oauth_bad_code: "No code found in what you pasted: paste the whole address of the page you were sent to.",
+    err_qobuz_oauth_refused: "Qobuz refused this code (expired or already used): start the sign-in again.",
+    err_qobuz_oauth_unavailable: "Qobuz’s browser sign-in could not be prepared (connection details missing): use a token below.",
     s_qb_expired: "Your Qobuz session has expired: sign in again.",
     s_qb_test: "Test the connection", s_qb_no_streaming: "no streaming with this account",
     s_qb_track: "Track number (optional)", s_qb_track_help: "Also asks Qobuz for the file of this one track (needs the secret); nothing is played.", s_qb_track_ok: "track file OK ({0})",
@@ -2450,7 +2458,7 @@ details.su-dbg summary,
     s_qb_connected: "Connecté",
     s_qb_connected_as: "Connecté : {0}",
     s_qb_token: "Jeton",
-    s_qb_token_help: "Le jeton utilisateur de votre compte (le numéro d’application ci-dessus doit être celui qui l’a émis).",
+    s_qb_token_help: "Un jeton que vous avez déjà : sur play.qobuz.com, connecté, outils de développement du navigateur, Stockage local, entrée « localuser », valeur « token ».",
     s_qb_app: "Numéro d’application",
     s_qb_app_help: "Le numéro de l’application à laquelle appartient votre jeton (chiffres seulement).",
     s_qb_secret: "Secret (facultatif)",
@@ -2458,7 +2466,14 @@ details.su-dbg summary,
     s_qb_secret2_help: "À ajouter maintenant ou plus tard, ici : 32 caractères hexadécimaux. Pas nécessaire pour parcourir.",
     s_qb_step1: "Votre compte", s_qb_step2: "Test", s_qb_live: "Cette carte agit tout de suite : le bouton Enregistrer de la page sert aux autres réglages.", s_qb_secret_missing: "Le secret de signature de Qobuz n’a pas encore été trouvé : la navigation marche, la lecture en a besoin.", s_qb_detect: "Détecter à nouveau",
     s_qb_email: "Adresse e-mail", s_qb_pass: "Mot de passe", s_qb_pass_help: "Envoyé une seule fois à Qobuz pour obtenir votre jeton, puis oublié : le serveur ne garde que le jeton et votre nom.",
-    s_qb_signin: "Se connecter", s_qb_signing: "Connexion à Qobuz…",
+    s_qb_signin: "Se connecter avec Qobuz", s_qb_signing: "Connexion à Qobuz…", s_qb_oauth_starting: "Préparation de la page de connexion de Qobuz…", s_qb_oauth_finish: "Terminer la connexion",
+    s_qb_oauth_help: "La page de connexion de Qobuz s’ouvre dans un nouvel onglet : votre mot de passe ne vient jamais sur ce serveur.",
+    s_qb_oauth_steps: "1. Connectez-vous dans l’onglet Qobuz. 2. Qobuz renvoie ensuite votre navigateur vers une adresse qui commence par http://localhost et qui ne s’affiche pas (sauf si le navigateur tourne sur ce serveur) : c’est normal. 3. Copiez cette adresse complète dans la barre d’adresse et collez-la ci-dessous.",
+    s_qb_oauth_open: "Rouvrir la page de connexion de Qobuz", s_qb_oauth_paste: "Adresse vers laquelle vous avez été renvoyé", s_qb_oauth_paste_help: "L’adresse complète (ou seulement le code après code=).",
+    s_qb_pw_title: "Connexion par mot de passe", s_qb_pw_help: "Qobuz la refuse pour la plupart des comptes depuis le printemps 2026 : gardée au cas où elle marche pour le vôtre.", s_qb_pw_signin: "Se connecter avec le mot de passe",
+    err_qobuz_oauth_bad_code: "Aucun code trouvé dans ce que vous avez collé : collez l’adresse complète de la page vers laquelle vous avez été renvoyé.",
+    err_qobuz_oauth_refused: "Qobuz a refusé ce code (expiré ou déjà utilisé) : recommencez la connexion.",
+    err_qobuz_oauth_unavailable: "La connexion par navigateur de Qobuz n’a pas pu être préparée (informations de connexion absentes) : utilisez un jeton ci-dessous.",
     s_qb_expired: "Votre session Qobuz a expiré : reconnectez-vous.",
     s_qb_test: "Tester la connexion", s_qb_no_streaming: "pas d’écoute en flux avec ce compte",
     s_qb_track: "Numéro de piste (facultatif)", s_qb_track_help: "Demande aussi à Qobuz le fichier de cette seule piste (il faut le secret) ; rien n’est lu.", s_qb_track_ok: "fichier de la piste OK ({0})",
@@ -9201,27 +9216,52 @@ details.su-dbg summary,
             field('s-qb-secret2', t('s_qb_secret'), secret, t('s_qb_secret2_help')), go2, res2]));
         return;
       }
-      // not connected: ONE form (e-mail, password); the server finds the web player's application id itself. The Advanced
-      // block (application number, secret, pasted token) opens when that fails or when Qobuz refuses the password sign-in.
+      // not connected: ONE button, "Sign in with Qobuz": Qobuz's own sign-in page opens in a new tab (the password never comes to
+      // this server), the browser is then sent to a localhost address that does not load when it is not on this machine: the
+      // address is pasted here and the server turns its code into the token. The Advanced block (pasted token, application
+      // number and secret, and the old password sign-in that Qobuz now refuses) opens when something fails.
       var adv = null;
-      var email = el('input', { id: 's-qb-email', type: 'email', autocomplete: 'off', spellcheck: 'false', autocapitalize: 'off' });
-      var pass = el('input', { id: 's-qb-pass', type: 'password', autocomplete: 'off', spellcheck: 'false' });
       var res = el('div', { 'class': 'result', id: 's-qb-result' });
+      var paste = el('input', { id: 's-qb-paste', type: 'text', autocomplete: 'off', spellcheck: 'false', autocapitalize: 'off' });
+      var resP = el('div', { 'class': 'result', id: 's-qb-paste-result' });
+      var pasteBox = el('div', { id: 's-qb-paste-box', hidden: true });
+      var openAdv = function (code) {
+        if (!adv) return;
+        adv.open = true;
+        var tk = $(code === 'qobuz_discovery_failed' ? 's-qb-app' : 's-qb-token'); if (tk) setTimeout(function () { tk.focus(); }, 50);
+      };
+      var goF = el('button', { 'class': 'btn primary wide', type: 'button', id: 's-qb-oauth-finish', onclick: function () {
+        goF.disabled = true; result(resP, true, t('s_qb_signing'));
+        api('qobuz/oauth-finish', { pasted: paste.value.trim() }).then(function (s2) { paste.value = ''; changed(s2); toast(t('qb_logged_in')); draw(s2); })
+          .catch(function (e) { goF.disabled = false; result(resP, false, errText(e)); if (e.code === 'qobuz_oauth_unavailable') openAdv(e.code); });
+      } }, [svgIcon('', ICON_CHECK), t('s_qb_oauth_finish')]);
+      var link = el('a', { id: 's-qb-oauth-link', href: '#', target: '_blank', rel: 'noopener', text: t('s_qb_oauth_open') });
+      pasteBox.append(el('div', { 'class': 'help', style: 'margin:0 0 10px', text: t('s_qb_oauth_steps') }), el('div', { style: 'margin:0 0 12px' }, [link]),
+        field('s-qb-paste', t('s_qb_oauth_paste'), paste, t('s_qb_oauth_paste_help')), goF, resP);
       var go = el('button', { 'class': 'btn primary wide', type: 'button', id: 's-qb-signin', onclick: function () {
-        go.disabled = true; result(res, true, t('s_qb_signing'));
-        api('qobuz/signin', { email: email.value.trim(), password: pass.value }).then(function (s2) { pass.value = ''; email.value = ''; changed(s2); toast(t('qb_logged_in')); draw(s2); })
-          .catch(function (e) {
-            pass.value = ''; go.disabled = false;
-            result(res, false, errText(e));
-            if (adv && (e.code === 'qobuz_discovery_failed' || e.code === 'qobuz_bad_credentials' || e.code === 'qobuz_bad_app_id')) {
-              adv.open = true;
-              var tk = $(e.code === 'qobuz_discovery_failed' ? 's-qb-app' : 's-qb-token'); if (tk) setTimeout(function () { tk.focus(); }, 50);
-            }
-          });
-      } }, [svgIcon('', ICON_CHECK), t('s_qb_signin')]);
+        var w = null; try { w = window.open('', '_blank'); } catch (x) { w = null; }       // opened at once (a popup after an async call is blocked)
+        go.disabled = true; result(res, true, t('s_qb_oauth_starting'));
+        api('qobuz/oauth-start', {}).then(function (r) {
+          go.disabled = false; res.textContent = ''; res.className = 'result';
+          link.href = r.url; pasteBox.hidden = false;
+          if (w) { try { w.location.href = r.url; } catch (x) { /* the link is there */ } }
+          paste.focus();
+        }).catch(function (e) {
+          go.disabled = false; if (w) { try { w.close(); } catch (x) { /* nothing */ } }
+          result(res, false, errText(e)); openAdv(e.code);
+        });
+      } }, [t('s_qb_signin')]);
       var step1 = el('div', { id: 's-qb-step1' }, [
         s.state === 'expired' ? el('div', { 'class': 'result ko', id: 's-qb-expired', text: t('s_qb_expired', s.user || '') }) : null,
-        field('s-qb-email', t('s_qb_email'), email), field('s-qb-pass', t('s_qb_pass'), pass, t('s_qb_pass_help')), go, res]);
+        el('div', { 'class': 'help', style: 'margin:0 0 12px', text: t('s_qb_oauth_help') }), go, res, pasteBox]);
+      var email = el('input', { id: 's-qb-email', type: 'email', autocomplete: 'off', spellcheck: 'false', autocapitalize: 'off' });
+      var pass = el('input', { id: 's-qb-pass', type: 'password', autocomplete: 'off', spellcheck: 'false' });
+      var resW = el('div', { 'class': 'result', id: 's-qb-pw-result' });
+      var goW = el('button', { 'class': 'btn', type: 'button', id: 's-qb-pw-signin', onclick: function () {
+        goW.disabled = true; result(resW, true, t('s_qb_signing'));
+        api('qobuz/signin', { email: email.value.trim(), password: pass.value }).then(function (s2) { pass.value = ''; email.value = ''; changed(s2); toast(t('qb_logged_in')); draw(s2); })
+          .catch(function (e) { pass.value = ''; goW.disabled = false; result(resW, false, errText(e)); });
+      } }, [t('s_qb_pw_signin')]);
       var app = el('input', { id: 's-qb-app', type: 'text', inputmode: 'numeric', autocomplete: 'off', spellcheck: 'false' });
       var secret = el('input', { id: 's-qb-secret', type: 'password', autocomplete: 'off', spellcheck: 'false' });
       var token = el('input', { id: 's-qb-token', type: 'password', autocomplete: 'off', spellcheck: 'false' });
@@ -9242,9 +9282,11 @@ details.su-dbg summary,
       adv = el('details', { 'class': 'adv', id: 's-qb-adv' }, [el('summary', { text: t('s_qb_advanced') }),
         el('div', { 'class': 'help', style: 'margin:0 0 12px', text: t('s_qb_adv_help') }),
         fileNote,
+        field('s-qb-token', t('s_qb_token'), token, t('s_qb_token_help')), goK, resA,
         field('s-qb-app', t('s_qb_app'), app, s.appId ? t('s_qb_app_saved') : t('s_qb_app_help')),
         field('s-qb-secret', t('s_qb_secret'), secret, t('s_qb_secret_help')), goA,
-        field('s-qb-token', t('s_qb_token'), token, t('s_qb_token_help')), goK, resA]);
+        el('h3', { 'class': 'qb-step', text: t('s_qb_pw_title') }), el('div', { 'class': 'help', style: 'margin:0 0 8px', text: t('s_qb_pw_help') }),
+        field('s-qb-email', t('s_qb_email'), email), field('s-qb-pass', t('s_qb_pass'), pass, t('s_qb_pass_help')), goW, resW]);
       acct.appendChild(el('div', { 'class': 'help', style: 'margin:0 0 10px', text: t('s_qb_tab_appears') }));
       acct.append(step1, adv);
     }
