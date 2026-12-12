@@ -264,17 +264,54 @@ def _plain(html):
 
 class QobuzSession:
     """The user's token and the application id (and optional secret) the user supplies, in one private file."""
-    def __init__(self, path, write_private, read_json):
+    FILE_KEYS = ("app_id", "secret", "token")
+
+    def __init__(self, path, write_private, read_json, file_path=None):
         self.path, self._write, self._read = path, write_private, read_json
+        self.file_path = file_path          # optional qobuz.json of the owner (app_id, secret, token; no e-mail, no password)
         self.lock = threading.Lock()
         self.data = None
 
+    def _file(self):
+        d = self._read(self.file_path) if self.file_path else None
+        return {k: v for k, v in d.items() if k in self.FILE_KEYS and isinstance(v, str) and v.strip()} if isinstance(d, dict) else {}
+
+    def _loaded(self):
+        if self.data is None:
+            d = self._read(self.path) or {}
+            self.data = d if isinstance(d, dict) else {}
+        return self.data
+
     def load(self):
+        """session.json's values; what the file route (qobuz.json) has is used for the keys session.json lacks, unless
+        they were forgotten on purpose (disconnect, refused token: "ignore_file")."""
         with self.lock:
-            if self.data is None:
-                d = self._read(self.path) or {}
-                self.data = d if isinstance(d, dict) else {}
-            return dict(self.data)
+            d = dict(self._loaded())
+            ignore = d.get("ignore_file") or []
+            for k, v in self._file().items():
+                if not d.get(k) and k not in ignore:
+                    d[k], d["from_file_" + k] = v.strip(), True
+            return d
+
+    def file_keys(self):
+        """The keys the file route provides now (names only)."""
+        with self.lock:
+            return sorted(self._file()) if self.file_path else []
+
+    def save_app(self, app_id, secret=None):
+        """The application id (and secret) alone, before any sign-in; the token, if any, is left as it is."""
+        if not (isinstance(app_id, str) and re.match(r"^[0-9]{6,12}$", app_id)):
+            raise QobuzError("qobuz_bad_app_id", 400)
+        if secret is not None and not (isinstance(secret, str) and re.match(r"^[0-9a-f]{32}$", secret)):
+            raise QobuzError("qobuz_bad_secret", 400)
+        with self.lock:
+            d = dict(self._loaded())
+            d["app_id"] = app_id
+            if secret is not None:
+                d["secret"] = secret
+            d["ignore_file"] = [k for k in (d.get("ignore_file") or []) if k not in ("app_id",) + (("secret",) if secret else ())]
+            self._write(self.path, d)
+            self.data = d
 
     def save(self, token, app_id, secret=None, user=None):
         if not (isinstance(token, str) and 8 <= len(token) <= 400 and re.match(r"^[\x21-\x7e]+$", token)):
@@ -283,7 +320,7 @@ class QobuzSession:
             raise QobuzError("qobuz_bad_app_id", 400)
         if secret is not None and not (isinstance(secret, str) and re.match(r"^[0-9a-f]{32}$", secret)):
             raise QobuzError("qobuz_bad_secret", 400)
-        data = {"token": token, "app_id": app_id, "secret": secret, "user": user, "saved": int(time.time())}
+        data = {"token": token, "app_id": app_id, "secret": secret, "user": user, "saved": int(time.time())}   # never a password or an e-mail
         with self.lock:
             self._write(self.path, data)
             self.data = data
@@ -291,10 +328,11 @@ class QobuzSession:
     def drop_token(self):
         """The token was refused: it is forgotten (the application id stays), so Qobuz is no longer 'configured'."""
         with self.lock:
-            d = dict(self.data if self.data is not None else (self._read(self.path) or {}))
+            d = dict(self._loaded())
             d.pop("token", None)
             d.pop("secret", None)
-            d.pop("user", None)
+            d["expired"] = True                          # the page offers a new sign-in
+            d["ignore_file"] = sorted(set(d.get("ignore_file") or []) | {"token", "secret"})
             self.data = d
             try:
                 self._write(self.path, d)
@@ -303,11 +341,16 @@ class QobuzSession:
 
     def clear(self):
         with self.lock:
-            self.data = {}
+            self.data = {"ignore_file": list(self.FILE_KEYS)} if self.file_path and self._file() else {}
             try:
                 os.remove(self.path)
             except OSError:
                 pass
+            if self.data:
+                try:
+                    self._write(self.path, self.data)
+                except OSError:
+                    pass
 
     @property
     def connected(self):
@@ -342,7 +385,7 @@ class QobuzClient:
         """POST an application/x-www-form-urlencoded body, as the web player does (favorite/create, favorite/delete)."""
         return self.get(method, None, form=form)
 
-    def get(self, method, params=None, signed=False, auth=True, body=None, form=None):
+    def get(self, method, params=None, signed=False, auth=True, body=None, form=None, bad_request=None):
         s = self.session.load()
         if not s.get("app_id") or (auth and not s.get("token")):
             raise QobuzError("qobuz_not_connected", 401)
@@ -385,9 +428,11 @@ class QobuzClient:
                 if ex.code == 401:
                     if auth:
                         self.session.drop_token()
-                    raise QobuzError("qobuz_login_required", 401)
+                    raise QobuzError("qobuz_login_required" if auth else "qobuz_bad_credentials", 401)
                 if ex.code == 404:
                     raise QobuzError("not_found", 404)
+                if ex.code == 400 and bad_request:           # e.g. user/login with an application id Qobuz does not know
+                    raise QobuzError(bad_request, 400)
                 if ex.code == 400 and tried_unsigned:        # an unsigned list call refused: it wants the signature, so the secret
                     raise QobuzError("qobuz_no_secret", 400)
                 raise QobuzError("qobuz_refused", 502)
@@ -782,3 +827,51 @@ def login(session, client, catalog, token, app_id, secret=None):
     name = who.get("display_name") or who.get("login")
     session.save(token, app_id, secret, user=str(name)[:60] if name else None)
     return name
+
+
+# ---------------------------------------------------------------------------------------------------- sign-in with the account
+
+def _plan_of(who):
+    """(plan label, best quality the account streams: hires | lossless | mp3 | none) from user/login's or user/get's answer."""
+    cred = who.get("credential") if isinstance(who.get("credential"), dict) else {}
+    par = cred.get("parameters") if isinstance(cred.get("parameters"), dict) else {}
+    sub = who.get("subscription") if isinstance(who.get("subscription"), dict) else {}
+    label = cred.get("label") or sub.get("offer") or ""
+    best = "hires" if par.get("hires_streaming") else "lossless" if par.get("lossless_streaming") else "mp3" if (par or cred) else "none"
+    return str(label)[:60], best
+
+
+def sign_in(session, client, catalog, email, password):
+    """ONE user/login call with the application id the user supplied; keeps ONLY the token and the display name (the
+    e-mail and the password live in this function's frame and in the request, nowhere else: not stored, not logged,
+    not in any error). Errors: qobuz_missing_app_id, qobuz_bad_credentials (401), qobuz_bad_app_id (400), plus the
+    client's (qobuz_paused, qobuz_unreachable...). Returns the account's display name (may be None)."""
+    s = session.load()
+    if not s.get("app_id"):
+        raise QobuzError("qobuz_missing_app_id", 400)
+    if not (isinstance(email, str) and isinstance(password, str) and 3 <= len(email.strip()) <= 200 and 1 <= len(password) <= 200):
+        raise QobuzError("qobuz_bad_credentials", 400)
+    out = client.get("user/login", {"email": email.strip(), "password": password}, auth=False, bad_request="qobuz_bad_app_id")
+    token = out.get("user_auth_token")
+    user = out.get("user") if isinstance(out.get("user"), dict) else {}
+    if not isinstance(token, str):
+        raise QobuzError("qobuz_error", 502)
+    name = user.get("display_name") or user.get("login")
+    session.save(token, s["app_id"], s.get("secret") or None, user=str(name)[:60] if name else None)
+    catalog.clear()
+    return name
+
+
+def check(client):
+    """The 'Test' button: user/get with the stored token. {user, plan, quality} (quality: the best the account streams).
+    qobuz_login_required (the token is refused: it is forgotten, the page offers a new sign-in) or the client's errors."""
+    who = client.get(VALIDATE)
+    plan, best = _plan_of(who)
+    name = who.get("display_name") or who.get("login")
+    return {"user": str(name)[:60] if name else None, "plan": plan, "quality": best}
+
+
+def test_track(client, track_id, quality):
+    """The optional, explicit test of one track's getFileUrl (owner's say-so): {format, bits, rate}, never the URL."""
+    info = file_url(client, track_id, quality)
+    return {"format": info["format"], "bits": info["bits"], "rate": info["rate"]}

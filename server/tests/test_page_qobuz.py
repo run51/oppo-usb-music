@@ -123,7 +123,7 @@ BODY_OFF = r"""
       out.noEnable = !q('#s-qb-on');
       q('#s-qb-token').value = 'tok-refused-1234'; q('#s-qb-app').value = '123456789';
       q('#s-qb-validate').click(); await wait(600);
-      out.refused = text('#s-qb-result'); out.tabAfterRefuse = !!q('#tabbar a[data-nav="qobuz"]');
+      out.refused = text('#s-qb-app-result'); out.tabAfterRefuse = !!q('#tabbar a[data-nav="qobuz"]');
       q('#s-qb-token').value = 'tok-good-1234567'; q('#s-qb-validate').click(); await wait(800);
       out.connectedText = text('#s-qb-state'); out.tabAfterLogin = !!q('#tabbar a[data-nav="qobuz"]');
       out.tokenKept = !q('#s-qb-token');

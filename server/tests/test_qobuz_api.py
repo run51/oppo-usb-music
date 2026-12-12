@@ -84,6 +84,48 @@ class QobuzApi(unittest.TestCase):
         self.assertEqual(call("GET", "/api/qobuz/home")[1], 401)
         self.assertFalse(call("GET", "/api/qobuz/status")[0]["connected"])
 
+    def test_card_flow_states_and_the_password_stays_out(self):
+        pw = "Zx9-hunter2-SENTINEL"
+        self.fake.answers["user/login"] = {"user_auth_token": "tok-from-qobuz-123", "user": {"display_name": "Some One"}}
+        self.fake.answers["user/get"] = {"display_name": "Some One", "credential": {"label": "Sublime", "parameters": {"lossless_streaming": True}}}
+        self.assertEqual(call("GET", "/api/qobuz/status")[0]["state"], "missing_app_id")
+        self.assertEqual(call("POST", "/api/qobuz/signin", {"email": "a@b.c", "password": pw}), ({"error": "qobuz_missing_app_id"}, 400))
+        self.assertEqual(call("POST", "/api/qobuz/app", {"app_id": "12x"}), ({"error": "qobuz_bad_app_id"}, 400))
+        st, code = call("POST", "/api/qobuz/app", {"app_id": "123456789"})
+        self.assertEqual((st["state"], st["appId"], st["connected"]), ("not_connected", True, False))
+        self.fake.answers["user/login"] = 401
+        st, code = call("POST", "/api/qobuz/signin", {"email": "a@b.c", "password": pw})
+        self.assertEqual((st, code), ({"error": "qobuz_bad_credentials"}, 401))
+        self.fake.answers["user/login"] = {"user_auth_token": "tok-from-qobuz-123", "user": {"display_name": "Some One"}}
+        st, code = call("POST", "/api/qobuz/signin", {"email": "a@b.c", "password": pw})
+        self.assertEqual((st["state"], st["user"], code), ("connected", "Some One", 200))
+        self.assertNotIn(pw, json.dumps(st))
+        chk, code = call("POST", "/api/qobuz/check", {})
+        self.assertEqual((chk["user"], chk["plan"], chk["quality"], code), ("Some One", "Sublime", "lossless", 200))
+        self.assertNotIn("track", chk)
+        self.assertEqual(call("POST", "/api/qobuz/check", {"track_id": "x1"}), ({"error": "bad_request"}, 400))
+        with open(self.session.path) as f:
+            self.assertNotIn(pw, f.read())
+        self.fake.answers["user/get"] = 401                                  # token expired
+        self.assertEqual(call("POST", "/api/qobuz/check", {}), ({"error": "qobuz_login_required"}, 401))
+        st = call("GET", "/api/qobuz/status")[0]
+        self.assertEqual((st["state"], st["connected"], st["user"]), ("expired", False, "Some One"))
+        self.assertEqual(call("POST", "/api/qobuz/logout", {})[0]["state"], "missing_app_id")
+
+    def test_paused_state(self):
+        call("POST", "/api/qobuz/login", {"token": "tok-1234567890", "app_id": "123456789"})
+        self.fake.answers["album/getFeatured"] = 429
+        call("GET", "/api/qobuz/home")
+        st = call("GET", "/api/qobuz/status")[0]
+        self.assertEqual((st["state"], st["connected"]), ("paused", True))
+        self.assertGreater(st["pausedFor"], 0)
+
+    def test_check_with_an_explicit_track_test(self):
+        call("POST", "/api/qobuz/login", {"token": "tok-1234567890", "app_id": "123456789", "secret": "a" * 32})
+        self.fake.answers["track/getFileUrl"] = {"url": "https://cdn/x", "mime_type": "audio/flac", "bit_depth": 24, "sampling_rate": 96}
+        out, code = call("POST", "/api/qobuz/check", {"track_id": "1001"})
+        self.assertEqual(out["track"], {"format": "flac", "bits": 24, "rate": 96})
+
     def test_quality_setting(self):
         self.assertEqual(sorted(S.qobuz.QUALITIES), ["hires", "hires96", "lossless", "mp3"])
         base = dict(S.SETTINGS, oppo_host="192.0.2.1")

@@ -488,6 +488,142 @@ class LoginTests(unittest.TestCase):
 
 
 
+PW, MAIL = "Zx9-hunter2-SENTINEL", "someone.sentinel@example.org"
+LOGIN_OK = {"user_auth_token": "tok-from-qobuz-123", "user": {"display_name": "Some One", "credential": {"label": "Studio Premier", "parameters": {"hires_streaming": True, "lossless_streaming": True}}}}
+
+
+class SignInTests(unittest.TestCase):
+    def setUp(self):
+        self.logs = []
+
+    def build(self, login, connected=False, app=True):
+        s, client, fake, clk, path = make({"user/login": login, "user/get": LOGIN_OK["user"] | {"login": "so"}}, connected=False)
+        client.log = lambda *a: self.logs.append(" ".join(str(x) for x in a))
+        if app:
+            s.save_app("123456789")
+        return s, client, fake, qobuz.QobuzCatalog(client, clock=clk), path
+
+    def test_sign_in_keeps_only_the_token_and_the_name(self):
+        s, client, fake, cat, path = self.build(LOGIN_OK)
+        self.assertEqual(qobuz.sign_in(s, client, cat, MAIL, PW), "Some One")
+        self.assertEqual(len(fake.calls), 1)                              # ONE call
+        url, headers = fake.calls[0]
+        self.assertIn("/user/login?", url)
+        self.assertNotIn("X-user-auth-token", headers)
+        d = s.load()
+        self.assertEqual((d["token"], d["user"], d["app_id"]), ("tok-from-qobuz-123", "Some One", "123456789"))
+        self.assertTrue(s.connected)
+        self.assertEqual(oct(os.stat(path).st_mode & 0o777), "0o600")
+
+    def test_the_password_and_the_mail_are_nowhere(self):
+        for login in (LOGIN_OK, 401, 400, 429, 403, 500, {"nothing": 1}, {"user_auth_token": 5}):
+            s, client, fake, cat, path = self.build(login)
+            err = ""
+            try:
+                qobuz.sign_in(s, client, cat, MAIL, PW)
+            except qobuz.QobuzError as ex:
+                err = "%s %s %r %r" % (ex.code, ex.status, ex, ex.args)
+            with open(path) as f:
+                stored = f.read()
+            for secret in (PW, MAIL, "hunter2"):
+                self.assertNotIn(secret, stored)
+                self.assertNotIn(secret, err)
+                self.assertNotIn(secret, "\n".join(self.logs))
+                self.assertNotIn(secret, repr(s.load()))
+        self.assertTrue(self.logs)                                       # (the refusals were logged, without it)
+
+    def test_error_codes(self):
+        cases = ((401, "qobuz_bad_credentials"), (400, "qobuz_bad_app_id"), (429, "qobuz_paused"), (403, "qobuz_paused"), ({"x": 1}, "qobuz_error"))
+        for login, code in cases:
+            s, client, fake, cat, path = self.build(login)
+            with self.assertRaises(qobuz.QobuzError) as cm:
+                qobuz.sign_in(s, client, cat, MAIL, PW)
+            self.assertEqual(cm.exception.code, code)
+            self.assertFalse(s.connected)
+
+    def test_missing_app_id_and_unreachable_and_bad_input(self):
+        s, client, fake, cat, path = self.build(LOGIN_OK, app=False)
+        with self.assertRaises(qobuz.QobuzError) as cm:
+            qobuz.sign_in(s, client, cat, MAIL, PW)
+        self.assertEqual((cm.exception.code, fake.calls), ("qobuz_missing_app_id", []))
+        s.save_app("123456789")
+        for bad in (("", PW), (MAIL, ""), (None, PW), (MAIL, 5)):
+            with self.assertRaises(qobuz.QobuzError) as cm:
+                qobuz.sign_in(s, client, cat, *bad)
+            self.assertEqual(cm.exception.code, "qobuz_bad_credentials")
+        self.assertEqual(fake.calls, [])
+        client.opener = lambda req, timeout: (_ for _ in ()).throw(urllib.error.URLError("down " + req.full_url))
+        with self.assertRaises(qobuz.QobuzError) as cm:
+            qobuz.sign_in(s, client, cat, MAIL, PW)
+        self.assertEqual(cm.exception.code, "qobuz_unreachable")
+        self.assertNotIn(PW, str(cm.exception))
+
+    def test_sign_in_keeps_the_secret_given_with_the_app(self):
+        s, client, fake, cat, path = self.build(LOGIN_OK)
+        s.save_app("123456789", "ab" * 16)
+        qobuz.sign_in(s, client, cat, MAIL, PW)
+        self.assertEqual(s.load()["secret"], "ab" * 16)
+
+    def test_check_reports_the_account_and_an_expired_token_asks_for_a_new_sign_in(self):
+        s, client, fake, cat, path = self.build(LOGIN_OK)
+        qobuz.sign_in(s, client, cat, MAIL, PW)
+        self.assertEqual(qobuz.check(client), {"user": "Some One", "plan": "Studio Premier", "quality": "hires"})
+        fake.answers["user/get"] = {"display_name": "Free", "credential": {}}
+        self.assertEqual(qobuz.check(client)["quality"], "none")
+        fake.answers["user/get"] = 401
+        with self.assertRaises(qobuz.QobuzError) as cm:
+            qobuz.check(client)
+        self.assertEqual(cm.exception.code, "qobuz_login_required")
+        d = s.load()
+        self.assertTrue(d.get("expired") and not d.get("token") and d["app_id"] == "123456789" and d["user"] == "Some One")
+
+    def test_track_test_never_returns_the_url(self):
+        s, client, fake, cat, path = self.build(LOGIN_OK)
+        s.save_app("123456789", "ab" * 16)
+        qobuz.sign_in(s, client, cat, MAIL, PW)
+        fake.answers["track/getFileUrl"] = {"url": "https://cdn/x?sig=SECRETSIG", "mime_type": "audio/flac", "bit_depth": 24, "sampling_rate": 96}
+        out = qobuz.test_track(client, 1001, "hires")
+        self.assertEqual(out, {"format": "flac", "bits": 24, "rate": 96})
+        self.assertNotIn("SECRETSIG", repr(out))
+
+
+class FileRouteTests(unittest.TestCase):
+    def mk(self, filedata):
+        s, client, fake, clk, path = make({"user/get": {"display_name": "F"}}, connected=False)
+        fp = os.path.join(os.path.dirname(path), "qobuz.json")
+        if filedata is not None:
+            with open(fp, "w") as f:
+                json.dump(filedata, f)
+        s.file_path = fp
+        return s, client, fake, path
+
+    def test_file_values_fill_what_session_lacks_and_are_reported(self):
+        s, client, fake, path = self.mk({"app_id": "123456789", "secret": "cd" * 16, "token": "tok-file-1234567", "email": "x@y.z", "password": "nope"})
+        d = s.load()
+        self.assertEqual((d["app_id"], d["token"], d["from_file_token"]), ("123456789", "tok-file-1234567", True))
+        self.assertTrue(s.connected)
+        self.assertEqual(s.file_keys(), ["app_id", "secret", "token"])             # no e-mail, no password key is ever taken
+        client.get("user/get")                                                      # and it is used
+        self.assertEqual(fake.calls[0][1]["X-user-auth-token"], "tok-file-1234567")
+
+    def test_disconnect_and_refused_token_are_not_undone_by_the_file(self):
+        s, client, fake, path = self.mk({"app_id": "123456789", "token": "tok-file-1234567"})
+        s.clear()
+        self.assertFalse(s.connected)
+        s2 = qobuz.QobuzSession(path, s._write, s._read, file_path=s.file_path)     # after a restart
+        self.assertFalse(s2.connected)
+        s3, client3, fake3, path3 = self.mk({"app_id": "123456789", "token": "tok-file-1234567"})
+        fake3.answers["user/get"] = 401
+        with self.assertRaises(qobuz.QobuzError):
+            client3.get("user/get")
+        self.assertFalse(s3.connected)
+        self.assertTrue(s3.load()["app_id"])
+
+    def test_no_file_no_change(self):
+        s, client, fake, path = self.mk(None)
+        self.assertEqual((s.load(), s.file_keys()), ({}, []))
+
+
 def raw_track(i, artist="Band %d", title="Song %d", streamable=True, previewable=True, **extra):
     """A track as dynamic/suggest and track/get give it (performer, album with image, flags at the top)."""
     return dict({"id": i, "title": title % i if "%d" in title else title, "duration": 200, "streamable": streamable, "previewable": previewable,

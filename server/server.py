@@ -11314,16 +11314,22 @@ def qobuz_fetch(url):
 
 if qobuz is not None:
     QOBUZ_COVERS = qobuz.QobuzCovers(os.path.join(QOBUZ_DIR, "covers"), qobuz_fetch)
-    QOBUZ_SESSION = qobuz.QobuzSession(os.path.join(QOBUZ_DIR, "session.json"), write_private, read_json)
+    QOBUZ_SESSION = qobuz.QobuzSession(os.path.join(QOBUZ_DIR, "session.json"), write_private, read_json,
+                                       file_path=os.path.join(DATA_DIR, "qobuz.json"))
     QOBUZ_CLIENT = qobuz.QobuzClient(QOBUZ_SESSION, log=log)
     QOBUZ_CATALOG = qobuz.QobuzCatalog(QOBUZ_CLIENT)
 
 
 def qobuz_status():
     s = QOBUZ_SESSION.load() if QOBUZ_SESSION else {}
-    return {"connected": bool(s.get("token")), "user": s.get("user"), "signed": bool(s.get("secret")),
-            "appId": bool(s.get("app_id")), "quality": SETTINGS["qobuz_quality"],
-            "pausedFor": QOBUZ_CLIENT.paused_for() if QOBUZ_CLIENT else 0}
+    paused = QOBUZ_CLIENT.paused_for() if QOBUZ_CLIENT else 0
+    connected, has_app, expired = bool(s.get("token")), bool(s.get("app_id")), bool(s.get("expired")) and not s.get("token")
+    # state: stable codes the card reads (never a secret): connected | paused | expired | missing_app_id | not_connected
+    state = "paused" if connected and paused else "connected" if connected else "expired" if expired and has_app else "missing_app_id" if not has_app else "not_connected"
+    return {"connected": connected, "user": s.get("user"), "signed": bool(s.get("secret")),
+            "appId": has_app, "quality": SETTINGS["qobuz_quality"], "pausedFor": paused, "state": state,
+            "fileKeys": QOBUZ_SESSION.file_keys() if QOBUZ_SESSION else [],
+            "fromFile": sorted(k for k in ("app_id", "secret", "token") if s.get("from_file_" + k))}
 
 
 def tidal_cache_path(path, libraries=()):
@@ -20749,7 +20755,8 @@ class Handler(BaseHTTPRequestHandler):
         return self.send_json({"error": "not_found"}, 404)
 
     def qobuz_post(self, url, body):
-        """POST /api/qobuz/login {token, app_id, secret?} (the owner's own, pasted: kept in a private file, never logged),
+        """POST /api/qobuz/signin {email, password} (one user/login call, only the token is kept), /api/qobuz/app {app_id, secret?},
+        /api/qobuz/check {track_id?}, /api/qobuz/login {token, app_id, secret?} (the owner's own, pasted: kept in a private file, never logged),
         /api/qobuz/logout, /api/qobuz/secret {secret}, /api/qobuz/play {kind: album|playlist|track|tracks, id | ids, start}."""
         if qobuz is None:
             return self.send_json({"error": "qobuz_missing"}, 403)
@@ -20760,6 +20767,21 @@ class Handler(BaseHTTPRequestHandler):
                 qobuz.login(QOBUZ_SESSION, QOBUZ_CLIENT, QOBUZ_CATALOG, str(body.get("token") or "").strip(),
                             str(body.get("app_id") or "").strip(), body.get("secret") or None)
                 return self.send_json(qobuz_status())
+            if url.path == "/api/qobuz/signin":      # {email, password}: used once, kept nowhere (only the token comes back from Qobuz)
+                qobuz.sign_in(QOBUZ_SESSION, QOBUZ_CLIENT, QOBUZ_CATALOG, body.get("email"), body.get("password"))
+                return self.send_json(qobuz_status())
+            if url.path == "/api/qobuz/app":         # {app_id, secret?}: the user's own application, before the sign-in
+                QOBUZ_SESSION.save_app(str(body.get("app_id") or "").strip(), str(body.get("secret") or "").strip() or None)
+                return self.send_json(qobuz_status())
+            if url.path == "/api/qobuz/check":       # the card's Test button (user/get) and, on the owner's say-so, one track's getFileUrl
+                out = qobuz.check(QOBUZ_CLIENT)
+                if body.get("track_id") not in (None, ""):
+                    tid = str(body.get("track_id")).strip()
+                    if not tid.isdigit():
+                        return self.send_json({"error": "bad_request"}, 400)
+                    out["track"] = qobuz.test_track(QOBUZ_CLIENT, int(tid), SETTINGS["qobuz_quality"])
+                out["status"] = qobuz_status()
+                return self.send_json(out)
             if url.path == "/api/qobuz/logout":
                 QOBUZ_SESSION.clear()
                 QOBUZ_CATALOG.clear()
