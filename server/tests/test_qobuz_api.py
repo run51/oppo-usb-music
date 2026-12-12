@@ -1,5 +1,6 @@
 """The Qobuz routes of the page's server (foundation): off by default, read only, never on the remote listener.
 Run: python3 -I server/tests/test_qobuz_api.py"""
+import io
 import json
 import os
 import sys
@@ -21,6 +22,7 @@ class Out:
     def __init__(self):
         self.sent = []
         self.send_json = lambda obj, code=200, **k: self.sent.append((obj, code))
+        self.headers = {"Host": "192.168.2.59:47283"}
         # qobuz_post special-cases /api/qobuz/play by calling self.qobuz_play: bound here too (real Handler method,
         # this fake object as self), so routing through qobuz_post is exercised, not just qobuz_play on its own.
         self.qobuz_play = types.MethodType(S.Handler.qobuz_play, self)
@@ -133,14 +135,103 @@ class QobuzApi(unittest.TestCase):
         with mock.patch.object(S.qobuz, "discover", found):
             out, status = call("POST", "/api/qobuz/oauth-start", {})
         self.assertEqual(status, 200)
-        self.assertEqual(out["url"], "https://www.qobuz.com/signin/oauth?ext_app_id=123456789&redirect_url=http://localhost:%d" % S.PORT)
+        self.assertEqual(out["url"], "https://www.qobuz.com/signin/oauth?ext_app_id=123456789&redirect_url=http://192.168.2.59:47283/api/qobuz/oauth-callback")
+        self.assertEqual(out["kind"], "lan")
         self.assertNotIn(key, json.dumps(out))
         self.assertEqual(call("POST", "/api/qobuz/oauth-finish", {"pasted": "nonsense words"}), ({"error": "qobuz_oauth_bad_code"}, 400))
         self.assertEqual(call("POST", "/api/qobuz/oauth-finish", {"pasted": "http://localhost:1/?code=wrong-code"}), ({"error": "qobuz_oauth_refused"}, 401))
-        st, status = call("POST", "/api/qobuz/oauth-finish", {"pasted": "http://localhost:%d/?code=%s" % (S.PORT, code)})
+        st, status = call("POST", "/api/qobuz/oauth-finish", {"pasted": "http://192.168.2.59:47283/api/qobuz/oauth-callback?code=%s" % code})
         self.assertEqual((st["state"], st["user"], status), ("connected", "Oauth Person", 200))
         self.assertNotIn(key, json.dumps(st))
         self.assertNotIn(code, open(self.session.path).read())
+
+    def _callback(self, query, lang="fr-FR"):
+        class H:
+            OAUTH_PAGE, OAUTH_TEXTS = S.Handler.OAUTH_PAGE, S.Handler.OAUTH_TEXTS
+            headers = {"Accept-Language": lang}
+            def __init__(h):
+                h.out, h.status, h.hdrs = io.BytesIO(), None, {}
+                h.wfile = h.out
+            def send_response(h, c): h.status = c
+            def send_header(h, k, v): h.hdrs[k] = v
+            def end_headers(h): pass
+        h = H()
+        S.Handler.qobuz_oauth_callback(h, urllib.parse.urlparse("/api/qobuz/oauth-callback?" + query))
+        return h.status, h.hdrs, h.out.getvalue().decode()
+
+    def _oauth_fakes(self, code):
+        self.fake.answers["oauth/callback"] = lambda url, body: {"token": "oauth-token-123456"} if "code=" + code in url else 401
+        self.fake.answers["user/login"] = {"user": {"display_name": "Lan Person"}}
+        self.fake.answers["catalog/search"] = {"tracks": {"items": []}}
+
+    def test_automatic_callback_on_the_lan_address(self):
+        code, key = "code-FAKE-1234abcd", "Zk3pQ9wLm2"
+        self._oauth_fakes(code)
+        found = lambda: {"app_id": "123456789", "candidates": [], "private_key": key}
+        # nothing pending: refused before any call to Qobuz
+        status, hdrs, page = self._callback("code=" + code)
+        self.assertIn("Connexion non démarrée", page)
+        self.assertEqual(self.fake.calls, [])
+        with mock.patch.object(S.qobuz, "discover", found):
+            out, _ = call("POST", "/api/qobuz/oauth-start", {"origin": "http://192.168.2.59:47283"})
+        self.assertEqual(out["kind"], "lan")
+        self.assertTrue(call("GET", "/api/qobuz/status")[0]["oauthPending"])
+        status, hdrs, page = self._callback("code=wrong")                              # refused code: no token, the pending is used up
+        self.assertIn("Connexion non terminée", page)
+        self.assertFalse(self.session.connected)
+        status, hdrs, page = self._callback("code=" + code)
+        self.assertIn("Connexion non démarrée", page)                                   # (single use)
+        with mock.patch.object(S.qobuz, "discover", found):
+            call("POST", "/api/qobuz/oauth-start", {"origin": "http://192.168.2.59:47283"})
+        status, hdrs, page = self._callback("code_autorisation=" + code)
+        self.assertEqual(status, 200)
+        self.assertIn("Qobuz est connecté", page)
+        self.assertEqual((hdrs["Referrer-Policy"], hdrs["Cache-Control"]), ("no-referrer", "no-store"))
+        for secret in (code, key, "oauth-token-123456"):
+            self.assertNotIn(secret, page)
+        st = call("GET", "/api/qobuz/status")[0]
+        self.assertEqual((st["state"], st["user"], st["redirect"], st["oauthPending"]), ("connected", "Lan Person", "lan", False))
+        self.assertNotIn(code, open(self.session.path).read())
+
+    def test_pending_expires_after_ten_minutes_and_remote_never_has_the_route(self):
+        import inspect, time as _t
+        self._oauth_fakes("code-FAKE-1234abcd")
+        found = lambda: {"app_id": "123456789", "candidates": [], "private_key": "Zk3pQ9wLm2"}
+        with mock.patch.object(S.qobuz, "discover", found):
+            call("POST", "/api/qobuz/oauth-start", {})
+        real = _t.time()
+        with mock.patch.object(S.qobuz.time, "time", lambda: real + 601):
+            self.assertIn("Connexion non démarrée", self._callback("code=code-FAKE-1234abcd")[2])
+        self.assertEqual([c for c in self.fake.calls if "oauth/callback" in c[0]], [])
+        src = inspect.getsource(S.RemoteHandler)
+        self.assertNotIn("qobuz", src.lower())                                            # the mutual-TLS listener has no Qobuz route at all
+
+    def test_the_redirect_choice_and_its_memory(self):
+        found = lambda: {"app_id": "123456789", "candidates": [], "private_key": "Zk3pQ9wLm2"}
+        def start(origin, mode=None):
+            with mock.patch.object(S.qobuz, "discover", found):
+                return call("POST", "/api/qobuz/oauth-start", {"origin": origin, "mode": mode} if mode else {"origin": origin})[0]
+        loc = "redirect_url=http://localhost:%d" % S.PORT
+        self.assertEqual(start("http://nas.local:8098")["kind"], "lan")
+        self.assertEqual(start("http://localhost:8098")["kind"], "lan")                    # the browser on the server's own machine
+        for bad in ("http://evil.example:8098", "http://8.8.8.8:8098", "https://192.168.2.59:47283", "http://user@192.168.2.59", "javascript:alert(1)", "http://192.168.2.59:99999"):
+            out = start(bad)
+            self.assertEqual(out["kind"], "localhost", bad)
+            self.assertTrue(out["url"].endswith(loc), bad)
+        self.assertEqual(start("http://192.168.2.59:47283", "localhost")["kind"], "localhost")
+        self.session.remember_redirect("localhost")                                       # what worked is used first from now on
+        self.assertEqual(start("http://192.168.2.59:47283")["kind"], "localhost")
+        self.assertEqual(start("http://192.168.2.59:47283", "lan")["kind"], "lan")
+        self.assertEqual(call("GET", "/api/qobuz/status")[0]["redirect"], "localhost")
+
+    def test_pasting_back_records_the_redirect_that_worked(self):
+        code = "code-FAKE-1234abcd"
+        self._oauth_fakes(code)
+        found = lambda: {"app_id": "123456789", "candidates": [], "private_key": "Zk3pQ9wLm2"}
+        with mock.patch.object(S.qobuz, "discover", found):
+            call("POST", "/api/qobuz/oauth-start", {"origin": "http://192.168.2.59:47283"})
+        call("POST", "/api/qobuz/oauth-finish", {"pasted": "http://192.168.2.59:47283/api/qobuz/oauth-callback?code=" + code})
+        self.assertEqual(call("GET", "/api/qobuz/status")[0]["redirect"], "lan")
 
     def test_oauth_start_when_the_player_cannot_be_read(self):
         def down():

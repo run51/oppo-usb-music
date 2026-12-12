@@ -15,6 +15,7 @@ with every dependency injected, so that it can be tested without any network and
 An explicit test of track/getFileUrl is added below, behind its own function, called only on the owner's say-so for one track at a time."""
 import base64
 import hashlib
+import ipaddress
 import json
 import os
 import random
@@ -323,7 +324,7 @@ class QobuzSession:
             self._write(self.path, d)
             self.data = d
 
-    def save(self, token, app_id, secret=None, user=None, keep=("auto", "candidates", "private_key")):
+    def save(self, token, app_id, secret=None, user=None, keep=("auto", "candidates", "private_key", "redirect")):
         if not (isinstance(token, str) and 8 <= len(token) <= 400 and re.match(r"^[\x21-\x7e]+$", token)):
             raise QobuzError("qobuz_bad_token", 400)
         if not (isinstance(app_id, str) and re.match(r"^[0-9]{6,12}$", app_id)):
@@ -338,6 +339,36 @@ class QobuzSession:
                     data[k] = old[k]
             self._write(self.path, data)
             self.data = data
+
+    PENDING_TTL = 600
+
+    def start_pending(self, kind, redirect):
+        """A browser sign-in was started from this server (the callback route only accepts a code while one is pending)."""
+        with self.lock:
+            self.pending = {"t": time.time(), "kind": kind, "redirect": redirect}
+
+    def pending_now(self, consume=False):
+        with self.lock:
+            p = getattr(self, "pending", None)
+            if p and time.time() - p["t"] > self.PENDING_TTL:
+                p = self.pending = None
+            if consume:
+                self.pending = None
+            return dict(p) if p else None
+
+    def remember_redirect(self, kind):
+        """Which redirect worked ('lan' or 'localhost'): later sign-ins start with it."""
+        if kind not in ("lan", "localhost"):
+            return
+        with self.lock:
+            d = dict(self._loaded())
+            if d.get("redirect") != kind:
+                d["redirect"] = kind
+                try:
+                    self._write(self.path, d)
+                except OSError:
+                    pass
+                self.data = d
 
     def mark_secret(self, state):
         """'validated' (a signed call was accepted) or 'refused' (Qobuz refused the signature); forgotten when the secret changes."""
@@ -1067,6 +1098,81 @@ OAUTH_URL = "https://www.qobuz.com/signin/oauth"
 CODE_RE = re.compile(r"^[A-Za-z0-9._~%+=-]{4,400}$")
 
 
+CALLBACK_PATH = "/api/qobuz/oauth-callback"
+
+
+def lan_host_ok(host):
+    """localhost, a private / loopback / link-local / CGNAT (VPN) address, a .local name or a one-label LAN name: the places
+    a home server is reached at. Never a public name or address."""
+    host = (host or "").lower().strip("[]")
+    if not host:
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+        return ip.is_private or ip.is_loopback or ip.is_link_local or (ip.version == 4 and ip in ipaddress.ip_network("100.64.0.0/10"))
+    except ValueError:
+        pass
+    if host == "localhost" or host.endswith(".local"):
+        return re.match(r"^[a-z0-9.-]{1,100}$", host) is not None
+    return re.match(r"^[a-z0-9-]{1,63}$", host) is not None and not host.isdigit()
+
+
+def _split_origin(url):
+    u = urllib.parse.urlsplit(str(url or ""))
+    try:
+        port = u.port
+    except ValueError:
+        return None
+    if u.scheme != "http" or not lan_host_ok(u.hostname) or u.query or u.fragment or u.username or (port is not None and not 1 <= port <= 65535):
+        return None
+    return u, port or 80
+
+
+def redirect_ok(url):
+    """The redirects this server asks Qobuz for: http://localhost:<port> (the form the open tools use) or one of our own
+    addresses on a LAN host with the callback path."""
+    got = _split_origin(url)
+    return bool(got) and got[0].path in ("", CALLBACK_PATH)
+
+
+def lan_redirect(origin):
+    """Our own callback address on the host the browser used to open the page (None when that host is not a LAN one)."""
+    got = _split_origin(origin)
+    if not got or got[0].path not in ("", "/"):
+        return None
+    u, port = got
+    host = u.hostname if ":" not in u.hostname else "[%s]" % u.hostname
+    return "http://%s:%d%s" % (host, port, CALLBACK_PATH)
+
+
+def oauth_begin(session, origin, port, mode=None, discover=None):
+    """Starts a browser sign-in: {"url": address to open on Qobuz, "kind": "lan" | "localhost"}. The LAN address of this
+    server is tried first (Qobuz may send the browser straight back to it and the card finishes by itself), unless the
+    last working redirect was localhost or mode asks for it; localhost is the form the open tools use (the address
+    is then pasted back). A pending sign-in is recorded: the callback accepts a code only while one is."""
+    pref = mode if mode in ("lan", "localhost") else (session.load().get("redirect") or "lan")
+    lan = lan_redirect(origin) if pref == "lan" else None
+    redirect, kind = (lan, "lan") if lan else ("http://localhost:%d" % int(port), "localhost")
+    url = oauth_url(session, redirect, discover)
+    session.start_pending(kind, redirect)
+    return {"url": url, "kind": kind}
+
+
+def oauth_callback(session, client, catalog, query):
+    """GET /api/qobuz/oauth-callback?code=... (or code_autorisation=...), where Qobuz sent the browser. Only while a sign-in
+    started here is pending (10 minutes); the code is used once, never echoed or logged. Returns the display name."""
+    pending = session.pending_now(consume=True)
+    if not pending:
+        raise QobuzError("qobuz_oauth_no_pending", 400)
+    q = urllib.parse.parse_qs(query or "")
+    code = next((q[k][0] for k in ("code", "code_autorisation") if q.get(k) and CODE_RE.match(q[k][0])), None)
+    if not code:
+        raise QobuzError("qobuz_oauth_bad_code", 400)
+    name = oauth_finish(session, client, catalog, code, _remember=False)
+    session.remember_redirect(pending["kind"])
+    return name
+
+
 def oauth_url(session, redirect, discover=None):
     """The address to open on Qobuz (app id and private key found first when the session has none). Returns it."""
     s = session.load()
@@ -1078,7 +1184,7 @@ def oauth_url(session, redirect, discover=None):
             raise QobuzError("qobuz_oauth_unavailable", 502)
         session.save_app(found["app_id"], candidates=found["candidates"], auto=s.get("auto", not s.get("app_id")), private_key=found["private_key"])
         s = session.load()
-    if not re.match(r"^http://(localhost|127\.0\.0\.1):[0-9]{2,5}$", redirect or ""):
+    if not redirect_ok(redirect):
         raise QobuzError("bad_request", 400)
     return "%s?ext_app_id=%s&redirect_url=%s" % (OAUTH_URL, s["app_id"], redirect)
 
@@ -1102,7 +1208,7 @@ def code_of(pasted):
     return text if CODE_RE.match(text) else None
 
 
-def oauth_finish(session, client, catalog, pasted):
+def oauth_finish(session, client, catalog, pasted, _remember=True):
     """Step 3-4: the code becomes the user token (kept, with the display name, in the private session file only).
     Errors: qobuz_oauth_bad_code (nothing usable pasted), qobuz_oauth_unavailable (no app id / private key: sign-in
     was not started), qobuz_oauth_refused (Qobuz refused the code: expired or already used; 403 does NOT pause the
@@ -1137,6 +1243,11 @@ def oauth_finish(session, client, catalog, pasted):
             if ex.code == "qobuz_login_required":
                 raise QobuzError("qobuz_oauth_refused", 401)
     detect_secret(session, client)
+    if _remember:                                           # pasted back: the redirect worked when the address was ours
+        pending = session.pending_now(consume=True)
+        host = urllib.parse.urlsplit(str(pasted)).hostname if "://" in str(pasted) else None
+        if pending and host and host == urllib.parse.urlsplit(pending["redirect"]).hostname:
+            session.remember_redirect(pending["kind"])
     return name
 
 

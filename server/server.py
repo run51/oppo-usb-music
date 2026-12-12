@@ -11328,7 +11328,7 @@ def qobuz_status():
     state = "paused" if connected and paused else "connected" if connected else "expired" if expired and has_app else "missing_app_id" if not has_app else "not_connected"
     return {"connected": connected, "user": s.get("user"), "signed": bool(s.get("secret")),
             "appId": has_app, "quality": SETTINGS["qobuz_quality"], "pausedFor": paused, "state": state,
-            "auto": bool(s.get("auto")), "secretMissing": connected and not s.get("secret"),
+            "auto": bool(s.get("auto")), "redirect": s.get("redirect"), "oauthPending": bool(QOBUZ_SESSION and QOBUZ_SESSION.pending_now()), "secretMissing": connected and not s.get("secret"),
             "secretState": "missing" if not s.get("secret") else s.get("secret_state") or "untested",     # missing | untested | validated | refused
             "fileKeys": QOBUZ_SESSION.file_keys() if QOBUZ_SESSION else [],
             "fromFile": sorted(k for k in ("app_id", "secret", "token") if s.get("from_file_" + k))}
@@ -20735,6 +20735,8 @@ class Handler(BaseHTTPRequestHandler):
             what, ident = (parts[3] if len(parts) > 3 else ""), (parts[4] if len(parts) > 4 else "")
             if what == "status":
                 return self.send_json(qobuz_status())
+            if what == "oauth-callback":             # where Qobuz sends the browser back (this server's own address): the code becomes the token
+                return self.qobuz_oauth_callback(url)
             if what == "cover" and ident:
                 if not QOBUZ_SESSION.connected:
                     return self.send_json({"error": "qobuz_not_connected"}, 401)
@@ -20755,6 +20757,39 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError as ex:
             return self.send_json({"error": str(ex) if str(ex) in ("bad_id", "bad_kind", "bad_request") else "bad_request"}, 400)
         return self.send_json({"error": "not_found"}, 404)
+
+    OAUTH_PAGE = """<!doctype html><html lang="%(lang)s"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer"><title>Qobuz</title>
+<style>body{font:17px system-ui,sans-serif;background:#0b0b0e;color:#f6f3ee;display:flex;min-height:100vh;align-items:center;justify-content:center;margin:0;text-align:center}
+a{color:#9db4f5}main{max-width:30em;padding:24px}</style></head><body><main><h2>%(title)s</h2><p>%(text)s</p><p><a href="/#/settings/qobuz">%(link)s</a></p></main>
+<script>setTimeout(function(){location.replace("/#/settings/qobuz")},%(delay)d)</script></body></html>"""
+    OAUTH_TEXTS = {   # (FR, EN) title and text; never the code, never a service answer
+        "ok": (("Qobuz est connecté", "Retour aux réglages…", "Retour aux réglages"), ("Qobuz is connected", "Going back to the settings…", "Back to the settings")),
+        "no_pending": (("Connexion non démarrée", "Aucune connexion Qobuz n’a été lancée depuis ce serveur (ou elle a expiré) : recommencez depuis les réglages.", "Ouvrir les réglages"),
+                       ("Sign-in not started", "No Qobuz sign-in was started from this server (or it expired): start again from the settings.", "Open the settings")),
+        "failed": (("Connexion non terminée", "Qobuz n’a pas validé la connexion : recommencez depuis les réglages.", "Ouvrir les réglages"),
+                   ("Sign-in not finished", "Qobuz did not accept the sign-in: start again from the settings.", "Open the settings")),
+    }
+
+    def qobuz_oauth_callback(self, url):
+        """GET /api/qobuz/oauth-callback?code=… : answers a small page that goes back to the settings (the address with the code
+        is replaced in the browser's history). Not served on the remote listener (another handler class)."""
+        try:
+            qobuz.oauth_callback(QOBUZ_SESSION, QOBUZ_CLIENT, QOBUZ_CATALOG, url.query)
+            kind = "ok"
+        except qobuz.QobuzError as ex:
+            kind = "no_pending" if ex.code == "qobuz_oauth_no_pending" else "failed"
+        fr = "fr" in (self.headers.get("Accept-Language") or "").lower()[:12]
+        (ft, fx, fl), (et, ex_, el_) = self.OAUTH_TEXTS[kind]
+        page = (self.OAUTH_PAGE % {"lang": "fr" if fr else "en", "title": ft if fr else et, "text": fx if fr else ex_, "link": fl if fr else el_,
+                                   "delay": 900 if kind == "ok" else 4000}).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Length", str(len(page)))
+        self.end_headers()
+        self.wfile.write(page)
 
     def qobuz_post(self, url, body):
         """POST /api/qobuz/signin {email, password} (finds the web player's application id itself, one user/login call, only the token is kept), /api/qobuz/oauth-start, /api/qobuz/oauth-finish {pasted} (browser sign-in), /api/qobuz/detect, /api/qobuz/app {app_id, secret?},
@@ -20779,7 +20814,9 @@ class Handler(BaseHTTPRequestHandler):
                 qobuz.sign_in(QOBUZ_SESSION, QOBUZ_CLIENT, QOBUZ_CATALOG, body.get("email"), body.get("password"))
                 return self.send_json(qobuz_status())
             if url.path == "/api/qobuz/oauth-start":     # the address to open on Qobuz (its own sign-in page: the password never comes here)
-                return self.send_json({"url": qobuz.oauth_url(QOBUZ_SESSION, "http://localhost:%d" % PORT)})
+                origin = str(body.get("origin") or "") or ("http://" + (self.headers.get("Host") or ""))
+                mode = body.get("mode") if body.get("mode") in ("lan", "localhost") else None
+                return self.send_json(qobuz.oauth_begin(QOBUZ_SESSION, origin, PORT, mode))
             if url.path == "/api/qobuz/oauth-finish":    # {pasted}: the address the browser landed on (or its code); becomes the token
                 qobuz.oauth_finish(QOBUZ_SESSION, QOBUZ_CLIENT, QOBUZ_CATALOG, str(body.get("pasted") or "")[:2000])
                 return self.send_json(qobuz_status())
