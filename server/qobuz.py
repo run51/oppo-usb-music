@@ -13,6 +13,7 @@ with every dependency injected, so that it can be tested without any network and
 - QobuzCatalog: home, search, album, artist, playlist, favourites, purchases with small in-memory caches.
 
 An explicit test of track/getFileUrl is added below, behind its own function, called only on the owner's say-so for one track at a time."""
+import base64
 import hashlib
 import json
 import os
@@ -298,7 +299,7 @@ class QobuzSession:
         with self.lock:
             return sorted(self._file()) if self.file_path else []
 
-    def save_app(self, app_id, secret=None):
+    def save_app(self, app_id, secret=None, candidates=None, auto=False):
         """The application id (and secret) alone, before any sign-in; the token, if any, is left as it is."""
         if not (isinstance(app_id, str) and re.match(r"^[0-9]{6,12}$", app_id)):
             raise QobuzError("qobuz_bad_app_id", 400)
@@ -309,11 +310,16 @@ class QobuzSession:
             d["app_id"] = app_id
             if secret is not None:
                 d["secret"] = secret
+            d["auto"] = bool(auto)                       # the application id was found by discover(), not typed
+            if candidates:
+                d["candidates"] = list(candidates)
+            elif not auto:
+                d.pop("candidates", None)
             d["ignore_file"] = [k for k in (d.get("ignore_file") or []) if k not in ("app_id",) + (("secret",) if secret else ())]
             self._write(self.path, d)
             self.data = d
 
-    def save(self, token, app_id, secret=None, user=None):
+    def save(self, token, app_id, secret=None, user=None, keep=("auto", "candidates")):
         if not (isinstance(token, str) and 8 <= len(token) <= 400 and re.match(r"^[\x21-\x7e]+$", token)):
             raise QobuzError("qobuz_bad_token", 400)
         if not (isinstance(app_id, str) and re.match(r"^[0-9]{6,12}$", app_id)):
@@ -322,6 +328,10 @@ class QobuzSession:
             raise QobuzError("qobuz_bad_secret", 400)
         data = {"token": token, "app_id": app_id, "secret": secret, "user": user, "saved": int(time.time())}   # never a password or an e-mail
         with self.lock:
+            old = self._loaded()
+            for k in keep:
+                if old.get(k) and old.get("app_id") == app_id and not (k == "candidates" and secret):
+                    data[k] = old[k]
             self._write(self.path, data)
             self.data = data
 
@@ -385,7 +395,7 @@ class QobuzClient:
         """POST an application/x-www-form-urlencoded body, as the web player does (favorite/create, favorite/delete)."""
         return self.get(method, None, form=form)
 
-    def get(self, method, params=None, signed=False, auth=True, body=None, form=None, bad_request=None):
+    def get(self, method, params=None, signed=False, auth=True, body=None, form=None, bad_request=None, secret=None, probe=False):
         s = self.session.load()
         if not s.get("app_id") or (auth and not s.get("token")):
             raise QobuzError("qobuz_not_connected", 401)
@@ -396,10 +406,11 @@ class QobuzClient:
         if signed == "auto":                             # signed when a secret was given, else tried unsigned (the web player's own list calls are)
             signed, tried_unsigned = bool(s.get("secret")), not s.get("secret")
         if signed:
-            if not s.get("secret"):
+            secret = secret or s.get("secret")           # `secret`: a candidate being tried (see find_secret), not yet kept
+            if not secret:
                 raise QobuzError("qobuz_no_secret", 400)
             ts = int(self.clock())
-            params["request_ts"], params["request_sig"] = ts, request_sig(method, params, ts, s["secret"])
+            params["request_ts"], params["request_sig"] = ts, request_sig(method, params, ts, secret)
         url = API_BASE + method + "?" + urllib.parse.urlencode(params)
         headers = {"X-App-Id": s["app_id"], "Accept": "application/json", "User-Agent": "OPPO-USB-Music"}
         data = None
@@ -422,6 +433,8 @@ class QobuzClient:
                 if ex.code == 429:
                     self.paused_until = self.clock() + PAUSE_429
                     raise QobuzError("qobuz_paused", 503)
+                if probe and ex.code in (401, 402, 403, 404):    # a signature probe: the signature was read, the rest is the account's business
+                    return {"probe": ex.code}
                 if ex.code == 403:
                     self.paused_until = self.clock() + PAUSE_403
                     raise QobuzError("qobuz_paused", 503)
@@ -841,16 +854,121 @@ def _plan_of(who):
     return str(label)[:60], best
 
 
-def sign_in(session, client, catalog, email, password):
-    """ONE user/login call with the application id the user supplied; keeps ONLY the token and the display name (the
-    e-mail and the password live in this function's frame and in the request, nowhere else: not stored, not logged,
-    not in any error). Errors: qobuz_missing_app_id, qobuz_bad_credentials (401), qobuz_bad_app_id (400), plus the
-    client's (qobuz_paused, qobuz_unreachable...). Returns the account's display name (may be None)."""
-    s = session.load()
-    if not s.get("app_id"):
-        raise QobuzError("qobuz_missing_app_id", 400)
+WEB = "https://play.qobuz.com"
+FETCH_LIMIT = 16 << 20              # the web player's script is about 9 MB
+FETCH_TIMEOUT = 15
+BUNDLE_RE = re.compile(r'<script[^>]+src="([^"]*bundle[^"]*\.js)"')
+APP_ID_RES = (re.compile(r'production:\{api:\{appId:"([0-9]{6,12})"'), re.compile(r'\bappId:"([0-9]{9})"'))
+SEED_RE = re.compile(r'[a-z]\.initialSeed\("([\w=]+)",window\.utimezone\.([a-z]+)\)')
+INFO_RE = re.compile(r'name:"\w+/([A-Za-z]+)",info:"([\w=]+)",extras:"([\w=]+)"')
+
+
+def allowed_url(url):
+    """HTTPS, a qobuz.com host: nothing else is ever fetched for the discovery (replaced in the tests)."""
+    u = urllib.parse.urlsplit(url)
+    host = (u.hostname or "").lower()
+    return u.scheme == "https" and (host == "qobuz.com" or host.endswith(".qobuz.com"))
+
+
+class _SameSite(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not allowed_url(newurl):
+            raise urllib.error.URLError("redirect refused")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _fetch(url, opener):
+    if not allowed_url(url):
+        raise QobuzError("qobuz_discovery_failed", 502)
+    req = urllib.request.Request(url, headers={"User-Agent": "OPPO-USB-Music", "Accept": "text/html,application/javascript,*/*"})
+    try:
+        if opener is None:
+            r = urllib.request.build_opener(_SameSite).open(req, timeout=FETCH_TIMEOUT)
+        else:
+            r = opener(req, FETCH_TIMEOUT)
+        data = r.read(FETCH_LIMIT + 1)
+    except (urllib.error.URLError, OSError, ValueError):
+        raise QobuzError("qobuz_discovery_failed", 502)
+    if isinstance(data, str):
+        data = data.encode()
+    if len(data) > FETCH_LIMIT:
+        raise QobuzError("qobuz_discovery_failed", 502)
+    return data.decode("utf-8", "replace")
+
+
+def parse_bundle(text):
+    """(application id or None, [candidate signing secrets, 32 hex characters each]) from the web player's script.
+    The candidates are what the player assembles from its seeds (base64 of seed+info+extras without the last 44
+    characters, the scheme the open tools use); which one Qobuz accepts is found by find_secret()."""
+    app_id = None
+    for rx in APP_ID_RES:
+        m = rx.search(text)
+        if m:
+            app_id = m.group(1)
+            break
+    infos = {tz.lower(): (i, e) for tz, i, e in INFO_RE.findall(text)}
+    out = []
+    for seed, tz in SEED_RE.findall(text):
+        if tz in infos:
+            try:
+                cand = base64.b64decode((seed + infos[tz][0] + infos[tz][1])[:-44]).decode("ascii")
+            except (ValueError, UnicodeError):
+                continue
+            if re.match(r"^[0-9a-f]{32}$", cand) and cand not in out:
+                out.append(cand)
+    return app_id, out
+
+
+def discover(opener=None):
+    """Reads Qobuz's public web player (the login page, then its script) from this server and returns
+    {"app_id", "candidates"}; qobuz_discovery_failed when the site is unreachable or its shape changed. Nothing found is
+    logged or returned by the API: the caller keeps it in the private session file only."""
+    page = _fetch(WEB + "/login", opener)
+    m = BUNDLE_RE.search(page)
+    if not m:
+        raise QobuzError("qobuz_discovery_failed", 502)
+    app_id, cands = parse_bundle(_fetch(urllib.parse.urljoin(WEB + "/login", m.group(1)), opener))
+    if not app_id:
+        raise QobuzError("qobuz_discovery_failed", 502)
+    return {"app_id": app_id, "candidates": cands}
+
+
+def find_secret(client, candidates):
+    """The candidate Qobuz's signature check accepts, or None. One signed track/getFileUrl per candidate on a track of
+    the catalogue (found by a search), only to see whether the signature is read: 400 is a refused signature, any other
+    answer means it was accepted, and the file URL, if any, is never read or kept."""
+    if not candidates:
+        return None
+    found = client.get("catalog/search", {"query": "jazz", "limit": 10, "type": "tracks"})
+    tid = next((t.get("id") for t in ((found.get("tracks") or {}).get("items") or []) if isinstance(t, dict) and t.get("streamable") and t.get("id")), None)
+    if not tid:
+        return None
+    for cand in candidates:
+        try:
+            client.get("track/getFileUrl", {"track_id": int(tid), "format_id": QUALITIES["mp3"]}, signed=True, secret=cand,
+                       bad_request="qobuz_bad_signature", probe=True)
+        except QobuzError as ex:
+            if ex.code == "qobuz_bad_signature":
+                continue
+            raise
+        return cand
+    return None
+
+
+def sign_in(session, client, catalog, email, password, discover=None, opener=None):
+    """The card's one form. With no application id yet, it is found first (discover(): qobuz_discovery_failed when it
+    cannot be: the page then opens the manual block). ONE user/login call with it keeps ONLY the token and the display
+    name (the e-mail and the password live in this function's frame and in the request, nowhere else: not stored, not
+    logged, not in any error), then the signing secret is looked for among the candidates (best effort: browsing works
+    without it). Errors: qobuz_discovery_failed, qobuz_bad_credentials (401), qobuz_bad_app_id (400), plus the client's
+    (qobuz_paused, qobuz_unreachable...). Returns the account's display name (may be None)."""
     if not (isinstance(email, str) and isinstance(password, str) and 3 <= len(email.strip()) <= 200 and 1 <= len(password) <= 200):
         raise QobuzError("qobuz_bad_credentials", 400)
+    s = session.load()
+    if not s.get("app_id"):
+        found = (discover or globals()["discover"])()
+        session.save_app(found["app_id"], candidates=found["candidates"], auto=True)
+        s = session.load()
     out = client.get("user/login", {"email": email.strip(), "password": password}, auth=False, bad_request="qobuz_bad_app_id")
     token = out.get("user_auth_token")
     user = out.get("user") if isinstance(out.get("user"), dict) else {}
@@ -859,7 +977,33 @@ def sign_in(session, client, catalog, email, password):
     name = user.get("display_name") or user.get("login")
     session.save(token, s["app_id"], s.get("secret") or None, user=str(name)[:60] if name else None)
     catalog.clear()
+    detect_secret(session, client)
     return name
+
+
+def redetect(session, client, discover=None):
+    """'Detect again': reads the web player once more, refreshes the candidates (same application id only) and looks for
+    the secret. True when a secret is kept. qobuz_discovery_failed when the site cannot be read or names another application."""
+    found = (discover or globals()["discover"])()
+    s = session.load()
+    if s.get("app_id") and s["app_id"] != found["app_id"]:
+        raise QobuzError("qobuz_discovery_failed", 502)
+    session.save_app(found["app_id"], candidates=found["candidates"], auto=s.get("auto", not s.get("app_id")))
+    return detect_secret(session, client)
+
+
+def detect_secret(session, client):
+    """Looks for the signing secret among the kept candidates and keeps the one that works. Best effort; True when a secret is kept."""
+    s = session.load()
+    if s.get("secret") or not s.get("token") or not s.get("candidates"):
+        return bool(s.get("secret"))
+    try:
+        found = find_secret(client, s["candidates"])
+    except QobuzError:
+        return False
+    if found:
+        session.save(s["token"], s["app_id"], found, user=s.get("user"))
+    return bool(found)
 
 
 def check(client):

@@ -89,16 +89,27 @@ class QobuzApi(unittest.TestCase):
         self.fake.answers["user/login"] = {"user_auth_token": "tok-from-qobuz-123", "user": {"display_name": "Some One"}}
         self.fake.answers["user/get"] = {"display_name": "Some One", "credential": {"label": "Sublime", "parameters": {"lossless_streaming": True}}}
         self.assertEqual(call("GET", "/api/qobuz/status")[0]["state"], "missing_app_id")
-        self.assertEqual(call("POST", "/api/qobuz/signin", {"email": "a@b.c", "password": pw}), ({"error": "qobuz_missing_app_id"}, 400))
+        self.fake.answers["catalog/search"] = {"tracks": {"items": []}}
+        def down():
+            raise S.qobuz.QobuzError("qobuz_discovery_failed", 502)
+        with mock.patch.object(S.qobuz, "discover", down):
+            self.assertEqual(call("POST", "/api/qobuz/signin", {"email": "a@b.c", "password": pw}), ({"error": "qobuz_discovery_failed"}, 502))
+        self.assertEqual(self.fake.calls, [])                                  # no login attempted without an application id
         self.assertEqual(call("POST", "/api/qobuz/app", {"app_id": "12x"}), ({"error": "qobuz_bad_app_id"}, 400))
-        st, code = call("POST", "/api/qobuz/app", {"app_id": "123456789"})
-        self.assertEqual((st["state"], st["appId"], st["connected"]), ("not_connected", True, False))
+        self.fake.answers["user/login"] = 401
+        found = lambda: {"app_id": "123456789", "candidates": ["1" * 32]}
+        with mock.patch.object(S.qobuz, "discover", found):
+            st, code = call("POST", "/api/qobuz/signin", {"email": "a@b.c", "password": pw})
+        self.assertEqual((st, code), ({"error": "qobuz_bad_credentials"}, 401))
+        st = call("GET", "/api/qobuz/status")[0]
+        self.assertEqual((st["state"], st["appId"], st["auto"], st["connected"]), ("not_connected", True, True, False))
+        self.assertNotIn("1" * 32, json.dumps(st))
         self.fake.answers["user/login"] = 401
         st, code = call("POST", "/api/qobuz/signin", {"email": "a@b.c", "password": pw})
         self.assertEqual((st, code), ({"error": "qobuz_bad_credentials"}, 401))
         self.fake.answers["user/login"] = {"user_auth_token": "tok-from-qobuz-123", "user": {"display_name": "Some One"}}
         st, code = call("POST", "/api/qobuz/signin", {"email": "a@b.c", "password": pw})
-        self.assertEqual((st["state"], st["user"], code), ("connected", "Some One", 200))
+        self.assertEqual((st["state"], st["user"], code, st["secretMissing"]), ("connected", "Some One", 200, True))
         self.assertNotIn(pw, json.dumps(st))
         chk, code = call("POST", "/api/qobuz/check", {})
         self.assertEqual((chk["user"], chk["plan"], chk["quality"], code), ("Some One", "Sublime", "lossless", 200))

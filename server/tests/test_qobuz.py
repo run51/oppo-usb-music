@@ -1,3 +1,4 @@
+import base64
 import io
 import json
 import os
@@ -541,15 +542,21 @@ class SignInTests(unittest.TestCase):
             self.assertEqual(cm.exception.code, code)
             self.assertFalse(s.connected)
 
-    def test_missing_app_id_and_unreachable_and_bad_input(self):
+    def test_no_app_id_runs_the_discovery_and_its_failure_is_a_stable_code(self):
         s, client, fake, cat, path = self.build(LOGIN_OK, app=False)
+
+        def failing():
+            raise qobuz.QobuzError("qobuz_discovery_failed", 502)
         with self.assertRaises(qobuz.QobuzError) as cm:
-            qobuz.sign_in(s, client, cat, MAIL, PW)
-        self.assertEqual((cm.exception.code, fake.calls), ("qobuz_missing_app_id", []))
-        s.save_app("123456789")
+            qobuz.sign_in(s, client, cat, MAIL, PW, discover=failing)
+        self.assertEqual((cm.exception.code, fake.calls), ("qobuz_discovery_failed", []))      # no login attempted
+        self.assertFalse(s.load().get("app_id"))
+
+    def test_unreachable_and_bad_input(self):
+        s, client, fake, cat, path = self.build(LOGIN_OK)
         for bad in (("", PW), (MAIL, ""), (None, PW), (MAIL, 5)):
             with self.assertRaises(qobuz.QobuzError) as cm:
-                qobuz.sign_in(s, client, cat, *bad)
+                qobuz.sign_in(s, client, cat, *bad, discover=lambda: 1 / 0)
             self.assertEqual(cm.exception.code, "qobuz_bad_credentials")
         self.assertEqual(fake.calls, [])
         client.opener = lambda req, timeout: (_ for _ in ()).throw(urllib.error.URLError("down " + req.full_url))
@@ -585,6 +592,130 @@ class SignInTests(unittest.TestCase):
         out = qobuz.test_track(client, 1001, "hires")
         self.assertEqual(out, {"format": "flac", "bits": 24, "rate": 96})
         self.assertNotIn("SECRETSIG", repr(out))
+
+
+SECRET_OK = "ab" * 16
+FAKE_APP = "987654321"
+
+
+def fake_bundle(app_id=FAKE_APP, secrets=("0" * 32, SECRET_OK)):
+    """A fake of the web player's script, in the shape the parser reads: seeds, then info and extras per time zone.
+    Each secret is stored as base64 split in three, with 44 junk characters after the extras (dropped by the scheme)."""
+    zones = ["alpha", "bravo", "charlie"]
+    out = 'x={production:{api:{appId:"%s",appSecret:"%s"}}};' % (app_id, "f" * 32)
+    for i, sec in enumerate(secrets):
+        b = base64.b64encode(sec.encode()).decode()
+        z = zones[i]
+        out += 'a.initialSeed("%s",window.utimezone.%s);' % (b[:10], z)
+        out += '{name:"Europe/%s",info:"%s",extras:"%s"}' % (z.capitalize(), b[10:20], b[20:] + "J" * 44)
+    return out
+
+
+def fake_web(bundle, login_page=None, calls=None):
+    def opener(req, timeout):
+        url = req.full_url
+        if calls is not None:
+            calls.append((url, dict(req.header_items())))
+        if url.endswith("/login"):
+            body = login_page if login_page is not None else '<html><script src="/resources/9.9.9-b001/bundle.js"></script></html>'
+        elif url.endswith("/bundle.js"):
+            body = bundle
+        else:
+            raise urllib.error.URLError("unexpected " + url)
+        return io.BytesIO(body.encode())
+    return opener
+
+
+class mock_limit:
+    def __init__(self, n):
+        self.n = n
+
+    def __enter__(self):
+        self.old, qobuz.FETCH_LIMIT = qobuz.FETCH_LIMIT, self.n
+
+    def __exit__(self, *a):
+        qobuz.FETCH_LIMIT = self.old
+
+
+class DiscoverTests(unittest.TestCase):
+    def test_parse_and_discover(self):
+        calls = []
+        found = qobuz.discover(fake_web(fake_bundle(), calls=calls))
+        self.assertEqual(found, {"app_id": FAKE_APP, "candidates": ["0" * 32, SECRET_OK]})
+        self.assertEqual([c[0] for c in calls], ["https://play.qobuz.com/login", "https://play.qobuz.com/resources/9.9.9-b001/bundle.js"])
+        self.assertEqual(calls[0][1]["User-agent"], "OPPO-USB-Music")
+
+    def test_a_changed_site_fails_cleanly(self):
+        for web in (fake_web("", login_page="<html>no script</html>"), fake_web("nothing useful"), fake_web(fake_bundle(app_id="12")),
+                    lambda req, timeout: (_ for _ in ()).throw(urllib.error.URLError("offline"))):
+            with self.assertRaises(qobuz.QobuzError) as cm:
+                qobuz.discover(web)
+            self.assertEqual(cm.exception.code, "qobuz_discovery_failed")
+            self.assertNotIn(SECRET_OK, repr(cm.exception))
+
+    def test_only_https_qobuz_hosts_and_a_size_limit(self):
+        self.assertTrue(qobuz.allowed_url("https://play.qobuz.com/login"))
+        for bad in ("http://play.qobuz.com/login", "https://qobuz.com.evil.example/x", "https://evilqobuz.com/x", "file:///etc/passwd"):
+            self.assertFalse(qobuz.allowed_url(bad))
+        with self.assertRaises(qobuz.QobuzError):
+            qobuz.discover(fake_web("x", login_page='<script src="https://evil.example/bundle.js"></script>'))
+        with mock_limit(100):
+            with self.assertRaises(qobuz.QobuzError):
+                qobuz.discover(fake_web("y" * 500))
+
+
+def sig_of(url, secret):
+    ts = int(url.split("request_ts=")[1].split("&")[0])
+    return qobuz.request_sig("trackgetFileUrl", {"format_id": 5, "track_id": 77}, ts, secret)
+
+
+class AutoSignInTests(unittest.TestCase):
+    """The one-form flow with fake values: discovery, login, then the secret is found by trying the candidates."""
+    def setUp(self):
+        self.logs = []
+        self.answers = {"user/login": LOGIN_OK,
+                        "catalog/search": {"tracks": {"items": [{"id": 76, "streamable": False}, {"id": 77, "streamable": True}]}},
+                        "track/getFileUrl": lambda url, body: {"url": "https://cdn/never-read"} if sig_of(url, SECRET_OK) in url else 400}
+        self.s, self.client, self.fake, self.clk, self.path = make(self.answers, connected=False)
+        self.client.log = lambda *a: self.logs.append(" ".join(map(str, a)))
+        self.cat = qobuz.QobuzCatalog(self.client, clock=self.clk)
+
+    def test_full_flow_keeps_app_id_and_the_validated_secret_only_in_the_private_file(self):
+        found = qobuz.discover(fake_web(fake_bundle()))
+        self.assertEqual(qobuz.sign_in(self.s, self.client, self.cat, MAIL, PW, discover=lambda: found), "Some One")
+        d = self.s.load()
+        self.assertEqual((d["app_id"], d["secret"], d["auto"]), (FAKE_APP, SECRET_OK, True))
+        self.assertNotIn("candidates", d)                               # the unused ones are dropped once one works
+        self.assertEqual([m for m, b, g in self.fake.bodies], ["user/login", "catalog/search", "track/getFileUrl", "track/getFileUrl"])
+        self.assertEqual(self.fake.calls[0][1]["X-app-id"], FAKE_APP)
+        stored = open(self.path).read()
+        for v in (PW, MAIL, "never-read"):
+            self.assertNotIn(v, stored)
+            self.assertNotIn(v, "\n".join(self.logs))
+        self.assertNotIn(SECRET_OK, "\n".join(self.logs))
+
+    def test_no_working_candidate_keeps_browsing_and_says_so(self):
+        self.answers["track/getFileUrl"] = 400
+        self.assertEqual(qobuz.sign_in(self.s, self.client, self.cat, MAIL, PW, discover=lambda: {"app_id": FAKE_APP, "candidates": ["1" * 32, "2" * 32]}), "Some One")
+        d = self.s.load()
+        self.assertTrue(self.s.connected and not d.get("secret"))
+        self.assertEqual(d["candidates"], ["1" * 32, "2" * 32])           # kept for "detect again"
+        self.assertTrue(qobuz.detect_secret(self.s, self.client) is False)
+
+    def test_a_probe_is_accepted_whatever_else_the_account_gets(self):
+        for code in (401, 403):                                          # a free account: refused for another reason than the signature
+            self.answers["track/getFileUrl"] = code
+            s, client, fake, clk, path = make(self.answers, connected=False)
+            cat = qobuz.QobuzCatalog(client, clock=clk)
+            qobuz.sign_in(s, client, cat, MAIL, PW, discover=lambda: {"app_id": FAKE_APP, "candidates": ["1" * 32]})
+            self.assertEqual(s.load()["secret"], "1" * 32)
+            self.assertTrue(s.connected and client.paused_for() == 0)     # no pause, the token is not dropped
+
+    def test_manual_app_id_is_not_flagged_auto_and_discovery_is_skipped(self):
+        self.s.save_app("123456789")
+        qobuz.sign_in(self.s, self.client, self.cat, MAIL, PW, discover=lambda: 1 / 0)
+        self.assertFalse(self.s.load().get("auto"))
+        self.assertEqual([m for m, b, g in self.fake.bodies], ["user/login"])
 
 
 class FileRouteTests(unittest.TestCase):

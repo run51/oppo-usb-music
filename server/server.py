@@ -11328,6 +11328,7 @@ def qobuz_status():
     state = "paused" if connected and paused else "connected" if connected else "expired" if expired and has_app else "missing_app_id" if not has_app else "not_connected"
     return {"connected": connected, "user": s.get("user"), "signed": bool(s.get("secret")),
             "appId": has_app, "quality": SETTINGS["qobuz_quality"], "pausedFor": paused, "state": state,
+            "auto": bool(s.get("auto")), "secretMissing": connected and not s.get("secret"),
             "fileKeys": QOBUZ_SESSION.file_keys() if QOBUZ_SESSION else [],
             "fromFile": sorted(k for k in ("app_id", "secret", "token") if s.get("from_file_" + k))}
 
@@ -20755,7 +20756,7 @@ class Handler(BaseHTTPRequestHandler):
         return self.send_json({"error": "not_found"}, 404)
 
     def qobuz_post(self, url, body):
-        """POST /api/qobuz/signin {email, password} (one user/login call, only the token is kept), /api/qobuz/app {app_id, secret?},
+        """POST /api/qobuz/signin {email, password} (finds the web player's application id itself, one user/login call, only the token is kept), /api/qobuz/detect, /api/qobuz/app {app_id, secret?},
         /api/qobuz/check {track_id?}, /api/qobuz/login {token, app_id, secret?} (the owner's own, pasted: kept in a private file, never logged),
         /api/qobuz/logout, /api/qobuz/secret {secret}, /api/qobuz/play {kind: album|playlist|track|tracks, id | ids, start}."""
         if qobuz is None:
@@ -20769,6 +20770,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(qobuz_status())
             if url.path == "/api/qobuz/signin":      # {email, password}: used once, kept nowhere (only the token comes back from Qobuz)
                 qobuz.sign_in(QOBUZ_SESSION, QOBUZ_CLIENT, QOBUZ_CATALOG, body.get("email"), body.get("password"))
+                return self.send_json(qobuz_status())
+            if url.path == "/api/qobuz/detect":      # 'Detect again': the web player is read once more (application id / signing secret)
+                qobuz.redetect(QOBUZ_SESSION, QOBUZ_CLIENT)
                 return self.send_json(qobuz_status())
             if url.path == "/api/qobuz/app":         # {app_id, secret?}: the user's own application, before the sign-in
                 QOBUZ_SESSION.save_app(str(body.get("app_id") or "").strip(), str(body.get("secret") or "").strip() or None)
