@@ -339,6 +339,18 @@ class QobuzSession:
             self._write(self.path, data)
             self.data = data
 
+    def mark_secret(self, state):
+        """'validated' (a signed call was accepted) or 'refused' (Qobuz refused the signature); forgotten when the secret changes."""
+        with self.lock:
+            d = dict(self._loaded())
+            if d.get("secret") and d.get("secret_state") != state:
+                d["secret_state"] = state
+                try:
+                    self._write(self.path, d)
+                except OSError:
+                    pass
+                self.data = d
+
     def drop_token(self):
         """The token was refused: it is forgotten (the application id stays), so Qobuz is no longer 'configured'."""
         with self.lock:
@@ -948,14 +960,19 @@ def discover(opener=None):
     return {"app_id": app_id, "candidates": cands, "private_key": parse_private_key(bundle)}
 
 
+def sample_track(client):
+    """The id of a streamable track of the catalogue (a search), or None."""
+    found = client.get("catalog/search", {"query": "jazz", "limit": 10, "type": "tracks"})
+    return next((t.get("id") for t in ((found.get("tracks") or {}).get("items") or []) if isinstance(t, dict) and t.get("streamable") and t.get("id")), None)
+
+
 def find_secret(client, candidates):
     """The candidate Qobuz's signature check accepts, or None. One signed track/getFileUrl per candidate on a track of
     the catalogue (found by a search), only to see whether the signature is read: 400 is a refused signature, any other
     answer means it was accepted, and the file URL, if any, is never read or kept."""
     if not candidates:
         return None
-    found = client.get("catalog/search", {"query": "jazz", "limit": 10, "type": "tracks"})
-    tid = next((t.get("id") for t in ((found.get("tracks") or {}).get("items") or []) if isinstance(t, dict) and t.get("streamable") and t.get("id")), None)
+    tid = sample_track(client)
     if not tid:
         return None
     for cand in candidates:
@@ -1018,6 +1035,7 @@ def detect_secret(session, client):
         return False
     if found:
         session.save(s["token"], s["app_id"], found, user=s.get("user"))
+        session.mark_secret("validated")
     return bool(found)
 
 
@@ -1120,3 +1138,79 @@ def oauth_finish(session, client, catalog, pasted):
                 raise QobuzError("qobuz_oauth_refused", 401)
     detect_secret(session, client)
     return name
+
+
+# ---------------------------------------------------------------------------------------------------- the card's Test: does playback work?
+
+URL_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
+
+
+def target_of(text):
+    """What the user typed in 'album or track to try': a track id (digits), an album id (letters and digits) or a Qobuz
+    address (play.qobuz.com/album/..., open.qobuz.com/track/..., with or without a language and a slug). Returns
+    ("track" | "album", id), or None for an empty field; raises qobuz_bad_target when it is neither."""
+    text = str(text or "").strip()
+    if not text:
+        return None
+    if "/" in text or "?" in text:
+        path = urllib.parse.urlsplit(text if "://" in text else "http://" + text).path
+        parts = [p for p in path.split("/") if p]
+        for i, p in enumerate(parts):
+            if p in ("track", "album") and i + 1 < len(parts):
+                ident = parts[-1] if p == "album" else parts[i + 1]
+                if URL_ID_RE.match(ident):
+                    return (p, ident)
+        raise QobuzError("qobuz_bad_target", 400)
+    if not URL_ID_RE.match(text):
+        raise QobuzError("qobuz_bad_target", 400)
+    return ("track", text) if text.isdigit() and len(text) <= 10 else ("album", text)
+
+
+def streamable_track_of(client, target):
+    """The id of the track to try: the given one, the first streamable track of the given album, or one picked from the
+    catalogue. QobuzError qobuz_track_not_streamable when the album has none."""
+    kind, ident = target or (None, None)
+    if kind == "track":
+        return int(ident)
+    if kind == "album":
+        album = client.get("album/get", {"album_id": ident})
+        items = (album.get("tracks") or {}).get("items") or []
+        tid = next((t.get("id") for t in items if isinstance(t, dict) and t.get("streamable") and t.get("id")), None)
+        if not tid:
+            raise QobuzError("qobuz_track_not_streamable", 404)
+        return int(tid)
+    tid = sample_track(client)
+    if not tid:
+        raise QobuzError("qobuz_track_not_streamable", 404)
+    return int(tid)
+
+
+def playback_check(session, client, target, quality):
+    """Proof that playback works: a signed track/getFileUrl on a streamable track (the given one, one of the given album,
+    or one picked automatically), stepping down in quality like the player does. Never returns the file URL or the secret.
+    {"ok": True, "format", "bits", "rate"} or {"ok": False, "reason": <code>} with reason one of qobuz_no_secret,
+    qobuz_bad_signature (the secret is refused: it is marked so), qobuz_not_allowed (the subscription does not allow the
+    track), qobuz_track_not_streamable, qobuz_hires_not_streamable, or the client's (qobuz_paused, qobuz_unreachable...).
+    A good answer marks the secret validated."""
+    s = session.load()
+    if not s.get("secret"):
+        if not detect_secret(session, client):
+            return {"ok": False, "reason": "qobuz_no_secret"}
+    try:
+        tid = streamable_track_of(client, target)
+        last = None
+        start = QUALITY_STEPS.index(quality) if quality in QUALITY_STEPS else 0
+        for q in QUALITY_STEPS[start:]:
+            raw = client.get("track/getFileUrl", {"track_id": tid, "format_id": QUALITIES[q], "intent": "stream"}, signed=True,
+                             bad_request="qobuz_bad_signature", errors={403: "qobuz_not_allowed", 404: "qobuz_track_not_streamable"})
+            if raw.get("url"):
+                session.mark_secret("validated")
+                return {"ok": True, "format": format_of(raw), "bits": raw.get("bit_depth") or None, "rate": raw.get("sampling_rate") or None}
+            last = "qobuz_hires_not_streamable"
+        return {"ok": False, "reason": last or "qobuz_hires_not_streamable"}
+    except QobuzError as ex:
+        if ex.code == "qobuz_bad_signature":
+            session.mark_secret("refused")
+        if ex.code == "qobuz_login_required":
+            raise
+        return {"ok": False, "reason": ex.code}

@@ -11329,6 +11329,7 @@ def qobuz_status():
     return {"connected": connected, "user": s.get("user"), "signed": bool(s.get("secret")),
             "appId": has_app, "quality": SETTINGS["qobuz_quality"], "pausedFor": paused, "state": state,
             "auto": bool(s.get("auto")), "secretMissing": connected and not s.get("secret"),
+            "secretState": "missing" if not s.get("secret") else s.get("secret_state") or "untested",     # missing | untested | validated | refused
             "fileKeys": QOBUZ_SESSION.file_keys() if QOBUZ_SESSION else [],
             "fromFile": sorted(k for k in ("app_id", "secret", "token") if s.get("from_file_" + k))}
 
@@ -20757,7 +20758,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def qobuz_post(self, url, body):
         """POST /api/qobuz/signin {email, password} (finds the web player's application id itself, one user/login call, only the token is kept), /api/qobuz/oauth-start, /api/qobuz/oauth-finish {pasted} (browser sign-in), /api/qobuz/detect, /api/qobuz/app {app_id, secret?},
-        /api/qobuz/check {track_id?}, /api/qobuz/login {token, app_id, secret?} (the owner's own, pasted: kept in a private file, never logged),
+        /api/qobuz/check {target?: track id, album id or Qobuz address}, /api/qobuz/login {token, app_id, secret?} (the owner's own, pasted: kept in a private file, never logged),
         /api/qobuz/logout, /api/qobuz/secret {secret}, /api/qobuz/play {kind: album|playlist|track|tracks, id | ids, start}."""
         if qobuz is None:
             return self.send_json({"error": "qobuz_missing"}, 403)
@@ -20789,12 +20790,11 @@ class Handler(BaseHTTPRequestHandler):
                 QOBUZ_SESSION.save_app(str(body.get("app_id") or "").strip(), str(body.get("secret") or "").strip() or None)
                 return self.send_json(qobuz_status())
             if url.path == "/api/qobuz/check":       # the card's Test button (user/get) and, on the owner's say-so, one track's getFileUrl
+                target = qobuz.target_of(body.get("target") if body.get("target") not in (None, "") else body.get("track_id"))
                 out = qobuz.check(QOBUZ_CLIENT)
-                if body.get("track_id") not in (None, ""):
-                    tid = str(body.get("track_id")).strip()
-                    if not tid.isdigit():
-                        return self.send_json({"error": "bad_request"}, 400)
-                    out["track"] = qobuz.test_track(QOBUZ_CLIENT, int(tid), SETTINGS["qobuz_quality"])
+                out["playback"] = qobuz.playback_check(QOBUZ_SESSION, QOBUZ_CLIENT, target, SETTINGS["qobuz_quality"])
+                if target:
+                    out["playback"]["of"] = target[0]
                 out["status"] = qobuz_status()
                 return self.send_json(out)
             if url.path == "/api/qobuz/logout":

@@ -2387,7 +2387,11 @@ details.su-dbg summary,
     err_qobuz_oauth_unavailable: "Qobuz’s browser sign-in could not be prepared (connection details missing): use a token below.",
     s_qb_expired: "Your Qobuz session has expired: sign in again.",
     s_qb_test: "Test the connection", s_qb_no_streaming: "no streaming with this account",
-    s_qb_track: "Track number (optional)", s_qb_track_help: "Also asks Qobuz for the file of this one track (needs the secret); nothing is played.", s_qb_track_ok: "track file OK ({0})",
+    s_qb_track: "Album or track to try (optional)", s_qb_track_help: "An album or track number, or its Qobuz address (play.qobuz.com/album/…). Left empty, a track is picked for you. Qobuz is asked for the file of one track to prove that playback works; nothing is played.",
+    s_qb_pb_ok: "Playback: signature accepted ({0})", s_qb_pb_ko: "Playback: {0}", s_qb_bits: "bit", s_qb_pb_nosecret: "the signing secret was not found", s_qb_pb_badsig: "Qobuz refused the signing secret",
+    s_qb_pb_sub: "your subscription does not allow this track", s_qb_pb_nostream: "this track (or album) cannot be streamed", s_qb_pb_nofile: "Qobuz gave no file for this track at any quality",
+    s_qb_sec_label: "Signing secret:", s_qb_sec_validated: "validated", s_qb_sec_untested: "not tested yet (use the test)", s_qb_sec_refused: "refused by Qobuz", s_qb_sec_missing: "not found",
+    err_qobuz_bad_target: "Paste an album or track number, or a Qobuz address.", err_qobuz_not_allowed: "Your subscription does not allow this.", err_qobuz_track_not_streamable: "This track cannot be streamed.", err_qobuz_bad_signature: "Qobuz refused the signing secret.",
     s_qb_advanced: "Advanced", s_qb_app_save: "Save the application", s_qb_app_saved: "Saved. Change it here if needed (digits only).", s_qb_token_use: "Connect with this token",
     s_qb_adv_help: "Normally nothing to fill in: this server finds the connection details in Qobuz’s own web player when you sign in. Use this block if that fails, or to paste a token you already have. Nothing is shipped with this software; what is used stays in a private file on this server.",
     s_qb_file_used: "Read from the qobuz.json file of the data folder: {0}.",
@@ -2476,7 +2480,11 @@ details.su-dbg summary,
     err_qobuz_oauth_unavailable: "La connexion par navigateur de Qobuz n’a pas pu être préparée (informations de connexion absentes) : utilisez un jeton ci-dessous.",
     s_qb_expired: "Votre session Qobuz a expiré : reconnectez-vous.",
     s_qb_test: "Tester la connexion", s_qb_no_streaming: "pas d’écoute en flux avec ce compte",
-    s_qb_track: "Numéro de piste (facultatif)", s_qb_track_help: "Demande aussi à Qobuz le fichier de cette seule piste (il faut le secret) ; rien n’est lu.", s_qb_track_ok: "fichier de la piste OK ({0})",
+    s_qb_track: "Album ou morceau à essayer (facultatif)", s_qb_track_help: "Un numéro d’album ou de morceau, ou son adresse Qobuz (play.qobuz.com/album/…). Laissé vide, un morceau est choisi pour vous. On demande à Qobuz le fichier d’un morceau pour prouver que la lecture marche ; rien n’est joué.",
+    s_qb_pb_ok: "Lecture : signature acceptée ({0})", s_qb_pb_ko: "Lecture : {0}", s_qb_bits: "bits", s_qb_pb_nosecret: "le secret de signature n’a pas été trouvé", s_qb_pb_badsig: "Qobuz a refusé le secret de signature",
+    s_qb_pb_sub: "votre abonnement n’autorise pas ce morceau", s_qb_pb_nostream: "ce morceau (ou cet album) n’est pas disponible en flux", s_qb_pb_nofile: "Qobuz n’a donné aucun fichier pour ce morceau, quelle que soit la qualité",
+    s_qb_sec_label: "Secret de signature :", s_qb_sec_validated: "validé", s_qb_sec_untested: "pas encore testé (lancez le test)", s_qb_sec_refused: "refusé par Qobuz", s_qb_sec_missing: "introuvable",
+    err_qobuz_bad_target: "Collez un numéro d’album ou de morceau, ou une adresse Qobuz.", err_qobuz_not_allowed: "Votre abonnement ne l’autorise pas.", err_qobuz_track_not_streamable: "Ce morceau n’est pas disponible en flux.", err_qobuz_bad_signature: "Qobuz a refusé le secret de signature.",
     s_qb_advanced: "Avancé", s_qb_app_save: "Enregistrer l’application", s_qb_app_saved: "Enregistré. Modifiable ici si besoin (chiffres seulement).", s_qb_token_use: "Se connecter avec ce jeton",
     s_qb_adv_help: "Normalement rien à remplir : ce serveur trouve lui-même les informations de connexion dans le lecteur web de Qobuz quand vous vous connectez. Servez-vous de ce bloc si cela échoue, ou pour coller un jeton déjà obtenu. Rien n’est livré avec ce logiciel ; ce qui sert reste dans un fichier privé sur ce serveur.",
     s_qb_file_used: "Lu dans le fichier qobuz.json du dossier de données : {0}.",
@@ -9184,18 +9192,29 @@ details.su-dbg summary,
           } }, [t('s_qb_detect')]);
           acct.append(resD, goD);
         }
-        // step 2: Test (user/get: account, plan, best quality); one track's file URL only when its number is typed (the owner's say-so)
-        var trk = el('input', { id: 's-qb-track', type: 'text', inputmode: 'numeric', autocomplete: 'off', spellcheck: 'false' });
+        // step 2: Test: the account (user/get) and a proof that playback works (a signed file request on a track: the one typed,
+        // the first of the album typed, or one picked by the server); never the file address or the secret
+        var trk = el('input', { id: 's-qb-track', type: 'text', autocomplete: 'off', spellcheck: 'false', autocapitalize: 'off' });
         var resT = el('div', { 'class': 'result', id: 's-qb-test-result' });
+        var resPb = el('div', { 'class': 'result', id: 's-qb-playback', hidden: true });
+        var secState = el('div', { 'class': 'help', id: 's-qb-secret-state' });
+        var showSecret = function (st) { secState.textContent = t('s_qb_sec_label') + ' ' + t({ validated: 's_qb_sec_validated', untested: 's_qb_sec_untested', refused: 's_qb_sec_refused' }[st && st.secretState] || 's_qb_sec_missing'); };
+        showSecret(s);
+        var fmtText = function (p) {
+          if (p.format === 'mp3') return 'MP3';
+          return [String(p.format || 'FLAC').toUpperCase(), p.bits ? p.bits + ' ' + t('s_qb_bits') : '', p.rate ? (p.bits ? '/ ' : '') + p.rate + ' kHz' : ''].filter(Boolean).join(' ');
+        };
         var goT = el('button', { 'class': 'btn primary wide', type: 'button', id: 's-qb-test', onclick: function () {
-          goT.disabled = true; result(resT, true, t('s_td_checking'));
-          var body = trk.value.trim() ? { track_id: trk.value.trim() } : {};
-          api('qobuz/check', body).then(function (r) {
-            goT.disabled = false; changed(r.status);
+          goT.disabled = true; result(resT, true, t('s_td_checking')); resPb.hidden = true;
+          api('qobuz/check', trk.value.trim() ? { target: trk.value.trim() } : {}).then(function (r) {
+            goT.disabled = false; changed(r.status); showSecret(r.status);
             var qn = { hires: 's_qb_q_hires', lossless: 's_qb_q_lossless', mp3: 's_qb_q_mp3' }[r.quality];
-            var txt = ['✔ ' + (r.user || t('s_qb_connected')), r.plan, qn ? t(qn) : t('s_qb_no_streaming')].filter(Boolean).join(' · ');
-            if (r.track) txt += ' · ' + t('s_qb_track_ok', [String(r.track.format || '').toUpperCase(), r.track.bits ? r.track.bits + '/' + r.track.rate : r.track.rate || ''].filter(Boolean).join(' '));
-            result(resT, true, txt);
+            result(resT, true, ['✔ ' + (r.user || t('s_qb_connected')), r.plan, qn ? t(qn) : t('s_qb_no_streaming')].filter(Boolean).join(' · '));
+            var p = r.playback || {};
+            resPb.hidden = false;
+            if (p.ok) result(resPb, true, '✔ ' + t('s_qb_pb_ok', fmtText(p)));
+            else result(resPb, false, t('s_qb_pb_ko', { qobuz_no_secret: t('s_qb_pb_nosecret'), qobuz_bad_signature: t('s_qb_pb_badsig'), qobuz_not_allowed: t('s_qb_pb_sub'),
+              qobuz_track_not_streamable: t('s_qb_pb_nostream'), qobuz_hires_not_streamable: t('s_qb_pb_nofile') }[p.reason] || errText({ code: p.reason })));
           }).catch(function (e) {
             goT.disabled = false;
             if (e.code === 'qobuz_login_required') loadQobuz().then(function () { draw(QB); });
@@ -9211,7 +9230,7 @@ details.su-dbg summary,
         } }, [t('td_validate')]);
         acct.append(
           el('h3', { 'class': 'qb-step', text: t('s_qb_step2') }),
-          field('s-qb-track', t('s_qb_track'), trk, t('s_qb_track_help')), goT, resT,
+          field('s-qb-track', t('s_qb_track'), trk, t('s_qb_track_help')), goT, resT, resPb, secState,
           el('details', { 'class': 'adv', id: 's-qb-adv', style: 'margin-top:16px' }, [el('summary', { text: t('s_qb_advanced') }),
             field('s-qb-secret2', t('s_qb_secret'), secret, t('s_qb_secret2_help')), go2, res2]));
         return;

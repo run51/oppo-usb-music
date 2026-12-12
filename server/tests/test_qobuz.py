@@ -697,6 +697,16 @@ class AutoSignInTests(unittest.TestCase):
             self.assertNotIn(v, "\n".join(self.logs))
         self.assertNotIn(SECRET_OK, "\n".join(self.logs))
 
+    def test_the_secret_state_is_marked_and_reset_when_the_secret_changes(self):
+        found = qobuz.discover(fake_web(fake_bundle()))
+        qobuz.sign_in(self.s, self.client, self.cat, MAIL, PW, discover=lambda: found)
+        self.assertEqual(self.s.load()["secret_state"], "validated")
+        self.s.mark_secret("refused")
+        self.assertEqual(self.s.load()["secret_state"], "refused")
+        d = self.s.load()
+        self.s.save(d["token"], d["app_id"], "cd" * 16, user=d["user"])               # a new secret: nothing is known about it yet
+        self.assertNotIn("secret_state", self.s.load())
+
     def test_no_working_candidate_keeps_browsing_and_says_so(self):
         self.answers["track/getFileUrl"] = 400
         self.assertEqual(qobuz.sign_in(self.s, self.client, self.cat, MAIL, PW, discover=lambda: {"app_id": FAKE_APP, "candidates": ["1" * 32, "2" * 32]}), "Some One")

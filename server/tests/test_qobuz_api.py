@@ -113,8 +113,9 @@ class QobuzApi(unittest.TestCase):
         self.assertNotIn(pw, json.dumps(st))
         chk, code = call("POST", "/api/qobuz/check", {})
         self.assertEqual((chk["user"], chk["plan"], chk["quality"], code), ("Some One", "Sublime", "lossless", 200))
-        self.assertNotIn("track", chk)
-        self.assertEqual(call("POST", "/api/qobuz/check", {"track_id": "x1"}), ({"error": "bad_request"}, 400))
+        self.assertEqual(chk["playback"], {"ok": False, "reason": "qobuz_no_secret"})
+        self.assertEqual(chk["status"]["secretState"], "missing")
+        self.assertEqual(call("POST", "/api/qobuz/check", {"target": "no spaces!"}), ({"error": "qobuz_bad_target"}, 400))
         with open(self.session.path) as f:
             self.assertNotIn(pw, f.read())
         self.fake.answers["user/get"] = 401                                  # token expired
@@ -155,11 +156,56 @@ class QobuzApi(unittest.TestCase):
         self.assertEqual((st["state"], st["connected"]), ("paused", True))
         self.assertGreater(st["pausedFor"], 0)
 
-    def test_check_with_an_explicit_track_test(self):
+    def test_check_proves_playback_on_a_track_an_album_an_address_or_by_itself(self):
         call("POST", "/api/qobuz/login", {"token": "tok-1234567890", "app_id": "123456789", "secret": "a" * 32})
-        self.fake.answers["track/getFileUrl"] = {"url": "https://cdn/x", "mime_type": "audio/flac", "bit_depth": 24, "sampling_rate": 96}
-        out, code = call("POST", "/api/qobuz/check", {"track_id": "1001"})
-        self.assertEqual(out["track"], {"format": "flac", "bits": 24, "rate": 96})
+        ALB = {"tracks": {"items": [{"id": 5, "streamable": False}, {"id": 6, "streamable": True}]}}
+        self.fake.answers.update({"album/get": ALB, "catalog/search": {"tracks": {"items": [{"id": 9, "streamable": True}]}},
+                                  "track/getFileUrl": lambda url, body: {"url": "https://cdn/x?sig=NEVERSHOWN", "mime_type": "audio/flac", "bit_depth": 24, "sampling_rate": 96}})
+        def tid(n):
+            return [dict(urllib.parse.parse_qsl(u.split("?")[1]))["track_id"] for u, h in self.fake.calls if "getFileUrl" in u][n]
+        out, code = call("POST", "/api/qobuz/check", {"target": "1001"})
+        self.assertEqual(out["playback"], {"ok": True, "format": "flac", "bits": 24, "rate": 96, "of": "track"})
+        self.assertEqual(tid(-1), "1001")
+        self.assertEqual(out["status"]["secretState"], "validated")
+        self.assertNotIn("NEVERSHOWN", json.dumps(out))
+        out, code = call("POST", "/api/qobuz/check", {"target": "jj5cqqifdbkyy"})            # an album id: its first streamable track
+        self.assertEqual((out["playback"]["ok"], out["playback"]["of"], tid(-1)), (True, "album", "6"))
+        out, code = call("POST", "/api/qobuz/check", {"target": "https://play.qobuz.com/album/some-title-some-artist/jj5cqqifdbkyy"})
+        self.assertEqual((out["playback"]["of"], tid(-1)), ("album", "6"))
+        out, code = call("POST", "/api/qobuz/check", {"target": "open.qobuz.com/track/12345"})
+        self.assertEqual((out["playback"]["of"], tid(-1)), ("track", "12345"))
+        out, code = call("POST", "/api/qobuz/check", {})                                    # nothing typed: a track is picked, the check still runs
+        self.assertEqual((out["playback"]["ok"], "of" in out["playback"], tid(-1)), (True, False, "9"))
+
+    def test_check_failures_are_precise_and_do_not_pause_qobuz(self):
+        call("POST", "/api/qobuz/login", {"token": "tok-1234567890", "app_id": "123456789", "secret": "a" * 32})
+        self.fake.answers["catalog/search"] = {"tracks": {"items": [{"id": 9, "streamable": True}]}}
+        for status, reason in ((400, "qobuz_bad_signature"), (403, "qobuz_not_allowed"), (404, "qobuz_track_not_streamable")):
+            self.fake.answers["track/getFileUrl"] = status
+            out, code = call("POST", "/api/qobuz/check", {})
+            self.assertEqual((out["playback"]["reason"], code), (reason, 200))
+            self.assertEqual(out["status"]["pausedFor"], 0)
+        self.assertEqual(out["status"]["connected"], True)
+        self.fake.answers["track/getFileUrl"] = 400
+        self.assertEqual(call("POST", "/api/qobuz/check", {})[0]["status"]["secretState"], "refused")
+        self.fake.answers["track/getFileUrl"] = {"nothing": 1}
+        self.assertEqual(call("POST", "/api/qobuz/check", {})[0]["playback"]["reason"], "qobuz_hires_not_streamable")
+        self.fake.answers["album/get"] = {"tracks": {"items": [{"id": 5, "streamable": False}]}}
+        self.assertEqual(call("POST", "/api/qobuz/check", {"target": "albumwithnone1"})[0]["playback"]["reason"], "qobuz_track_not_streamable")
+
+    def test_target_parsing(self):
+        T = S.qobuz.target_of
+        self.assertEqual([T(x) for x in ("", None, "  ")], [None, None, None])
+        self.assertEqual(T("12345"), ("track", "12345"))
+        self.assertEqual(T("jj5cqqifdbkyy"), ("album", "jj5cqqifdbkyy"))
+        self.assertEqual(T("0060075325555"), ("album", "0060075325555"))
+        self.assertEqual(T("https://play.qobuz.com/fr-fr/album/slug/jj5cqqifdbkyy?x=1"), ("album", "jj5cqqifdbkyy"))
+        self.assertEqual(T("https://play.qobuz.com/album/jj5cqqifdbkyy"), ("album", "jj5cqqifdbkyy"))
+        self.assertEqual(T("https://open.qobuz.com/track/98765"), ("track", "98765"))
+        self.assertEqual(T("https://www.qobuz.com/fr-fr/album/a-title-an-artist/jj5cqqifdbkyy"), ("album", "jj5cqqifdbkyy"))
+        for bad in ("two words", "https://play.qobuz.com/", "https://play.qobuz.com/artist/123", "x" * 50):
+            with self.assertRaises(S.qobuz.QobuzError):
+                T(bad)
 
     def test_quality_setting(self):
         self.assertEqual(sorted(S.qobuz.QUALITIES), ["hires", "hires96", "lossless", "mp3"])
