@@ -1,5 +1,5 @@
 #!/bin/sh
-# A separate, throw-away instance of the server for trying the Qobuz connection card with a second account,
+# A separate, throw-away instance of the server for trying the Qobuz or Tidal connection card (QTEST_TIDAL=1 turns Tidal on) with a second account,
 # without touching the production container. Own temporary data folder, empty music folder, no OPPO, USB player,
 # amplifier or Roon address: nothing is controlled. The only outside traffic is Qobuz itself (when you sign in)
 # and the update check (pointed at a closed local port here).
@@ -18,7 +18,7 @@ case "${1:-status}" in
     mkdir -p "$BASE/data" "$BASE/music" "$BASE/cache"
     env -i PATH="$PATH" HOME="$BASE" PORT="$PORT" DATA_DIR="$BASE/data" TIDAL_CACHE="$BASE/cache" MUSIC_ROOT="$BASE/music" \
         PUSH_PORT=$((PORT+1)) REMOTE_PORT=$((PORT+2)) REMOTE_PAIR_PORT=$((PORT+3)) REMOTE_ENABLED=0 \
-        UPDATE_URL="http://127.0.0.1:9/none" OPPO_HOST= PI_HOST= DENON_ADDRESS= TIDAL_ENABLED=0 \
+        UPDATE_URL="http://127.0.0.1:9/none" OPPO_HOST= PI_HOST= DENON_ADDRESS= TIDAL_ENABLED=${QTEST_TIDAL:-0} \
         nohup python3 "$HERE/server/server.py" >>"$BASE/server.log" 2>&1 &
     echo $! >"$PIDF"
     sleep 2
