@@ -11589,29 +11589,100 @@ class TidalAccount:
             log("Tidal: session ready (country %s)" % s.country_code)
             return s
 
-    def login_start(self):
-        """Tidal login link (PKCE); the verifier is kept in pkce.json (0600) until the login is finished."""
+    PENDING_TTL = 600
+    CALLBACK_PATH = "/api/tidal/oauth-callback"
+    TIDAL_REDIRECT = "https://tidal.com/android/login/auth"
+    redirect_file = property(lambda self: os.path.join(self.dir, "redirect.json"))
+
+    @staticmethod
+    def lan_redirect(origin):
+        """Our own callback address on the host the browser used to open the page (None unless http and a LAN host)."""
+        got = qobuz._split_origin(origin) if qobuz else None      # the validation is shared with Qobuz's (http + LAN host only)
+        if not got or got[0].path not in ("", "/"):
+            return None
+        u, port = got
+        host = u.hostname if ":" not in u.hostname else "[%s]" % u.hostname
+        return "http://%s:%d%s" % (host, port, TidalAccount.CALLBACK_PATH)
+
+    def redirect_ok(self, url):
+        got = qobuz._split_origin(url) if qobuz else None
+        return url == self.TIDAL_REDIRECT or (bool(got) and got[0].path == self.CALLBACK_PATH)
+
+    def preferred(self):
+        r = (read_json(self.redirect_file) or {}).get("redirect")
+        return r if r in ("lan", "tidal") else "lan"
+
+    def remember_redirect(self, kind):
+        """Which redirect worked ('lan' or 'tidal'): kept in its own private file (a logout keeps it)."""
+        if kind in ("lan", "tidal") and (read_json(self.redirect_file) or {}).get("redirect") != kind:
+            try:
+                write_private(self.redirect_file, {"redirect": kind})
+            except OSError:
+                pass
+
+    def pending_now(self, consume=False):
+        with self.refresh_lock:
+            p = getattr(self, "pending", None)
+            if p and time.time() - p["t"] > self.PENDING_TTL:
+                p = self.pending = None
+            if consume:
+                self.pending = None
+            return dict(p) if p else None
+
+    def login_start(self, origin=None, mode=None):
+        """Tidal login link (PKCE); the verifier is kept in pkce.json (0600) until the login is finished. The address of
+        this server is tried first as the place Tidal sends the browser back to (the card then finishes by itself), unless
+        the last working redirect was Tidal's own page or mode asks for it; that one is the address pasted back."""
+        pref = mode if mode in ("lan", "tidal") else self.preferred()
+        lan = self.lan_redirect(origin) if pref == "lan" else None
+        redirect, kind = (lan, "lan") if lan else (self.TIDAL_REDIRECT, "tidal")
         s = self.new_session()
         c = s.config
+        c.pkce_uri_redirect = redirect
         write_private(self.pkce_file, {"client_unique_key": c.client_unique_key, "code_verifier": c.code_verifier,
-                                       "code_challenge": c.code_challenge, "at": time.time()})
-        log("Tidal: login started")
-        return {"url": s.pkce_login_url()}
+                                       "code_challenge": c.code_challenge, "at": time.time(), "redirect_uri": redirect, "redirect": kind})
+        with self.refresh_lock:
+            self.pending = {"t": time.time(), "kind": kind, "redirect": redirect}
+        log("Tidal: login started (%s redirect)" % kind)
+        return {"url": s.pkce_login_url(), "kind": kind}
 
-    def login_finish(self, url):
-        """Exchanges the code of the address Tidal ended on (its "Oops" page) for the tokens, and keeps them."""
-        url = str(url or "").strip()
-        parts = urllib.parse.urlsplit(url)
-        if parts.scheme != "https" or not urllib.parse.parse_qs(parts.query).get("code"):
+    @staticmethod
+    def code_of(text):
+        """The code= of an address (or a bare code); None when there is none."""
+        text = str(text or "").strip()[:2000]
+        if "://" in text or "?" in text:
+            q = urllib.parse.parse_qs(urllib.parse.urlsplit(text).query)
+            text = (q.get("code") or [""])[0]
+        return text if re.match(r"^[A-Za-z0-9._~%+=-]{4,600}$", text) else None
+
+    def login_callback(self, query):
+        """GET /api/tidal/oauth-callback?code=…: only while a login started here is pending (10 minutes, once); the code
+        is exchanged here and never echoed or logged."""
+        pending = self.pending_now(consume=True)
+        if not pending:
+            raise RuntimeError("tidal_login_not_pending")
+        code = self.code_of("?" + (query or "")) if "code=" in (query or "") else None
+        if not code:
+            raise RuntimeError("tidal_bad_url")
+        self.login_finish(code, _kind=pending["kind"])
+
+    def login_finish(self, url, _kind=None):
+        """Exchanges the code of the address Tidal ended on (its "Oops" page, or our own callback address) for the tokens,
+        and keeps them. The token request carries the redirect_uri the login link was made with (kept in pkce.json)."""
+        code = self.code_of(url)
+        if not code:
             raise RuntimeError("tidal_bad_url")
         p = read_json(self.pkce_file)
         if not p or not p.get("code_verifier"):
             raise RuntimeError("tidal_login_not_started")
+        redirect = p.get("redirect_uri") if self.redirect_ok(p.get("redirect_uri")) else self.TIDAL_REDIRECT
+        kind = _kind or ("lan" if redirect != self.TIDAL_REDIRECT else "tidal")
         s = self.new_session()
         s.config.client_unique_key, s.config.code_verifier, s.config.code_challenge = (
             p["client_unique_key"], p["code_verifier"], p["code_challenge"])
+        s.config.pkce_uri_redirect = redirect
         try:
-            token = s.pkce_get_auth_token(url)
+            token = s.pkce_get_auth_token("https://tidal.invalid/?" + urllib.parse.urlencode({"code": code}))
         except RuntimeError:
             raise
         except self.requests.HTTPError as ex:
@@ -11624,6 +11695,8 @@ class TidalAccount:
         if not isinstance(token, dict) or not token.get("access_token") or not token.get("refresh_token"):
             log("Tidal login failed: no tokens in the answer")
             raise RuntimeError("tidal_login_failed")
+        self.pending_now(consume=True)
+        self.remember_redirect(kind)
         with self.session_lock:
             with self.refresh_lock:     # a refresh under way (previous login) ends first and cannot overwrite these
                 self.session, self.problem = None, None
@@ -11672,7 +11745,7 @@ class TidalAccount:
         text = str(ex)
         if isinstance(ex, RuntimeError) and text.startswith("tidal_"):
             return text, {"tidal_not_connected": 401, "tidal_login_required": 401, "tidal_paused": 503, "tidal_busy": 503,
-                          "tidal_bad_url": 400, "tidal_code_expired": 400, "tidal_login_not_started": 400,
+                          "tidal_bad_url": 400, "tidal_code_expired": 400, "tidal_login_not_started": 400, "tidal_login_not_pending": 400,
                           "tidal_cache_not_writable": 503, "tidal_not_playable": 404, "tidal_empty": 404}.get(text, 502)
         if isinstance(ex, ValueError) and text in ("bad_request", "bad_kind", "bad_id", "bad_size"):
             return text, 400
@@ -20759,10 +20832,10 @@ class Handler(BaseHTTPRequestHandler):
         return self.send_json({"error": "not_found"}, 404)
 
     OAUTH_PAGE = """<!doctype html><html lang="%(lang)s"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="referrer" content="no-referrer"><title>Qobuz</title>
+<meta name="referrer" content="no-referrer"><title>%(name)s</title>
 <style>body{font:17px system-ui,sans-serif;background:#0b0b0e;color:#f6f3ee;display:flex;min-height:100vh;align-items:center;justify-content:center;margin:0;text-align:center}
-a{color:#9db4f5}main{max-width:30em;padding:24px}</style></head><body><main><h2>%(title)s</h2><p>%(text)s</p><p><a href="/#/settings/qobuz">%(link)s</a></p></main>
-<script>setTimeout(function(){location.replace("/#/settings/qobuz")},%(delay)d)</script></body></html>"""
+a{color:#9db4f5}main{max-width:30em;padding:24px}</style></head><body><main><h2>%(title)s</h2><p>%(text)s</p><p><a href="/#/settings/%(slug)s">%(link)s</a></p></main>
+<script>setTimeout(function(){location.replace("/#/settings/%(slug)s")},%(delay)d)</script></body></html>"""
     OAUTH_TEXTS = {   # (FR, EN) title and text; never the code, never a service answer
         "ok": (("Qobuz est connecté", "Retour aux réglages…", "Retour aux réglages"), ("Qobuz is connected", "Going back to the settings…", "Back to the settings")),
         "no_pending": (("Connexion non démarrée", "Aucune connexion Qobuz n’a été lancée depuis ce serveur (ou elle a expiré) : recommencez depuis les réglages.", "Ouvrir les réglages"),
@@ -20782,7 +20855,7 @@ a{color:#9db4f5}main{max-width:30em;padding:24px}</style></head><body><main><h2>
         fr = "fr" in (self.headers.get("Accept-Language") or "").lower()[:12]
         (ft, fx, fl), (et, ex_, el_) = self.OAUTH_TEXTS[kind]
         page = (self.OAUTH_PAGE % {"lang": "fr" if fr else "en", "title": ft if fr else et, "text": fx if fr else ex_, "link": fl if fr else el_,
-                                   "delay": 900 if kind == "ok" else 4000}).encode("utf-8")
+                                   "delay": 900 if kind == "ok" else 4000, "name": "Qobuz", "slug": "qobuz"}).encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
@@ -20875,6 +20948,8 @@ a{color:#9db4f5}main{max-width:30em;padding:24px}</style></head><body><main><h2>
                 path = TIDAL_CATALOG.album_cover_file(parts[3][1:], "640" if arg("s") == "600" else "320")
                 return self.send_image(path, "public, max-age=604800")
             what, ident = parts[3], (parts[4] if len(parts) > 4 else "")
+            if what == "oauth-callback":        # where Tidal sends the browser back (this server's own address): the code becomes the token
+                return self.tidal_oauth_callback(url)
             if what == "cover" and ident:
                 path = TIDAL_CATALOG.cover_file(ident, arg("s", "320"))
                 return self.send_image(path, "public, max-age=86400" if ident.startswith("m") else "public, max-age=2592000")
@@ -20895,6 +20970,33 @@ a{color:#9db4f5}main{max-width:30em;padding:24px}</style></head><body><main><h2>
             return self.send_json({"error": code}, status)
         return self.send_json({"error": "not_found"}, 404)
 
+    TIDAL_OAUTH_TEXTS = {   # (FR, EN) title, text, link; never the code, never a service answer
+        "ok": (("Tidal est connecté", "Retour aux réglages…", "Retour aux réglages"), ("Tidal is connected", "Going back to the settings…", "Back to the settings")),
+        "no_pending": (("Connexion non démarrée", "Aucune connexion Tidal n’a été lancée depuis ce serveur (ou elle a expiré) : recommencez depuis les réglages.", "Ouvrir les réglages"),
+                       ("Login not started", "No Tidal login was started from this server (or it expired): start again from the settings.", "Open the settings")),
+        "failed": (("Connexion non terminée", "Tidal n’a pas validé la connexion : recommencez depuis les réglages.", "Ouvrir les réglages"),
+                   ("Login not finished", "Tidal did not accept the login: start again from the settings.", "Open the settings")),
+    }
+
+    def tidal_oauth_callback(self, url):
+        """GET /api/tidal/oauth-callback?code=… : a small page that goes back to the settings. Not served on the remote listener."""
+        try:
+            TIDAL.login_callback(url.query)
+            kind = "ok"
+        except Exception as ex:
+            kind = "no_pending" if str(ex) == "tidal_login_not_pending" else "failed"
+        fr = "fr" in (self.headers.get("Accept-Language") or "").lower()[:12]
+        (ft, fx, fl), (et, ex_, el_) = self.TIDAL_OAUTH_TEXTS[kind]
+        page = (self.OAUTH_PAGE % {"lang": "fr" if fr else "en", "title": ft if fr else et, "text": fx if fr else ex_, "link": fl if fr else el_,
+                                   "delay": 900 if kind == "ok" else 4000, "name": "Tidal", "slug": "tidal"}).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Length", str(len(page)))
+        self.end_headers()
+        self.wfile.write(page)
+
     def tidal_post(self, url, body):
         """POST /api/tidal/login/start, /login/finish {url}, /logout, /favorite {kind, id, on}, /play {kind, id | ids,
         start}."""
@@ -20904,7 +21006,8 @@ a{color:#9db4f5}main{max-width:30em;padding:24px}</style></head><body><main><h2>
             return self.tidal_play(body)
         try:
             if url.path == "/api/tidal/login/start":
-                return self.send_json(TIDAL.login_start())
+                origin = str(body.get("origin") or "") or ("http://" + (self.headers.get("Host") or ""))
+                return self.send_json(TIDAL.login_start(origin, body.get("mode") if body.get("mode") in ("lan", "tidal") else None))
             if url.path == "/api/tidal/login/finish":
                 return self.send_json(TIDAL.login_finish(body.get("url")))
             if url.path == "/api/tidal/logout":
