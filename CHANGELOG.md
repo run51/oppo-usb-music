@@ -1,5 +1,32 @@
 # Changelog
 
+## 1.0.34 — 2026-12-13
+
+Qobuz joins Tidal, and both sign-ins are simpler. Unofficial: Qobuz has no public programme for individuals, so this
+uses your own account for your own listening, may stop working if Qobuz changes its service, and is used at your own
+risk. Nothing of Qobuz's is shipped with the project: the server finds what it needs when you sign in, on your machine.
+
+- **Qobuz tab** (appears once you are connected, off otherwise): home, search (also from the main search: chips *All /
+  My library / Tidal / Qobuz*), albums with their quality badges and credits, artists, playlists, favourites and
+  purchases (add and remove with the heart), track, album and playlist menus (*Play now*, *Play next*, *Add to the queue*),
+  artist and track radios, endless play when the queue is Qobuz. Hi-res FLAC plays on the USB player through the same
+  path as Tidal (queue, cache, cover and artist links on the playing page, the TV page).
+- **Simple Qobuz sign-in** (Settings, *Services*): one button, *Sign in with Qobuz*; you log in on Qobuz's own page and
+  the page comes back to the server by itself (when your browser reaches it by its network address; otherwise paste the
+  address you were sent back to). The server keeps only the token and your name, never a password. The application number
+  and the signing secret are found by the server (Advanced keeps the manual fields and the token paste). A *Test* step
+  shows the account, the plan, the best quality, and proves playback with an album, a track, a Qobuz address or a track
+  picked for you ("Playback: signature accepted (FLAC 24 bits / 96 kHz)"). An optional `qobuz.json` in the data folder can
+  hold the application number, the secret or the token. Qobuz's password sign-in has been refused by Qobuz since spring
+  2026; it stays under Advanced only for the cases where it works.
+- **Tidal sign-in, clearer**: a four-step guide (open the Tidal login, sign in, copy the address of the "Oops / Page not
+  found" page that Tidal then shows, paste it: it is sent by itself), the field takes focus when you come back to the
+  tab, and an expired code says so with a *Start again* button. Tidal does not accept any return address but its own,
+  so the paste step stays.
+- **Texts**: each service's card names its own service (a Qobuz step no longer said "Tidal"); a test checks it.
+- The DAC firmware 3.42 (separate project, USB DAC 7.1) makes 768 kHz stereo from the USB player clean: the "known limits"
+  of 1.0.33 about 768 kHz no longer apply with it.
+
 ## 1.0.33 — 2026-12-11
 
 A new look for the page, the DXD format, WavPack files, and fixes found while using it. The Android app goes to 1.0.16.

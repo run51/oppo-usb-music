@@ -81,13 +81,17 @@ import xml.etree.ElementTree as ET
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.0.33"
+VERSION = "1.0.34"
 ENV = os.environ.get
 
 try:                                     # live spectrum building blocks, next to server.py (an incomplete copy only loses it)
     import spectrum
 except ImportError:                      # pragma: no cover
     spectrum = None
+try:                                     # Qobuz browsing (foundation, off by default), next to server.py
+    import qobuz
+except ImportError:                      # pragma: no cover
+    qobuz = None
 MUSIC_ROOT = os.path.abspath(ENV("MUSIC_ROOT", "/music"))
 PORT = int(ENV("PORT", "8098"))
 DATA_DIR = ENV("DATA_DIR", "/data")
@@ -133,6 +137,10 @@ DEFAULTS = {
     # (16/44.1). The cache folder where tracks are written for the USB player, as this container sees it (and as a
     # path inside the NFS export, shown by the settings), and its size cap in GB.
     "tidal_enabled": ENV("TIDAL_ENABLED", "0") == "1",
+    # Qobuz (personal use): there is no "enabled" setting, the tab appears when a pasted token was accepted (the
+    # token and the application id are the owner's own, never embedded). Highest quality asked for: hires | hires96 |
+    # lossless | mp3
+    "qobuz_quality": ENV("QOBUZ_QUALITY", "hires").strip().lower(),
     "tidal_quality": "lossless" if ENV("TIDAL_QUALITY", "").strip().lower() == "lossless" else "hires",
     "tidal_cache_dir": ENV("TIDAL_CACHE", "").strip() or "/cache",
     "tidal_cache_nfs": ENV("TIDAL_CACHE_NFS", "").strip().strip("/") or "OPPO USB Music cache",
@@ -6790,6 +6798,11 @@ def clean_settings(body):
     # Tidal: a key the page does not send keeps its current value (a page without the Tidal section); a kept value
     # is only checked when Tidal is on
     out["tidal_enabled"] = bool(body.get("tidal_enabled", SETTINGS["tidal_enabled"]))
+    out["qobuz_quality"] = str(body.get("qobuz_quality", SETTINGS["qobuz_quality"]) or "").strip().lower()
+    if out["qobuz_quality"] not in (qobuz.QUALITIES if qobuz else ("hires",)):
+        if "qobuz_quality" in body:
+            return None, "qobuz_quality:unknown_quality"
+        out["qobuz_quality"] = "hires"
 
     def tidal(key, value):
         if key == "tidal_quality":
@@ -7718,6 +7731,8 @@ class PiPlayer:
         self.update_wanted = False
         self.started_at = 0.0
         self.tidal = {}                       # URL token -> (TidalQueue, position)
+        self.qobuz = {}                       # URL token -> (QobuzQueue, position)
+        self.qobuz_recent = collections.deque(maxlen=400)   # ids of the Qobuz tracks queued lately: the endless play does not repeat them
         self.radio = {}                       # stream address -> station (RadioDirectory)
         self.started_radio_at = 0.0
         self.kbps, self.measuring = {}, set()  # stream address -> bitrate measured on it (kbit/s)
@@ -8158,6 +8173,9 @@ class PiPlayer:
             got = self.tidal_of(self.song.get("file"))
             if got:
                 self.prefetch(*got)
+            qgot = self.qobuz_of(self.song.get("file"))
+            if qgot:
+                self.prefetch_qobuz(*qgot)
             if self.endless and self.st.get("state") == "play":
                 threading.Thread(target=self.radio_extend, daemon=True).start()
             if self.update_wanted and self.st.get("state") in ("stop", "pause"):
@@ -8547,6 +8565,105 @@ class PiPlayer:
         self.refresh()
         return {"ok": True, "mode": "pi", "start": start}
 
+    # ------------------------------------------------------------------ Qobuz through the Pi (same scheme as Tidal above)
+    QOBUZ_URL = re.compile(r"/pi/qobuz/([0-9a-f]{32})\.flac$")
+
+    def qobuz_queue(self, kind, ident, ids, start=0, shuffle=False, start_id=None):
+        """A QobuzQueue of what the page asked for: its tracks, its folder of the (shared) cache and the files' names."""
+        try:
+            start = int(start or 0)
+        except (TypeError, ValueError):
+            raise ValueError("bad_request")
+        if not QOBUZ_SESSION.connected:
+            raise qobuz.QobuzError("qobuz_not_connected", 401)
+        key, folder, title, artist, album_id, tracks = QOBUZ_PLAYER.build(kind, str(ident or ""), ids)
+        if not tracks:
+            raise RuntimeError("qobuz_empty")
+        if start_id:
+            found = [i for i, t in enumerate(tracks) if str(t["id"]) == str(start_id)]
+            if found:
+                start = found[0]
+        if shuffle:
+            tracks = random.sample(tracks, len(tracks))
+            seed = short_id(key + ":" + ",".join(str(t["id"]) for t in tracks))
+            key, folder, start = key + ":shuffle:" + seed, "o" + seed, 0
+        if not TIDAL_CACHE.state()["writable"]:
+            raise RuntimeError("qobuz_cache_unwritable")
+        q = QobuzQueue(key, folder, title, artist, album_id, tracks, TIDAL_CACHE.dir)
+        q.order, q.mode = list(range(len(tracks))), "pi"
+        os.makedirs(q.dir, exist_ok=True)
+        TIDAL_CACHE.played(folder)
+        return q, max(0, min(start, len(tracks) - 1))
+
+    def qobuz_uris(self, q):
+        """One URL of this service per track (MPD fetches it; the file is cached on the first request)."""
+        if len(self.qobuz) > 20000:
+            for k in list(self.qobuz)[:5000]:
+                del self.qobuz[k]
+        uris = []
+        for pos in range(len(q.tracks)):
+            token = uuid.uuid4().hex
+            self.qobuz[token] = (q, pos)
+            uris.append("%s/pi/qobuz/%s.flac" % (DLNA_BASE, token))
+        self.qobuz_recent.extend(str(t["id"]) for t in q.tracks)
+        return uris
+
+    def qobuz_of(self, uri):
+        m = self.QOBUZ_URL.search(uri or "")
+        return self.qobuz.get(m.group(1)) if m else None
+
+    def prefetch_qobuz(self, q, pos, ahead=2):
+        """The next tracks cached while this one plays (MPD opens the next one a few seconds before the end)."""
+        if getattr(q, "prefetching", False):
+            return
+        q.prefetching = True
+
+        def run():
+            try:
+                for p in range(pos + 1, min(len(q.tracks), pos + 1 + ahead)):
+                    QOBUZ_PLAYER.ensure(q, p)
+            except Exception as ex:          # noqa: BLE001 - the track is fetched again when MPD asks for it
+                log("Pi: Qobuz track not cached ahead:", repr(ex))
+            finally:
+                q.prefetching = False
+        threading.Thread(target=run, daemon=True).start()
+
+    def play_qobuz(self, kind, ident, ids, start=0, shuffle=False, start_id=None):
+        q, start = self.qobuz_queue(kind, ident, ids, start, shuffle, start_id)
+        self.ensure_chain()
+        start, info = QOBUZ_PLAYER.first_playable(q, start)
+        QOBUZ_PLAYER.ensure(q, start, info, strict=True)
+        uris = self.qobuz_uris(q)
+        self.dsp_follow(uris[start] if 0 <= start < len(uris) else None)
+        self.mpd.commands([("clear",)] + [("add", u) for u in uris] + [("play", start)])
+        log("Pi: Qobuz %s, %d track(s) from %d" % (q.key, len(uris), start + 1))
+        self.prefetch_qobuz(q, start)
+        self.refresh()
+        if kind in ("track_radio", "artist_radio"):
+            self.set_endless(True)                # a radio goes on when its tracks are played (Roon-style, as the library's radios)
+        return {"ok": True, "mode": "pi", "start": start}
+
+    def add_qobuz(self, body):
+        qb = body.get("qobuz") or {}
+        q, _ = self.qobuz_queue(str(qb.get("kind") or ""), qb.get("id") or "", qb.get("ids"))
+        st, _, _ = self.fresh(0)
+        playing = st.get("state") in ("play", "pause") and st.get("song", "").isdigit()
+        if not playing:
+            self.ensure_chain()
+            first, info = QOBUZ_PLAYER.first_playable(q, 0)
+            QOBUZ_PLAYER.ensure(q, first, info, strict=True)
+        uris = self.qobuz_uris(q)
+        if body.get("where") == "next" and playing:
+            at = int(st["song"]) + 1
+            self.mpd.commands([("add", u, at + i) for i, u in enumerate(uris)])
+        else:
+            self.mpd.commands([("add", u) for u in uris])
+        if not playing:
+            n = int(self.fresh(0)[0].get("playlistlength") or 0)
+            self.mpd.command("play", max(0, n - len(uris)))
+        self.prefetch_qobuz(q, -1)
+        return dict(self._answer(), added=len(uris))
+
     # ------------------------------------------------------------------ internet radio
     def play_radio(self, st):
         url = RADIO.clicked(st)
@@ -8572,7 +8689,7 @@ class PiPlayer:
         return {"ok": True, "player": "pi"}
 
     def radio_of(self, uri):
-        if not uri or not re.match(r"^https?://", uri) or self.TIDAL_URL.search(uri):
+        if not uri or not re.match(r"^https?://", uri) or self.TIDAL_URL.search(uri) or self.QOBUZ_URL.search(uri):
             return None
         st = self.radio.get(uri)
         if st is None:                        # this service restarted while MPD played it: the station by its address
@@ -8642,6 +8759,16 @@ class PiPlayer:
                     "cover": "/api/cover/t%s" % t["albumId"] if t.get("albumId") else None, "duration": t.get("duration"),
                     "added": added, "format": {"bits": fmt["bits"], "rate": fmt["rate"]} if fmt else None,
                     "state": state if state in ("cached", "downloading", "refused", "failed") else "missing", "uri": o.get("file")}
+        got = self.qobuz_of(o.get("file"))
+        if got:
+            q, pos = got
+            t, fmt = q.tracks[pos], q.fmt.get(pos)
+            state = q.state[pos]
+            return {"uid": "m" + o.get("Id", ""), "source": "qobuz", "ids": {"track": t["id"]}, "title": t["title"],
+                    "artist": t["artist"], "artistId": t.get("artistId"), "album": t["album"], "albumId": t.get("albumId"),
+                    "cover": t.get("cover"), "duration": t.get("duration"),
+                    "added": added, "format": {"bits": fmt["bits"], "rate": fmt["rate"]} if fmt else None,
+                    "state": state if state in ("cached", "downloading", "refused", "failed") else "missing", "uri": o.get("file")}
         loc = self.locate(o.get("file"))
         a = loc["album"] if loc else None
         fmt = None
@@ -8693,6 +8820,8 @@ class PiPlayer:
     def add(self, body):
         if body.get("tidal"):
             return self.add_tidal(body)
+        if body.get("qobuz"):
+            return self.add_qobuz(body)
         local = body.get("local") or {}
         if "albums" in local:
             return self.add_albums(body, local)
@@ -8958,19 +9087,42 @@ class PiPlayer:
                 return
             if index < count - 1:             # more tracks still queued: nothing to do yet
                 return
-            if (song.get("file") or "").startswith(("http://", "https://")) and not self.tidal_of(song.get("file")):
+            got, qgot = self.tidal_of(song.get("file")), self.qobuz_of(song.get("file"))
+            if (song.get("file") or "").startswith(("http://", "https://")) and not (got or qgot):
                 return                        # a radio station: nothing to extend
-            got = self.tidal_of(song.get("file"))
-            artist = of_artist or (got[0].tracks[got[1]].get("artist") if got else None) or song.get("AlbumArtist") or song.get("Artist") or ""
+            artist = (of_artist or (got[0].tracks[got[1]].get("artist") if got else None)
+                      or (qgot[0].tracks[qgot[1]].get("artist") if qgot else None) or song.get("AlbumArtist") or song.get("Artist") or "")
             items = self.mpd.objects(self.mpd.command("playlistinfo"), starts=("file",))
             queued_files, queued = {it.get("file") for it in items}, set()
+            qqueued, qtitles, last_qobuz, in_tidal = set(self.qobuz_recent), set(), None, False
             for it in items:
                 g = self.tidal_of(it.get("file"))
                 if g:
                     queued.add(str(g[0].tracks[g[1]]["id"]))
+                    in_tidal = True
+                qg = self.qobuz_of(it.get("file"))
+                if qg:
+                    tr = qg[0].tracks[qg[1]]
+                    qqueued.add(str(tr["id"]))
+                    qtitles.add(qobuz.QobuzCatalog.title_key(tr))
+                    last_qobuz = str(tr["id"])
+            # the streaming service that goes on is the one of the queue: Qobuz when the track playing is one (or, a round of
+            # library tracks having been added since, when the queue holds Qobuz and no Tidal), else Tidal as before
+            via_qobuz = bool(qobuz and QOBUZ_SESSION and QOBUZ_SESSION.connected and not got
+                             and (qgot or (last_qobuz and not in_tidal)))
             ids = []
-            tidal_on = TIDAL_ENABLED and TIDAL.status().get("connected")
-            if tidal_on:
+            tidal_on = not via_qobuz and TIDAL_ENABLED and TIDAL.status().get("connected")
+            if via_qobuz:
+                seed = str(qgot[0].tracks[qgot[1]]["id"]) if qgot else last_qobuz
+                if seed:
+                    qqueued.add(seed)
+                    radio = QOBUZ_CATALOG.track_radio(seed, qqueued, qtitles).get("items") or []
+                    names = collections.Counter(tr.get("artist") for tr in radio if tr.get("artist"))
+                    if artist and names:      # what Qobuz answers is kept: the graph works without Qobuz later
+                        SimGraph.learn(artist, [(n, min(3, c)) for n, c in names.items()])
+                        SimGraph.save()
+                    ids = [str(tr["id"]) for tr in radio]
+            elif tidal_on:
                 seed = self.tidal_seed(song)
                 if seed:
                     queued.add(seed)
@@ -8986,17 +9138,20 @@ class PiPlayer:
                             seen.add(tid)
                             ids.append(tid)
             if self.radio_mix == "library":
-                ids = []                      # Tidal's answer still taught the graph above
+                ids = []                      # the service's answer still taught the graph above
             local, learnt = self._local_picks(artist, queued_files, self.RADIO_ADD) if artist else ([], 0)
             n_local = min(len(local), self.RADIO_ADD if not ids else self.RADIO_MIXES.get(self.radio_mix, 5))
             local, ids = local[:n_local], ids[:self.RADIO_ADD - n_local]
             if local:
                 self.mpd.commands([("add", u) for u in local])
             if ids:
-                self.add_tidal({"tidal": {"kind": "tracks", "ids": ids}})
+                if via_qobuz:
+                    self.add_qobuz({"qobuz": {"kind": "tracks", "ids": ids}})
+                else:
+                    self.add_tidal({"tidal": {"kind": "tracks", "ids": ids}})
             if local or ids:
-                log("Pi: endless radio after %s: %d library track(s) (%d similar artist(s) known), %d from Tidal"
-                    % (artist or "?", len(local), learnt, len(ids)))
+                log("Pi: endless radio after %s: %d library track(s) (%d similar artist(s) known), %d from %s"
+                    % (artist or "?", len(local), learnt, len(ids), "Qobuz" if via_qobuz else "Tidal"))
         except Exception as ex:               # noqa: BLE001 - the radio is a convenience
             log("Pi: endless radio failed:", repr(ex))
         finally:
@@ -9136,6 +9291,7 @@ class PiPlayer:
                              else "all" if st.get("repeat") == "1" else "off")
         radio = self.radio_of(song.get("file")) if state in ("PLAY", "PAUSE") and song else None
         got = self.tidal_of(song.get("file")) if state in ("PLAY", "PAUSE") and song else None
+        qgot = self.qobuz_of(song.get("file")) if state in ("PLAY", "PAUSE") and song and not got else None
         ren = self.renderer() if state != "PLAY" else None
         if ren:
             src, r = ren
@@ -9205,6 +9361,22 @@ class PiPlayer:
             out["chain"] = self.chain(st, song)
             if out["chain"]:
                 out["chain"]["pi"]["file"] = "FLAC"
+        elif qgot:
+            q, pos = qgot
+            elapsed = float(st.get("elapsed") or 0)
+            duration = float(st.get("duration") or q.tracks[pos].get("duration") or 0)
+            out["elapsed"], out["remaining"] = int(elapsed), (max(0, int(duration - elapsed)) if duration else None)
+            out["position"], out["duration"] = round(elapsed, 2), (round(duration, 2) if duration else None)
+            out.update(track=pos + 1, tracks=len(q.tracks), title=q.tracks[pos]["title"])
+            out["now"] = QOBUZ_PLAYER.now(q, pos, player="pi", uid="m" + song.get("Id", ""), queueVersion=int(st.get("playlist") or 0))
+            out["album"] = QobuzPlayer.status_album(out["now"], out)
+            fmt = q.fmt.get(pos)
+            codec = "FLAC" if (fmt and fmt.get("bits")) else "MP3"
+            out["signal"] = ("%s %d/%s · Qobuz" % (codec, fmt["bits"], "%g" % (fmt["rate"] / 1000)) if fmt and fmt.get("bits")
+                             else "Qobuz")
+            out["chain"] = self.chain(st, song)
+            if out["chain"]:
+                out["chain"]["pi"]["file"] = codec
         elif state in ("PLAY", "PAUSE") and song:
             loc = self.locate(song.get("file"))
             elapsed = float(st.get("elapsed") or 0)
@@ -11120,6 +11292,48 @@ def write_json(path, data):
     os.replace(tmp, path)
 
 
+# ------------------------------------------------------------------------------------------- Qobuz (foundation)
+
+QOBUZ_DIR = os.path.join(DATA_DIR, "qobuz")
+QOBUZ_SESSION = QOBUZ_CLIENT = QOBUZ_CATALOG = QOBUZ_COVERS = None
+
+
+def qobuz_fetch(url):
+    """The bytes of an image of static.qobuz.com (nothing else), or None."""
+    if not qobuz.IMAGE_RE.match(url):
+        return None
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "OppoMusic/%s" % VERSION})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            data = r.read(16 << 20)
+    except (urllib.error.URLError, OSError) as ex:
+        log("Qobuz image failed:", type(ex).__name__)
+        return None
+    return data if image_type(data) else None
+
+
+if qobuz is not None:
+    QOBUZ_COVERS = qobuz.QobuzCovers(os.path.join(QOBUZ_DIR, "covers"), qobuz_fetch)
+    QOBUZ_SESSION = qobuz.QobuzSession(os.path.join(QOBUZ_DIR, "session.json"), write_private, read_json,
+                                       file_path=os.path.join(DATA_DIR, "qobuz.json"))
+    QOBUZ_CLIENT = qobuz.QobuzClient(QOBUZ_SESSION, log=log)
+    QOBUZ_CATALOG = qobuz.QobuzCatalog(QOBUZ_CLIENT)
+
+
+def qobuz_status():
+    s = QOBUZ_SESSION.load() if QOBUZ_SESSION else {}
+    paused = QOBUZ_CLIENT.paused_for() if QOBUZ_CLIENT else 0
+    connected, has_app, expired = bool(s.get("token")), bool(s.get("app_id")), bool(s.get("expired")) and not s.get("token")
+    # state: stable codes the card reads (never a secret): connected | paused | expired | missing_app_id | not_connected
+    state = "paused" if connected and paused else "connected" if connected else "expired" if expired and has_app else "missing_app_id" if not has_app else "not_connected"
+    return {"connected": connected, "user": s.get("user"), "signed": bool(s.get("secret")),
+            "appId": has_app, "quality": SETTINGS["qobuz_quality"], "pausedFor": paused, "state": state,
+            "auto": bool(s.get("auto")), "redirect": s.get("redirect"), "oauthPending": bool(QOBUZ_SESSION and QOBUZ_SESSION.pending_now()), "secretMissing": connected and not s.get("secret"),
+            "secretState": "missing" if not s.get("secret") else s.get("secret_state") or "untested",     # missing | untested | validated | refused
+            "fileKeys": QOBUZ_SESSION.file_keys() if QOBUZ_SESSION else [],
+            "fromFile": sorted(k for k in ("app_id", "secret", "token") if s.get("from_file_" + k))}
+
+
 def tidal_cache_path(path, libraries=()):
     """The Tidal cache folder, normalised, or None when unsafe: Stage 2 deletes folders inside it, so it must be an
     absolute path that is not /, not inside DATA_DIR, and neither MUSIC_ROOT, DATA_DIR, a library folder nor one of
@@ -11477,7 +11691,8 @@ class TidalAccount:
         return "tidal_error", 502
 
 
-TIDAL_QUEUE_RE = re.compile(r"^(?:t\d{1,20}|q[A-Za-z0-9]{1,64})$")      # queue folders of the cache: the only ones deleted
+TIDAL_QUEUE_RE = re.compile(r"^(?:t\d{1,20}|q[A-Za-z0-9]{1,64}|o[A-Za-z0-9]{1,64})$")      # queue folders of the cache
+                                                                        # (t/q: Tidal, o: Qobuz, same shared cache); the only ones deleted
 
 
 def tree_size(path):
@@ -11494,7 +11709,8 @@ def tree_size(path):
 class TidalCache:
     """The folder where Tidal tracks are written for the USB player (it reads them through this service, /pi/tidal/):
     created at start, with a size cap. One folder per queue (t<album id>, q<playlist, mix or tracks>); which track
-    each file holds and when each folder was last played are kept in DATA_DIR/tidal/cache.json."""
+    each file holds and when each folder was last played are kept in DATA_DIR/tidal/cache.json. Qobuz shares this same
+    folder and cap (its queues use the "o" prefix, never "t"/"q": no id can collide between the two)."""
     RETRY = 600
 
     def __init__(self, folder, nfs_path, cap_gb, index_file=None):
@@ -12731,6 +12947,165 @@ class TidalPlayer:
         return {"id": "t%s" % t["albumId"], "title": t.get("album"), "artist": t.get("artist"), "cover": True}
 
 
+def queue_folder(prefix, key, ident=None):
+    """A cache folder name of our own ("o<album id>" or "o<hash of key>"), always matched by TIDAL_QUEUE_RE."""
+    if ident is not None:
+        return prefix + re.sub(r"[^0-9A-Za-z]", "", str(ident))[:64]
+    return prefix + short_id(key)
+
+
+class QobuzQueue(TidalQueue):
+    """A queue of Qobuz tracks being played: the same shape as TidalQueue (metadata, file names in the shared cache
+    folder, per-track state/format/stream answer, abort), reused as is since nothing above it is provider-specific."""
+
+
+class QobuzPlayer:
+    """Qobuz for the USB player (PiPlayer: POST /api/qobuz/play, the play queue): same role as TidalPlayer, with a
+    direct-URL fetch (QobuzTrackFile) instead of Tidal's DASH segments. Qobuz has no mixes and no radio of its own: the
+    radios (kinds track_radio, artist_radio) are built by QobuzCatalog from dynamic/suggest and the similar artists."""
+    MAX_TRACKS, MAX_REFUSED = 500, 8
+
+    def __init__(self, catalog, client, cache):
+        self.catalog, self.cache = catalog, cache
+        self.fetcher = qobuz.QobuzTrackFile(client, user_agent="OppoMusic/%s" % VERSION)
+        # Note: a cached file's format is only known once it has been downloaded (flac_streaminfo reads the file
+        # itself); an mp3 fallback (free/basic-tier quality refused) is recognised as not-FLAC and never reported
+        # "cached" by flac_streaminfo, so it is fetched again on each attempt. In practice the owner's subscription
+        # streams FLAC (hires/hires96/lossless): this limitation is accepted rather than adding a parallel format
+        # index for the rare mp3 fallback.
+
+    @staticmethod
+    def entry(t, album=None):
+        return {"id": t["id"], "title": t.get("title") or "", "artist": t.get("artist") or (album or {}).get("artist") or "",
+                "artistId": t.get("artistId") or (album or {}).get("artistId"),
+                "album": (album or {}).get("title") or t.get("album") or "", "albumId": (album or {}).get("id") or t.get("albumId"),
+                "duration": t.get("duration"), "available": t.get("available", True), "cover": t.get("cover") or (album or {}).get("cover")}
+
+    def build(self, kind, ident, ids):
+        """(key, folder, title, artist, album id, tracks) of what the page asked to play."""
+        if kind == "album":
+            a = self.catalog.album(ident)
+            return ("album:" + a["id"], queue_folder("o", "", a["id"]), a["title"], a["artist"], a["id"],
+                    [self.entry(t, a) for t in a["items"] if t.get("available")][:self.MAX_TRACKS])
+        if kind == "playlist":
+            p = self.catalog.playlist(ident)
+            return ("playlist:" + str(p["id"]), queue_folder("o", "playlist:" + str(p["id"])), p["title"], p.get("creator") or "",
+                    None, [self.entry(t) for t in p["items"] if t.get("available")][:self.MAX_TRACKS])
+        if kind in ("track_radio", "artist_radio"):
+            if not ident.isdigit():
+                raise ValueError("bad_id")
+            if kind == "track_radio":
+                items = self.catalog.track_radio(ident)["items"]
+                seed = self.catalog.track(ident)                       # kept by the radio's own request: no second one
+                items = ([seed] if self.catalog.playable(seed) else []) + items
+                title, who = seed.get("title") or "", seed.get("artist") or ""
+            else:
+                got = self.catalog.artist_radio(ident, extra=lambda name: [k for k, _ in SimGraph.similar(name, 12)],
+                                                same=lambda a, b: sim_key(a) == sim_key(b))
+                if got["similar"]:                                      # Qobuz's own similar artists teach the graph
+                    SimGraph.learn(got["artist"], [(n, 2.0) for n in got["similar"]])
+                    SimGraph.save()
+                items, title, who = got["items"], got["artist"], got["artist"]
+            if not items:
+                raise RuntimeError("qobuz_empty")
+            key = "radio:%s:%s:%s" % (kind, ident, short_id(",".join(str(t["id"]) for t in items)))
+            return (key, queue_folder("o", key), "Radio · " + title, who, None, [self.entry(t) for t in items][:self.MAX_TRACKS])
+        if kind in ("track", "tracks"):
+            ids = [str(x) for x in ([ident] if kind == "track" else ids if isinstance(ids, list) else [])][:self.MAX_TRACKS]
+            if not ids or not all(x.isdigit() for x in ids):
+                raise ValueError("bad_id")
+            tracks = [self.entry(self.catalog.track(x)) for x in ids]
+            key = "tracks:" + ",".join(ids)
+            single = tracks[0] if len(tracks) == 1 else None
+            return (key, queue_folder("o", key), single["album"] if single else "Qobuz", single["artist"] if single else "",
+                    single["albumId"] if single else None, tracks)
+        raise ValueError("bad_kind")
+
+    def first_playable(self, q, start):
+        """(position, stream answer or None when its file is cached): the start track, else the next one playable."""
+        refused = 0
+        for pos in range(start, len(q.tracks)):
+            if q.state[pos] == "refused":
+                continue
+            fmt = self.cache.has(q.folder, q.files[pos], q.tracks[pos]["id"]) and flac_streaminfo(q.path(pos))
+            if fmt:
+                q.set(pos, "cached", fmt)
+                return pos, None
+            try:
+                return pos, self.fetcher.stream(q.tracks[pos]["id"], SETTINGS["qobuz_quality"])
+            except qobuz.QobuzError as ex:
+                q.set(pos, "refused", reason=ex.code)
+                refused += 1
+                if refused >= self.MAX_REFUSED:
+                    break
+        raise RuntimeError("qobuz_not_playable")
+
+    def now(self, q, pos, **extra):
+        return dict({"kind": "qobuz", "mode": q.mode, "key": q.key, "qid": q.serial, "folder": q.folder, "title": q.title,
+                     "artist": q.artist, "album": "o%s" % q.album_id if q.album_id else None, "disc": None,
+                     "queue": [{"n": i + 1, "id": t["id"], "title": t["title"], "artist": t["artist"], "artistId": t.get("artistId"),
+                                "album": t["album"], "albumId": t.get("albumId"), "duration": t.get("duration"), "cover": t.get("cover")}
+                               for i, t in enumerate(q.tracks)],
+                     "index": pos, "startTrack": pos + 1, "at": time.time()}, **extra)
+
+    def ensure(self, q, pos, info=None, strict=False):
+        """Caches track pos of q; True when its file is there (a download of it already running is waited for). Refused or
+        failed: False (the USB player skips that track); strict (the start track): raises instead."""
+        with q.cond:
+            while q.state[pos] == "downloading" and not q.abort.is_set():
+                q.cond.wait(1.0)
+            if q.state[pos] in ("cached", "refused"):
+                return q.state[pos] == "cached"
+            if q.abort.is_set():
+                raise RuntimeError("aborted")
+            q.state[pos] = "downloading"
+        t, path = q.tracks[pos], q.path(pos)
+        fmt = self.cache.has(q.folder, q.files[pos], t["id"]) and flac_streaminfo(path)
+        if fmt:
+            q.set(pos, "cached", fmt)
+            return True
+        try:
+            got = self.fetcher.fetch(t, path, q.abort, SETTINGS["qobuz_quality"], info or q.info.get(pos))
+        except qobuz.QobuzError as ex:
+            q.set(pos, "refused", reason=ex.code)
+            if strict:
+                raise RuntimeError("qobuz_not_playable")
+            return False
+        except RuntimeError as ex:
+            aborted = str(ex) == "aborted"
+            q.set(pos, None if aborted else "failed", reason=None if aborted else str(ex))
+            if not aborted and not strict:
+                log("Qobuz: track %d not cached: %s" % (pos + 1, ex))
+                return False
+            raise
+        except Exception as ex:
+            q.set(pos, "failed", reason=type(ex).__name__)
+            if strict:
+                raise
+            log("Qobuz: track %d not cached: %s" % (pos + 1, type(ex).__name__))
+            return False
+        si = flac_streaminfo(got["path"]) if (got.get("format") or "flac") == "flac" else None
+        info_fmt = {"rate": (si or {}).get("rate") or got.get("rate"), "bits": (si or {}).get("bits") or got.get("bits"),
+                    "channels": (si or {}).get("channels") or 2, "samples": (si or {}).get("samples")}
+        self.cache.remember(q.folder, q.files[pos], t["id"])
+        q.set(pos, "cached", info_fmt)
+        self.cache.evict(keep={q.folder})
+        return True
+
+    @staticmethod
+    def status_album(now, st):
+        """status["album"] for a Qobuz queue: its album, else the current track's. Unlike Tidal's, "cover" is the
+        direct proxy URL (Qobuz covers are not keyed by album id: see QobuzCatalog/qobuz.cover_path), not a flag."""
+        queue = now.get("queue") or []
+        pos = (st.get("track") or (now.get("index") or 0) + 1) - 1
+        t = queue[pos] if 0 <= pos < len(queue) else {}
+        if now.get("album"):
+            return {"id": now["album"], "title": now.get("title"), "artist": now.get("artist"), "cover": t.get("cover")}
+        if not t.get("albumId"):
+            return None
+        return {"id": "o%s" % t["albumId"], "title": t.get("album"), "artist": t.get("artist"), "cover": t.get("cover")}
+
+
 def glob_files(folder, prefix, suffix):
     try:
         return [e.path for e in os.scandir(folder) if e.name.startswith(prefix) and e.name.endswith(suffix)]
@@ -12739,8 +13114,8 @@ def glob_files(folder, prefix, suffix):
 
 
 def tidal_prepare():
-    """At start, when Tidal is enabled: tidalapi ready (installed once), cache folder created, downloads and remuxes left
-    by a stop removed (work/*.mp4, *.part in our queue folders)."""
+    """At start, when Tidal or Qobuz can use the shared cache: tidalapi ready (installed once, Tidal only), cache folder
+    created, downloads and remuxes left by a stop removed (work/*.mp4, *.part in our queue folders, both providers')."""
     TIDAL_CACHE.prepare()
     left = glob_files(os.path.join(TIDAL_DIR, "work"), "", ".mp4")
     try:
@@ -12867,6 +13242,7 @@ class ArtistTidal:
 
 ARTIST_TIDAL = ArtistTidal(DATA_DIR, TIDAL_CATALOG)
 TIDAL_PLAYER = TidalPlayer(TIDAL, TIDAL_CATALOG, TIDAL_CACHE)
+QOBUZ_PLAYER = QobuzPlayer(QOBUZ_CATALOG, QOBUZ_CLIENT, TIDAL_CACHE) if qobuz is not None else None   # shares the Tidal cache folder
 
 
 # ------------------------------------------------------------------------------------------------ play queue
@@ -20339,6 +20715,144 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
+    def qobuz_get(self, url, q):
+        """GET /api/qobuz/status, home, search?q, album|artist|playlist/<id>, favorites|purchases?kind, cover/<id>?s=N
+        (read only; Qobuz is 'configured' when a token was accepted; never served on the remote listener)."""
+        if qobuz is None:
+            return self.send_json({"connected": False, "error": "qobuz_missing"} if url.path == "/api/qobuz/status"
+                                  else {"error": "qobuz_missing"}, 200 if url.path == "/api/qobuz/status" else 403)
+        parts = url.path.split("/")             # "", "api", "qobuz", what, id
+
+        def arg(name, default=""):
+            return (q.get(name) or [default])[0]
+
+        def number(name, default):
+            value = arg(name, str(default))
+            if not value.isdigit():
+                raise ValueError("bad_request")
+            return int(value)
+        try:
+            what, ident = (parts[3] if len(parts) > 3 else ""), (parts[4] if len(parts) > 4 else "")
+            if what == "status":
+                return self.send_json(qobuz_status())
+            if what == "oauth-callback":             # where Qobuz sends the browser back (this server's own address): the code becomes the token
+                return self.qobuz_oauth_callback(url)
+            if what == "cover" and ident:
+                if not QOBUZ_SESSION.connected:
+                    return self.send_json({"error": "qobuz_not_connected"}, 401)
+                path = QOBUZ_COVERS.get(ident, arg("s", "300"))
+                return self.send_image(path, "public, max-age=2592000")
+            if what == "home":
+                return self.send_json(QOBUZ_CATALOG.home())
+            if what == "favorite-ids":
+                return self.send_json({k: sorted(v) for k, v in QOBUZ_CATALOG.fav_ids().items()})
+            if what == "search":
+                return self.send_json(QOBUZ_CATALOG.search(arg("q")))
+            if what in ("album", "artist", "playlist") and ident:
+                return self.send_json(getattr(QOBUZ_CATALOG, what)(ident))
+            if what in ("favorites", "purchases"):
+                return self.send_json(getattr(QOBUZ_CATALOG, what)(arg("kind", "albums"), number("offset", 0), number("limit", 100)))
+        except qobuz.QobuzError as ex:
+            return self.send_json({"error": ex.code}, ex.status)
+        except ValueError as ex:
+            return self.send_json({"error": str(ex) if str(ex) in ("bad_id", "bad_kind", "bad_request") else "bad_request"}, 400)
+        return self.send_json({"error": "not_found"}, 404)
+
+    OAUTH_PAGE = """<!doctype html><html lang="%(lang)s"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer"><title>Qobuz</title>
+<style>body{font:17px system-ui,sans-serif;background:#0b0b0e;color:#f6f3ee;display:flex;min-height:100vh;align-items:center;justify-content:center;margin:0;text-align:center}
+a{color:#9db4f5}main{max-width:30em;padding:24px}</style></head><body><main><h2>%(title)s</h2><p>%(text)s</p><p><a href="/#/settings/qobuz">%(link)s</a></p></main>
+<script>setTimeout(function(){location.replace("/#/settings/qobuz")},%(delay)d)</script></body></html>"""
+    OAUTH_TEXTS = {   # (FR, EN) title and text; never the code, never a service answer
+        "ok": (("Qobuz est connecté", "Retour aux réglages…", "Retour aux réglages"), ("Qobuz is connected", "Going back to the settings…", "Back to the settings")),
+        "no_pending": (("Connexion non démarrée", "Aucune connexion Qobuz n’a été lancée depuis ce serveur (ou elle a expiré) : recommencez depuis les réglages.", "Ouvrir les réglages"),
+                       ("Sign-in not started", "No Qobuz sign-in was started from this server (or it expired): start again from the settings.", "Open the settings")),
+        "failed": (("Connexion non terminée", "Qobuz n’a pas validé la connexion : recommencez depuis les réglages.", "Ouvrir les réglages"),
+                   ("Sign-in not finished", "Qobuz did not accept the sign-in: start again from the settings.", "Open the settings")),
+    }
+
+    def qobuz_oauth_callback(self, url):
+        """GET /api/qobuz/oauth-callback?code=… : answers a small page that goes back to the settings (the address with the code
+        is replaced in the browser's history). Not served on the remote listener (another handler class)."""
+        try:
+            qobuz.oauth_callback(QOBUZ_SESSION, QOBUZ_CLIENT, QOBUZ_CATALOG, url.query)
+            kind = "ok"
+        except qobuz.QobuzError as ex:
+            kind = "no_pending" if ex.code == "qobuz_oauth_no_pending" else "failed"
+        fr = "fr" in (self.headers.get("Accept-Language") or "").lower()[:12]
+        (ft, fx, fl), (et, ex_, el_) = self.OAUTH_TEXTS[kind]
+        page = (self.OAUTH_PAGE % {"lang": "fr" if fr else "en", "title": ft if fr else et, "text": fx if fr else ex_, "link": fl if fr else el_,
+                                   "delay": 900 if kind == "ok" else 4000}).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Length", str(len(page)))
+        self.end_headers()
+        self.wfile.write(page)
+
+    def qobuz_post(self, url, body):
+        """POST /api/qobuz/signin {email, password} (finds the web player's application id itself, one user/login call, only the token is kept), /api/qobuz/oauth-start, /api/qobuz/oauth-finish {pasted} (browser sign-in), /api/qobuz/detect, /api/qobuz/app {app_id, secret?},
+        /api/qobuz/check {target?: track id, album id or Qobuz address}, /api/qobuz/login {token, app_id, secret?} (the owner's own, pasted: kept in a private file, never logged),
+        /api/qobuz/logout, /api/qobuz/secret {secret}, /api/qobuz/play {kind: album|playlist|track|tracks, id | ids, start}."""
+        if qobuz is None:
+            return self.send_json({"error": "qobuz_missing"}, 403)
+        if url.path == "/api/qobuz/play":
+            return self.qobuz_play(body)
+        try:
+            if url.path == "/api/qobuz/login":
+                app_id = str(body.get("app_id") or "").strip() or QOBUZ_SESSION.load().get("app_id") or ""
+                if not app_id:                       # a pasted token with no application number: the web player's own is used
+                    found = qobuz.discover()
+                    QOBUZ_SESSION.save_app(found["app_id"], candidates=found["candidates"], auto=True, private_key=found.get("private_key"))
+                    app_id = found["app_id"]
+                qobuz.login(QOBUZ_SESSION, QOBUZ_CLIENT, QOBUZ_CATALOG, str(body.get("token") or "").strip(),
+                            app_id, body.get("secret") or QOBUZ_SESSION.load().get("secret") or None)
+                qobuz.detect_secret(QOBUZ_SESSION, QOBUZ_CLIENT)
+                return self.send_json(qobuz_status())
+            if url.path == "/api/qobuz/signin":      # {email, password}: used once, kept nowhere (only the token comes back from Qobuz)
+                qobuz.sign_in(QOBUZ_SESSION, QOBUZ_CLIENT, QOBUZ_CATALOG, body.get("email"), body.get("password"))
+                return self.send_json(qobuz_status())
+            if url.path == "/api/qobuz/oauth-start":     # the address to open on Qobuz (its own sign-in page: the password never comes here)
+                origin = str(body.get("origin") or "") or ("http://" + (self.headers.get("Host") or ""))
+                mode = body.get("mode") if body.get("mode") in ("lan", "localhost") else None
+                return self.send_json(qobuz.oauth_begin(QOBUZ_SESSION, origin, PORT, mode))
+            if url.path == "/api/qobuz/oauth-finish":    # {pasted}: the address the browser landed on (or its code); becomes the token
+                qobuz.oauth_finish(QOBUZ_SESSION, QOBUZ_CLIENT, QOBUZ_CATALOG, str(body.get("pasted") or "")[:2000])
+                return self.send_json(qobuz_status())
+            if url.path == "/api/qobuz/detect":      # 'Detect again': the web player is read once more (application id / signing secret)
+                qobuz.redetect(QOBUZ_SESSION, QOBUZ_CLIENT)
+                return self.send_json(qobuz_status())
+            if url.path == "/api/qobuz/app":         # {app_id, secret?}: the user's own application, before the sign-in
+                QOBUZ_SESSION.save_app(str(body.get("app_id") or "").strip(), str(body.get("secret") or "").strip() or None)
+                return self.send_json(qobuz_status())
+            if url.path == "/api/qobuz/check":       # the card's Test button (user/get) and, on the owner's say-so, one track's getFileUrl
+                target = qobuz.target_of(body.get("target") if body.get("target") not in (None, "") else body.get("track_id"))
+                out = qobuz.check(QOBUZ_CLIENT)
+                out["playback"] = qobuz.playback_check(QOBUZ_SESSION, QOBUZ_CLIENT, target, SETTINGS["qobuz_quality"])
+                if target:
+                    out["playback"]["of"] = target[0]
+                out["status"] = qobuz_status()
+                return self.send_json(out)
+            if url.path == "/api/qobuz/logout":
+                QOBUZ_SESSION.clear()
+                QOBUZ_CATALOG.clear()
+                return self.send_json(qobuz_status())
+            if url.path == "/api/qobuz/favorite":
+                try:
+                    return self.send_json(QOBUZ_CATALOG.favorite(str(body.get("kind") or ""), body.get("id"), bool(body.get("on"))))
+                except ValueError as ex:
+                    return self.send_json({"error": str(ex)}, 400)
+            if url.path == "/api/qobuz/secret":
+                s = QOBUZ_SESSION.load()
+                if not s.get("token"):
+                    return self.send_json({"error": "qobuz_not_connected"}, 401)
+                QOBUZ_SESSION.save(s["token"], s["app_id"], str(body.get("secret") or "").strip() or None, user=s.get("user"))
+                return self.send_json(qobuz_status())
+        except qobuz.QobuzError as ex:
+            return self.send_json({"error": ex.code}, ex.status)
+        return self.send_json({"error": "not_found"}, 404)
+
     def tidal_get(self, url, q):
         """GET /api/tidal/… (account status, catalog, image proxy) and /api/cover/t<album id> (a Tidal album's
         cover, for the Android notification and the Remote 3 driver). Nothing of Tidal runs when it is off."""
@@ -20428,6 +20942,31 @@ class Handler(BaseHTTPRequestHandler):
             code, status = TIDAL.error(ex)
             log("request failed: /api/tidal/play ->", code)
             return self.send_json({"error": code}, status)
+
+    def qobuz_play(self, body):
+        """POST /api/qobuz/play {kind: album|playlist|track|tracks, id | ids, start}."""
+        kind, ident, ids = str(body.get("kind") or ""), str(body.get("id") or ""), body.get("ids")
+        log("play: Qobuz", kind, ident or "%d tracks" % len(ids if isinstance(ids, list) else []), "| start", body.get("start"))
+        if not PI:
+            return self.send_json({"error": "not_configured"}, 409)
+        started = time.time()
+        try:
+            result = PI.play_qobuz(kind, ident, ids, body.get("start") or 0, shuffle=bool(body.get("shuffle")),
+                                   start_id=str(body.get("startId") or "") or None)
+            log("play: started on the USB player in %.1f s" % (time.time() - started))
+            return self.send_json(result)
+        except MpdError as ex:
+            log("Pi error:", ex)
+            return self.send_json({"error": "pi_unreachable"}, 502)
+        except OSError as ex:
+            log("OPPO error:", repr(ex))
+            return self.send_json({"error": "oppo_unreachable"}, 502)
+        except qobuz.QobuzError as ex:
+            log("request failed: /api/qobuz/play ->", ex.code)
+            return self.send_json({"error": ex.code}, ex.status)
+        except Exception as ex:
+            log("request failed: /api/qobuz/play ->", repr(ex))
+            return self.send_json({"error": str(ex) if isinstance(ex, (RuntimeError, ValueError)) else "error"}, 502)
 
     def radio_get(self, url, q):
         """GET /api/radio/home?country=, /search?q=&hq=1, /tag/<tag>?hq=1, /favorites, /logo/<id>."""
@@ -20527,6 +21066,9 @@ class Handler(BaseHTTPRequestHandler):
         except OSError as ex:
             log("OPPO error:", repr(ex))
             return self.send_json({"error": "oppo_unreachable"}, 502)
+        except qobuz.QobuzError as ex:
+            log("request failed:", url.path, "->", ex.code)
+            return self.send_json({"error": ex.code}, ex.status)
         except Exception as ex:
             if isinstance(ex, RuntimeError) and not str(ex).startswith("tidal_"):
                 log("request failed:", url.path, "->", repr(ex))
@@ -20564,10 +21106,46 @@ class Handler(BaseHTTPRequestHandler):
                     left -= len(chunk)
         self.send_range(os.path.getsize(path), "audio/flac", write, body)
 
+    def send_pi_qobuz(self, url_path, body=True):
+        """/pi/qobuz/<token>.flac: a Qobuz track for MPD on the Pi, cached on the first request (Range for seeking).
+        The content type reflects what Qobuz actually sent (FLAC for hires/hires96/lossless, MP3 on a quality
+        fallback); the URL always ends in .flac, as MPD's HTTP client decides the codec from Content-Type, not from
+        the address."""
+        got = PI.qobuz_of(url_path) if PI else None
+        if not got:
+            return self.send_json({"error": "not_found"}, 404)
+        q, pos = got
+        try:
+            ok = QOBUZ_PLAYER.ensure(q, pos)
+        except Exception as ex:                  # noqa: BLE001 - MPD skips a track it cannot open
+            log("Pi: Qobuz track %d unavailable: %r" % (pos + 1, ex))
+            ok = False
+        path = q.path(pos)
+        if not ok or not os.path.isfile(path):
+            return self.send_json({"error": "not_found"}, 404)
+        if body:
+            PI.prefetch_qobuz(q, pos)
+        fmt = q.fmt.get(pos) or {}
+        ctype = "audio/mpeg" if fmt and not fmt.get("bits") else "audio/flac"
+
+        def write(a, b):
+            with open(path, "rb") as f:
+                f.seek(a)
+                left = b - a + 1
+                while left > 0:
+                    chunk = f.read(min(1 << 20, left))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    left -= len(chunk)
+        self.send_range(os.path.getsize(path), ctype, write, body)
+
     def do_HEAD(self):
         url = urllib.parse.urlsplit(self.path)
         if url.path.startswith("/pi/tidal/"):
             return self.send_pi_tidal(url.path, body=False)
+        if url.path.startswith("/pi/qobuz/"):
+            return self.send_pi_qobuz(url.path, body=False)
         self.send_response(404)
         self.send_header("Content-Length", "0")
         self.end_headers()
@@ -20588,6 +21166,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.remote_api("GET", url, {})
         if url.path.startswith("/pi/tidal/"):
             return self.send_pi_tidal(url.path)
+        if url.path.startswith("/pi/qobuz/"):
+            return self.send_pi_qobuz(url.path)
         if url.path.startswith("/fonts/"):
             name = url.path[len("/fonts/"):]
             path = os.path.join(HERE, "fonts", name)
@@ -20667,6 +21247,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"error": "not_found"}, 404)
             info = album_detail(album)
             return self.send_json(info)
+        if url.path.startswith("/api/qobuz/"):
+            return self.qobuz_get(url, q)
         if url.path.startswith(("/api/tidal/", "/api/cover/t")):
             return self.tidal_get(url, q)
         if url.path == "/api/tv/reopen":                   # polled every second by the player while the page is closed
@@ -20790,7 +21372,8 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/api/pi/radio-mix":
             if not PI:
                 return self.send_json({"error": "pi_not_set"}, 409)
-            return self.send_json({"mix": PI.radio_mix, "tidal": bool(TIDAL_ENABLED and TIDAL.status().get("connected"))})
+            return self.send_json({"mix": PI.radio_mix, "tidal": bool(TIDAL_ENABLED and TIDAL.status().get("connected")),
+                                   "qobuz": bool(QOBUZ_SESSION and QOBUZ_SESSION.connected)})
         if url.path == "/api/pi/similar":         # the learned similarity graph: its size, and the artists like ?artist=
             name = (q.get("artist") or [""])[0]
             out = SimGraph.stats()
@@ -21030,6 +21613,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"error": "bad_request"}, 400)
         if url.path == "/api/remote" or url.path.startswith("/api/remote/"):
             return self.remote_api("POST", url, body if isinstance(body, dict) else {})
+        if url.path.startswith("/api/qobuz/"):
+            return self.qobuz_post(url, body)
         if url.path.startswith("/api/tidal/"):
             return self.tidal_post(url, body)
         if url.path.startswith("/api/queue/"):
@@ -21430,6 +22015,7 @@ def main():
     if TIDAL_ENABLED:
         log("Tidal: on | quality:", SETTINGS["tidal_quality"], "| cache:", SETTINGS["tidal_cache_dir"],
             "(share: %s, %d GB)" % (SETTINGS["tidal_cache_nfs"], SETTINGS["tidal_cache_gb"]))
+    if TIDAL_ENABLED or qobuz is not None:          # the cache folder is shared: prepared whenever either can use it
         threading.Thread(target=tidal_prepare, daemon=True).start()
     if PUSH_PORT:
         try:

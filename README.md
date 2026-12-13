@@ -17,6 +17,9 @@ path down to the OPPO's DAC, and drives the OPPO, the amplifier and the volume.
   amplifier's decoding: native, converted (and how), or muted, as it really happens.
 - **Tidal** with your own account: mixes, new releases of your artists, favourites, search; hi-res FLAC played by the
   USB player.
+- **Qobuz** with your own account (personal use, unofficial: Qobuz has no public programme for individuals): search,
+  albums, artists, playlists, favourites, radios, hi-res FLAC played by the USB player. You sign in once in your
+  browser on Qobuz's own page; the server keeps only the token.
 - **Internet radio**: the Radio Browser directory plus a checked list of lossless stations (FLAC, up to 24-bit), your
   favourites first.
 - **Endless play and radios** from a track, an album or an artist, built from your own library first, learning which
@@ -86,7 +89,7 @@ path down to the OPPO's DAC, and drives the OPPO, the amplifier and the volume.
   SMB; on Unraid, a disk outside the array (Unassigned Devices) needs its Share switch on. SMB is the better choice
   when the disk is NTFS or an Unraid user share: NFS loses files on those now and then. A share that asks for a
   password is typed in once in the assistant (Another share…).
-- Optional: a Denon amplifier (RS-232 bridge or IP control), a Tidal account.
+- Optional: a Denon amplifier (RS-232 bridge or IP control), a Tidal or Qobuz account.
 
 ## Installation
 
@@ -215,5 +218,5 @@ Installing the USB player from the app, and updates:
 
 ## Licence
 
-MIT for this project's code (see `LICENSE`). Not affiliated with OPPO, Denon or Tidal; Tidal is used with your own
+MIT for this project's code (see `LICENSE`). Not affiliated with OPPO, Denon, Tidal or Qobuz; Tidal and Qobuz are used with your own
 account, for your own listening.
