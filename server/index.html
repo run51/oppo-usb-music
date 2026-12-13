@@ -9266,8 +9266,8 @@ details.su-dbg summary,
       hold.remove();
       var any = false, shown = grouped ? 8 : 20;
       if ((d.albums || []).length) { any = true; section(box, t('albums'), tshelf(d.albums.slice(0, grouped ? 12 : 24).map(function (a) { return qbAlbumCard(a); }))); }
-      if ((d.tracks || []).length) { any = true; section(box, t('tracks'), el('div', { 'class': 'rows' }, d.tracks.slice(0, shown).map(qbTrackRow))); }
       if ((d.artists || []).length) { any = true; section(box, t('artists'), tshelf(d.artists.map(qbPersonCard), 'people')); }
+      if ((d.tracks || []).length) { any = true; section(box, t('tracks'), el('div', { 'class': 'rows' }, d.tracks.slice(0, shown).map(qbTrackRow))); }
       if ((d.playlists || []).length) { any = true; section(box, t('qb_playlists'), tshelf(d.playlists.map(qbPlaylistCard))); }
       if (!any) box.appendChild(el('p', { 'class': 'note', style: 'margin-top:18px', text: t('nothing_for', q) }));
       markCurrent();
@@ -9285,8 +9285,8 @@ details.su-dbg summary,
       res.textContent = '';
       var any = false;
       if ((d.albums || []).length) { any = true; section(res, t('albums'), tshelf(d.albums.map(function (a) { return qbAlbumCard(a); }))); }
-      if ((d.tracks || []).length) { any = true; section(res, t('tracks'), el('div', { 'class': 'rows' }, d.tracks.map(qbTrackRow))); }
       if ((d.artists || []).length) { any = true; section(res, t('artists'), tshelf(d.artists.map(qbPersonCard), 'people')); }
+      if ((d.tracks || []).length) { any = true; section(res, t('tracks'), el('div', { 'class': 'rows' }, d.tracks.map(qbTrackRow))); }
       if ((d.playlists || []).length) { any = true; section(res, t('qb_playlists'), tshelf(d.playlists.map(qbPlaylistCard))); }
       if (!any) res.appendChild(el('div', { 'class': 'empty', text: t('no_result') }));
     }

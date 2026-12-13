@@ -2,6 +2,7 @@
 
 ## 1.0.37 — Unreleased
 
+- **Qobuz search: artists before tracks.** The results now read Albums, Artists, Tracks, Playlists (the artists were far down, after a long track list), in the Qobuz tab's search and in the main search.
 - **A richer Qobuz home.** The Qobuz tab now has three views under its title: *Home*, *Our picks* and *For you*.
   Home: new releases, Qobuz playlists (with their tag), ideal discography, playlists by category (tiles), new releases
   from the artists you follow, and artists to follow (with a Follow button that adds them to your Qobuz favourites).
