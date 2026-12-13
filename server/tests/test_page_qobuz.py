@@ -80,11 +80,12 @@ def answer(path, query):
         return {"id": 42, "name": "The Quiet Meridian", "picture": None, "bio": "A band.", "top": [TRACK], "similar": [{"id": 43, "name": "Other Band", "picture": None}]}
     if path == "/api/qobuz/artist/43":
         return {"id": 43, "name": "Popular Band", "picture": None, "bio": "", "similar": [],
-                "top": [dict(TRACK, id=2001), dict(TRACK, id=2002, title="Gone", available=False), dict(TRACK, id=2003, title="Preview", preview=True), dict(TRACK, id=2004)]}
+                "top": [dict(TRACK, id=2001), dict(TRACK, id=2002, title="Gone", available=False), dict(TRACK, id=2003, title="Preview", preview=True), dict(TRACK, id=2004)]
+                + [dict(TRACK, id=2010 + k, title="More %d" % k) for k in range(4)]}
     if path == "/api/qobuz/playlist/777":
         return {"id": "777", "title": "Christmas Jazz", "tracks": 2, "duration": 400, "cover": COVER, "creator": "Qobuz", "items": [dict(TRACK, id=3001), dict(TRACK, id=3002)]}
     if path == "/api/qobuz/favorite-ids":
-        return {"album": ["abc123"], "track": [], "artist": []}
+        return {"album": ["abc123"], "track": [2001, 1001, 3002], "artist": []}
     if path == "/api/qobuz/favorites":
         return {"items": [ALB, CD], "total": 2}
     if path == "/api/qobuz/purchases":
@@ -311,6 +312,30 @@ BODY_PLAYTOP = r"""
       q('.a-hero .actions .round[aria-label="Shuffle play"]').click(); await wait(400);
 """
 
+BODY_HEARTS = r"""
+      await wait(900);
+      location.hash = '#/qobuz/artist/43'; await wait(1100);
+      var vis2 = function (sel) { return qa(sel).filter(function (n) { return !n.hidden; }).length; };
+      out.artistRows = qa('#main .lrow').length;
+      out.artistHearts = vis2('#main .lrow .qb-fh');
+      out.heartRow = qa('#main .lrow').map(function (r) { return !!r.querySelector('.qb-fh:not([hidden])'); });
+      out.seeAll = text('#main .sec-h .more');
+      q('#main .sec-h .more').click(); await wait(1000);
+      out.allHash = location.hash; out.allRows = qa('#main .lrow').length; out.allTitle = text('#main h1');
+      out.allPlay = text('#qb-play-top');
+      q('#qb-play-top').click(); await wait(300);
+      out.allHearts = vis2('#main .lrow .qb-fh');
+      var first = qa('#main .lrow')[0];
+      first.querySelector('.row-more').click(); await wait(400);
+      out.menu = qa('.sheet .sheet-it').map(function (b) { return b.getAttribute('data-act'); });
+      q('.sheet-it[data-act="fav"]').click(); await wait(600);
+      out.afterToggle = vis2('#main .lrow .qb-fh');
+      location.hash = '#/qobuz/album/abc123'; await wait(1000);
+      out.albumHearts = vis2('#main .trow .qb-fh');
+      location.hash = '#/qobuz/playlist/777'; await wait(1000);
+      out.plHearts = qa('#main .lrow').map(function (r) { return !!r.querySelector('.qb-fh:not([hidden])'); });
+"""
+
 BODY_RADIO = r"""
       await wait(800);
       var acts = function () { return qa('.sheet .sheet-it').map(function (b) { return b.getAttribute('data-act'); }); };
@@ -368,6 +393,11 @@ class QobuzPage(unittest.TestCase):
         del CALLS[:]
         cls.on_fr = P.run(cls.httpd, "await wait(800); location.hash = '#/qobuz'; await wait(1200); out.rows = qa('#main .sec .sec-h h2').map(function (n) { return n.textContent; }); out.tab = text('#tabbar a[data-nav=\"qobuz\"]');", width=420, ua=P.WEB_UA, lang="fr")
         del PLAYS[:]
+        del FAVS[:]
+        cls.hearts = P.run(cls.httpd, BODY_HEARTS, width=420, ua=P.WEB_UA, lang="en")
+        cls.heart_favs = list(FAVS)
+        cls.hearts_plays = list(PLAYS)
+        del PLAYS[:]
         cls.playtop = P.run(cls.httpd, BODY_PLAYTOP, width=420, ua=P.WEB_UA, lang="en")
         cls.playtop_plays = list(PLAYS)
         del PLAYS[:]
@@ -397,7 +427,7 @@ class QobuzPage(unittest.TestCase):
         cls.httpd.shutdown()
 
     def test_no_script_error(self):
-        for r in (self.off, self.on, self.views, self.playtop, self.on_fr, self.radio, self.radio_fr, self.away):
+        for r in (self.off, self.on, self.views, self.playtop, self.hearts, self.on_fr, self.radio, self.radio_fr, self.away):
             self.assertNotIn("error", r)
 
     def test_no_tab_when_not_connected(self):
@@ -464,11 +494,24 @@ class QobuzPage(unittest.TestCase):
         self.assertEqual(o["topBtn"], "Play the popular tracks")
         self.assertEqual(o["topOrder"][0], "qb-play-top")
         p = self.playtop_plays
-        self.assertEqual(p[0], {"kind": "tracks", "ids": ["2001", "2004"], "start": 0})          # only the playable ones, in order, from the first
+        self.assertEqual(p[0], {"kind": "tracks", "ids": ["2001", "2004", "2010", "2011", "2012", "2013"], "start": 0})          # only the playable ones, in order, from the first
         self.assertEqual(p[1], {"kind": "playlist", "id": "777", "shuffle": True})
         self.assertEqual(p[2], {"kind": "playlist", "id": "777", "start": 0})
         self.assertEqual(p[3], {"kind": "album", "id": "abc123", "shuffle": True})
         self.assertTrue(o["plShuffle"])
+
+    def test_see_all_popular_tracks_and_gold_hearts(self):
+        o = self.hearts
+        self.assertEqual((o["artistRows"], o["seeAll"]), (5, "See all"))
+        self.assertEqual(o["heartRow"], [True, False, False, False, False])            # only the favourite track 2001 has the heart
+        self.assertEqual((o["allHash"], o["allRows"], o["allTitle"]), ("#/qobuz/artist/43/tracks", 8, "Popular tracks"))
+        self.assertEqual(o["allHearts"], 1)
+        self.assertIn("fav", o["menu"])
+        self.assertEqual(self.heart_favs, [{"kind": "track", "id": "2001", "on": False}])
+        self.assertEqual(o["afterToggle"], 0)                                           # the heart goes when the favourite is removed
+        self.assertEqual(o["albumHearts"], 1)
+        self.assertEqual(o["plHearts"], [False, True])
+        self.assertEqual(self.hearts_plays[0], {"kind": "tracks", "ids": ["2001", "2004"] + ["%d" % (2010 + k) for k in range(4)], "start": 0})
 
     def test_album_artist_lists_search(self):
         o = self.on

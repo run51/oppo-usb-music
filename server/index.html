@@ -751,6 +751,9 @@ input[type="range"]:disabled { opacity: .4; }
 .qb-mix-art .pp { width: 84px; margin: 0 -14px 0 0; border: 2px solid rgba(20, 22, 30, .9); }
 @media (min-width: 600px) { .qb-mix-art .pp { width: 110px; } }
 .sec-h .more { white-space: nowrap; flex: none; }
+.qb-fh { display: inline-flex; vertical-align: -1px; margin-right: 5px; color: #e6c15a; }
+.qb-fh[hidden] { display: none; }
+.qb-fh svg { width: 12px; height: 12px; fill: currentColor; }
 .qb-seed { min-width: 0; display: flex; align-items: center; gap: 12px; }
 .qb-seed .pp { width: 44px; margin: 0; flex: none; }
 .settings .adv summary { font: 500 11px var(--font-spec); letter-spacing: .1em; text-transform: uppercase; color: var(--muted); margin-bottom: 14px; }
@@ -9031,11 +9034,20 @@ details.su-dbg summary,
             kind === 'album' && o.artistId ? mGo('artist', 'person', t('m_view_artist'), '#/qobuz/artist/' + o.artistId) : null]) };
     };
   }
+  // A small gold heart for a track that is in the favourites (the ids the page already holds, see qbFavLoad); hidden otherwise
+  function qbRowHeart(id) {
+    var h = el('span', { 'class': 'qb-fh', 'data-qbfav': 'track:' + id, title: t('qb_fav_on'), 'aria-label': t('qb_fav_on') });
+    h.appendChild(heartIcon(true));
+    h.qbDraw = function () { h.hidden = !qbFavKnown('track', id); };
+    h.qbDraw();
+    qbFavLoad().then(function () { h.qbDraw(); });
+    return h;
+  }
   // A track as a list row; there is no playback of a single track yet: a tap opens its album
   function qbTrackRow(tr) {
     var row = el('button', { 'class': 'lrow', type: 'button', onclick: function () { if (tr.albumId) location.hash = '#/qobuz/album/' + encodeURIComponent(tr.albumId); } }, [
       tcover(tr, tr.album || tr.title, { noAtmos: true }),
-      el('span', { 'class': 'tx' }, [el('span', { 'class': 't1', text: tr.title }), el('span', { 'class': 't2', text: [tr.artist, tr.album].filter(Boolean).join(' · ') })]),
+      el('span', { 'class': 'tx' }, [el('span', { 'class': 't1', text: tr.title }), el('span', { 'class': 't2' }, [qbRowHeart(tr.id), [tr.artist, tr.album].filter(Boolean).join(' · ')])]),
       el('span', { 'class': 'end' }, [tr.quality ? qbSpec(tr.quality) : null, el('span', { 'class': 'mono', text: tr.duration ? fmtTime(tr.duration) : '' })])]);
     return rowMenu(row, qbTrackMenu(tr));
   }
@@ -9097,7 +9109,8 @@ details.su-dbg summary,
     if (!ok || !ok.test(id)) { ambient(); return main.appendChild(el('div', { 'class': 'empty', text: t('no_result') })); }
     if (qbGate(main)) return;
     qbLoad(main, 'qobuz/' + what + '/' + encodeURIComponent(id), function (d) {
-      if (what === 'album') drawQobuzAlbum(main, d);
+      if (what === 'artist' && h[3] === 'tracks') drawQobuzTopTracks(main, d);
+      else if (what === 'album') drawQobuzAlbum(main, d);
       else if (what === 'artist') drawQobuzArtist(main, d);
       else drawQobuzPlaylist(main, d);
     });
@@ -9372,7 +9385,7 @@ details.su-dbg summary,
         } else if (cbox) { cbox.remove(); cbox = null; }
       } }, [
         el('span', { 'class': 'tn' }, [el('span', { 'class': 'num', text: String(num) })]),
-        el('span', { 'class': 'tt' }, [el('span', { 'class': 'tt1', text: tr.title }), sub ? el('span', { 'class': 'tt2', text: sub }) : null]),
+        el('span', { 'class': 'tt' }, [el('span', { 'class': 'tt1' }, [tr.title, ' ', qbRowHeart(tr.id)]), sub ? el('span', { 'class': 'tt2', text: sub }) : null]),
         el('span', { 'class': 'tdr', text: tr.quality === 'hires' ? 'Hi-Res' : tr.quality === 'lossless' ? 'FLAC' : 'MP3' }),
         el('span', { 'class': 'td', text: tr.duration ? fmtTime(tr.duration) : '' })]);
       tracks.appendChild(rowMenu(row, qbTrackMenu({ id: tr.id, title: tr.title, artist: tr.artist || a.artist, artistId: !tr.artist || tr.artist === a.artist ? a.artistId : null,
@@ -9386,6 +9399,19 @@ details.su-dbg summary,
       a.booklet ? tdNote(t('qb_booklet')) : null,
       a.copyright ? el('div', { 'class': 'foot', style: 'margin-top:8px', text: a.copyright }) : null]);
     main.appendChild(el('div', { 'class': 'album-grid' }, [el('div', { 'class': 'a-side' }, [hero]), col]));
+  }
+  var QB_TOP_SHOWN = 5;
+  // "See all" of an artist's popular tracks: the whole list Qobuz gives with the artist (the answer already held, no request)
+  function drawQobuzTopTracks(main, p) {
+    var top = p.top || [], ids = top.filter(function (x) { return x.available !== false && !x.preview; }).map(function (x) { return String(x.id); });
+    setTitle(p.name);
+    tidalBackdrop(turl(p.picture || (top[0] && top[0].cover)));
+    main.appendChild(qbHead(t('td_top')));
+    main.appendChild(el('div', { 'class': 'a-meta' }, [el('a', { href: '#/qobuz/artist/' + p.id, text: p.name }), ' · ' + tnTracks(top.length)]));
+    var play = el('button', { 'class': 'play-btn', type: 'button', id: 'qb-play-top', disabled: ids.length ? null : true, onclick: function () { qbPlay({ kind: 'tracks', ids: ids, start: 0 }, play); } }, [svgIcon('play'), t('td_play_top')]);
+    var shuf = ids.length < 2 ? null : roundBtn('shuffle', t('shuffle_play'), function () { qbPlay({ kind: 'tracks', ids: ids, shuffle: true }, shuf); });
+    main.appendChild(el('div', { 'class': 'actions', style: 'margin-top:14px;justify-content:flex-start' }, [play, shuf]));
+    main.appendChild(el('div', { 'class': 'rows', style: 'margin-top:12px' }, top.map(qbTrackRow)));
   }
   function drawQobuzArtist(main, p) {
     setTitle(p.name);
@@ -9403,7 +9429,8 @@ details.su-dbg summary,
       var more = el('button', { 'class': 'link-btn', type: 'button', text: t('a_more'), onclick: function () { var s = text.classList.toggle('short'); more.textContent = s ? t('a_more') : t('a_less'); } });
       main.appendChild(el('section', { 'class': 'card', style: 'margin-top:18px' }, [el('h3', { text: t('bio') }), text, more]));
     }
-    if (top.length) section(main, t('td_top'), el('div', { 'class': 'rows' }, top.map(qbTrackRow)));
+    if (top.length) section(main, t('td_top'), el('div', { 'class': 'rows' }, top.slice(0, QB_TOP_SHOWN).map(qbTrackRow)),
+      top.length > QB_TOP_SHOWN ? { action: [t('qb_see_all'), function () { location.hash = '#/qobuz/artist/' + p.id + '/tracks'; }] } : null);
     if ((p.similar || []).length) section(main, t('td_similar'), tshelf(p.similar.map(qbPersonCard), 'people'));
     if (!p.bio && !top.length && !(p.similar || []).length) main.appendChild(el('div', { 'class': 'empty', text: t('no_result') }));
   }

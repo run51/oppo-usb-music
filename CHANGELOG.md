@@ -17,6 +17,9 @@
   6 hours. Without any history the followed artists are used.
 - **Qobuz artist, playlist and album pages can be played like Tidal's.** The artist page has a *Play the popular tracks* button
   (the playable ones, in order, from the first); playlists and albums get a shuffle button next to *Play*.
+- **Qobuz artist page: *See all* and favourite hearts.** The popular tracks show the first five with a *See all* button that opens
+  the whole list Qobuz gives for the artist (Play and shuffle, same row menus). A small gold heart marks the tracks that are in
+  your Qobuz favourites, on artist, album and playlist pages; the row menu toggles it as before.
 - Test fix: a test no longer rejects the one text that names Tidal and Qobuz on purpose (the shared track cache).
 - Fix: the "Album of the week" shelf was silently missing (Qobuz refuses that type on the old call); it now uses its own list.
 - Artist pictures of Qobuz now show (round cards, similar artists).
