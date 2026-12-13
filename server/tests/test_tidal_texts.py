@@ -35,14 +35,6 @@ class TidalTexts(unittest.TestCase):
             if k in all_texts:
                 self.assertGreaterEqual(len(all_texts[k]), 2, "missing in one language: " + k)
 
-    def test_server_pages_of_the_callback_name_only_tidal(self):
-        import sys
-        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-        import test_remote as T
-        for kind, (fr, en) in T.S.Handler.TIDAL_OAUTH_TEXTS.items():
-            for part in fr + en:
-                self.assertNotRegex(part, r"(?i)qobuz")
-
 
 if __name__ == "__main__":
     unittest.main()

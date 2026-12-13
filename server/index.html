@@ -723,7 +723,7 @@ input[type="range"]:disabled { opacity: .4; }
 @media (max-width: 360px) { .settings .libs { columns: 1; } }
 .settings .adv { margin-top: 30px; border-top: 1px solid var(--line); padding-top: 14px; }
 .qb-step { font: 700 15px var(--font-display); letter-spacing: -.01em; margin: 14px 0 8px; }
-#s-qb-oauth-link, #s-qb-paste-toggle, #s-td-paste-toggle { color: var(--accent); text-decoration: underline; }
+#s-qb-oauth-link, #s-qb-paste-toggle { color: var(--accent); text-decoration: underline; }
 .qb-card { border: 1px solid var(--line); border-radius: 18px; padding: 16px; background: rgba(255, 255, 255, .035); }
 .qb-card .qb-step:first-child { margin-top: 0; }
 .settings .adv summary { font: 500 11px var(--font-spec); letter-spacing: .1em; text-transform: uppercase; color: var(--muted); margin-bottom: 14px; }
@@ -1993,19 +1993,19 @@ details.su-dbg summary,
     s_td_cache_ok: '✔ {0} used of {1} · writable', s_td_cache_ko: '✘ Not writable: check the folder mapped into the container.',
     s_td_account: 'Tidal account', s_td_enable_first: 'Tick “Turn Tidal on” and save, then connect your account here.', s_td_not_connected: 'Not connected.',
     s_td_connected: 'Connected (country: {0})', td_login: 'Connect to Tidal', td_login_open: 'Open the Tidal login', td_copy: 'Copy the link', td_copied: 'Link copied.',
-    s_td_waiting: 'Waiting for Tidal: log in on the Tidal tab. This page updates by itself as soon as it is done.', s_td_manual: 'Did not work by itself? Paste the address', s_td_own_page: 'Try with Tidal’s own page instead',
-    s_td_auto_steps: 'If the Tidal tab ended on a page that does not load (this server’s own address that your device cannot reach) or on an “Oops” page: copy the whole address from its address bar and paste it below.', td_paste_addr: 'Address of the page you ended on',
-    s_td_step1: 'Open the Tidal login (button below) and log in with your account.',
-    s_td_step2: 'Tidal then shows an “Oops” page: copy the address of that page (it contains “code=”).',
-    s_td_step3: 'Paste it below and press “Confirm the connection”: no need to save the settings.',
-    s_td_expiry: 'The code in that address expires about 5 minutes after the login: paste it quickly, or start again.',
+    s_td_step1: 'Open the Tidal login (button below).',
+    s_td_step2: 'Sign in with your Tidal account.',
+    s_td_step3: 'Tidal then ends on a page that says “Oops” or “Page not found”: that is normal. Copy the whole address from the browser’s address bar (it contains “code=”).',
+    s_td_step4: 'Paste it below: it is sent by itself, or press “Confirm the connection”.',
+    td_paste_addr: 'Address copied from the browser',
+    s_td_expiry: 'The code in that address lasts about 5 minutes: paste it quickly, or start again.',
     td_paste: 'Address of the “Oops” page', td_validate: 'Confirm the connection', td_login_again: 'Start again', s_td_checking: 'Checking with Tidal…', td_logout: 'Log out',
     td_logout_confirm: 'Disconnect your Tidal account from OPPO USB Music?', td_logged_out: 'Tidal is disconnected.', td_logged_in: 'Connected to Tidal ({0}).',
     e_unknown_quality: '{0}: unknown value', e_bad_path: '{0}: invalid folder',
-    err_tidal_login_not_pending: 'No Tidal login is waiting: start again.', err_tidal_disabled: 'Tidal is off (settings).', err_tidal_not_connected: 'Tidal is not connected: connect your account in the settings.',
+    err_tidal_disabled: 'Tidal is off (settings).', err_tidal_not_connected: 'Tidal is not connected: connect your account in the settings.',
     err_tidal_login_required: 'Tidal asks you to log in again (settings).',
-    err_tidal_code_expired: 'The Tidal code has expired (about 5 minutes after the login): connect again and paste the new address at once.',
-    err_tidal_bad_url: 'This is not the address of the “Oops” page: it starts with https:// and contains “code=”.',
+    err_tidal_code_expired: 'The Tidal code has expired (about 5 minutes after the login): press “Start again”, sign in and paste the new address at once.',
+    err_tidal_bad_url: 'This is not the address of the Tidal page you ended on: copy the whole address (it starts with https:// and contains “code=”).',
     err_tidal_login_not_started: 'Click “Connect to Tidal” first.', err_tidal_login_failed: 'Tidal refused the login.',
     err_tidal_paused: 'Tidal refused requests: it is paused for a while (30 minutes at most).', err_tidal_busy: 'Tidal is busy (too many requests): try again in a minute.',
     err_tidal_cache_not_writable: 'The Tidal cache folder is not writable (settings).',
@@ -2059,19 +2059,19 @@ details.su-dbg summary,
     s_td_cache_ok: '✔ {0} utilisés sur {1} · accessible en écriture', s_td_cache_ko: '✘ Pas accessible en écriture : vérifiez le dossier monté dans le conteneur.',
     s_td_account: 'Compte Tidal', s_td_enable_first: 'Cochez « Activer Tidal » et enregistrez, puis connectez votre compte ici.', s_td_not_connected: 'Non connecté.',
     s_td_connected: 'Connecté (pays : {0})', td_login: 'Se connecter à Tidal', td_login_open: 'Ouvrir la connexion Tidal', td_copy: 'Copier le lien', td_copied: 'Lien copié.',
-    s_td_waiting: 'En attente de Tidal : connectez-vous dans l’onglet Tidal. Cette page se met à jour toute seule dès que c’est fait.', s_td_manual: 'Ça n’a pas marché tout seul ? Collez l’adresse', s_td_own_page: 'Essayer plutôt avec la page de Tidal',
-    s_td_auto_steps: 'Si l’onglet Tidal s’est arrêté sur une page qui ne s’affiche pas (l’adresse de ce serveur que votre appareil n’atteint pas) ou sur une page « Oops » : copiez l’adresse complète dans sa barre d’adresse et collez-la ci-dessous.', td_paste_addr: 'Adresse de la page où vous êtes arrivé',
-    s_td_step1: 'Ouvrez la connexion Tidal (bouton ci-dessous) et connectez-vous avec votre compte.',
-    s_td_step2: 'Tidal affiche ensuite une page « Oops » : copiez l’adresse de cette page (elle contient « code= »).',
-    s_td_step3: 'Collez-la ci-dessous et appuyez sur « Valider la connexion » : pas besoin d’enregistrer les réglages.',
-    s_td_expiry: 'Le code de cette adresse expire environ 5 minutes après la connexion : collez-la vite, ou recommencez.',
+    s_td_step1: 'Ouvrez la connexion Tidal (bouton ci-dessous).',
+    s_td_step2: 'Connectez-vous avec votre compte Tidal.',
+    s_td_step3: 'Tidal arrive ensuite sur une page « Oops » ou « Page introuvable » : c’est normal. Copiez l’adresse complète dans la barre d’adresse du navigateur (elle contient « code= »).',
+    s_td_step4: 'Collez-la ci-dessous : elle est envoyée toute seule, ou appuyez sur « Valider la connexion ».',
+    td_paste_addr: 'Adresse copiée depuis le navigateur',
+    s_td_expiry: 'Le code de cette adresse dure environ 5 minutes : collez-la vite, ou recommencez.',
     td_paste: 'Adresse de la page « Oops »', td_validate: 'Valider la connexion', td_login_again: 'Recommencer', s_td_checking: 'Vérification auprès de Tidal…', td_logout: 'Se déconnecter',
     td_logout_confirm: 'Déconnecter votre compte Tidal d’OPPO USB Music ?', td_logged_out: 'Tidal est déconnecté.', td_logged_in: 'Connecté à Tidal ({0}).',
     e_unknown_quality: '{0} : valeur inconnue', e_bad_path: '{0} : dossier invalide',
-    err_tidal_login_not_pending: 'Aucune connexion Tidal n’attend : recommencez.', err_tidal_disabled: 'Tidal est désactivé (réglages).', err_tidal_not_connected: 'Tidal n’est pas connecté : connectez votre compte dans les réglages.',
+    err_tidal_disabled: 'Tidal est désactivé (réglages).', err_tidal_not_connected: 'Tidal n’est pas connecté : connectez votre compte dans les réglages.',
     err_tidal_login_required: 'Tidal demande de vous reconnecter (réglages).',
-    err_tidal_code_expired: 'Le code Tidal a expiré (environ 5 minutes après la connexion) : reconnectez-vous et collez la nouvelle adresse aussitôt.',
-    err_tidal_bad_url: 'Ce n’est pas l’adresse de la page « Oops » : elle commence par https:// et contient « code= ».',
+    err_tidal_code_expired: 'Le code Tidal a expiré (environ 5 minutes après la connexion) : appuyez sur « Recommencer », reconnectez-vous et collez la nouvelle adresse aussitôt.',
+    err_tidal_bad_url: 'Ce n’est pas l’adresse de la page où Tidal vous a laissé : copiez l’adresse complète (elle commence par https:// et contient « code= »).',
     err_tidal_login_not_started: 'Cliquez d’abord sur « Se connecter à Tidal ».', err_tidal_login_failed: 'Tidal a refusé la connexion.',
     err_tidal_paused: 'Tidal a refusé des requêtes : il est en pause un moment (30 minutes au plus).', err_tidal_busy: 'Tidal est saturé (trop de requêtes) : réessayez dans une minute.',
     err_tidal_cache_not_writable: 'Le dossier du cache Tidal n’est pas accessible en écriture (réglages).',
@@ -8712,60 +8712,54 @@ details.su-dbg summary,
         return;
       }
       acct.appendChild(s.error && s.error !== 'tidal_disabled' ? el('div', { 'class': 'result ko', text: errText({ code: s.error }) }) : el('div', { 'class': 'help', style: 'margin:0 0 10px', text: t('s_td_not_connected') }));
-      var start = el('button', { 'class': 'btn primary', type: 'button', id: 's-td-login', text: t('td_login'), onclick: function () { begin(start, null); } });
+      var start = el('button', { 'class': 'btn primary', type: 'button', id: 's-td-login', text: t('td_login'), onclick: function () { begin(start); } });
       var startResult = el('div', { 'class': 'result' });
       loginBox.hidden = true;
       acct.append(start, startResult, loginBox);
-      var waitTimer = null, waitSince = 0, backTimer = null, backBox = null;
-      function stopWait() { clearInterval(waitTimer); clearTimeout(backTimer); waitTimer = null; window.removeEventListener('focus', onBack); }
-      function onBack() { clearTimeout(backTimer); backTimer = setTimeout(function () { if (waitTimer && backBox) backBox.hidden = false; }, 4000); }
-      function connectedNow(s2) { stopWait(); changed(s2); toast(t('td_logged_in', countryName(s2.country) || s2.country || '?')); drawAccount(s2); drawCache(s2.cache); }
-      // the login finishes by itself when Tidal sends the browser back to this server: the card watches the status for it;
-      // coming back to this tab without it arriving shows the paste step
-      function startWait() {
-        stopWait(); waitSince = Date.now();
-        waitTimer = setInterval(function () {
-          if (!document.body.contains(acct) || Date.now() - waitSince > 600000) { stopWait(); return; }
-          api('tidal/status').then(function (s2) { if (s2.connected && waitTimer) connectedNow(s2); }).catch(function () { /* next time */ });
-        }, 2000);
-        window.addEventListener('focus', onBack);
-      }
-      function begin(btn, mode) {
+      // the Tidal login can only send the browser back to Tidal's own page (Tidal refuses any other address): one numbered guide,
+      // the address is pasted back; it is sent by itself when it clearly is a Tidal address with a code
+      var focusWatch = null;
+      function begin(btn) {
         var w = null; try { w = window.open('', '_blank'); } catch (x) { w = null; }       // opened at once (a popup after an async call is blocked)
-        stopWait(); btn.disabled = true; startResult.textContent = '';
-        var body = { origin: location.origin }; if (mode) body.mode = mode;
-        api('tidal/login/start', body).then(function (r) {
+        btn.disabled = true; startResult.textContent = '';
+        if (focusWatch) { window.removeEventListener('focus', focusWatch); focusWatch = null; }
+        api('tidal/login/start', {}).then(function (r) {
           btn.disabled = false;
           // the login box's "Confirm the connection" is now the only main button here (not the page's "Save")
           btn.classList.remove('primary'); btn.textContent = t('td_login_again');
           loginBox.hidden = false; loginBox.textContent = '';
           if (w) { try { w.location.href = r.url; } catch (x) { /* the link is there */ } }
-          var auto = r.kind === 'lan';
-          var input = el('input', { id: 's-td-url', type: 'text', inputmode: 'url', autocomplete: 'off', spellcheck: 'false', placeholder: auto ? 'http://…/api/tidal/oauth-callback?code=…' : 'https://tidal.com/android/login/auth?code=…' });
+          var input = el('input', { id: 's-td-url', type: 'text', inputmode: 'url', autocomplete: 'off', spellcheck: 'false', autocapitalize: 'off', placeholder: 'https://tidal.com/android/login/auth?code=…' });
           var res = el('div', { 'class': 'result', id: 's-td-login-result' });
+          var again = el('button', { 'class': 'btn primary wide', type: 'button', id: 's-td-again', hidden: true, text: t('td_login_again'), onclick: function () { begin(btn); } });
           var copy = navigator.clipboard ? el('button', { 'class': 'btn', type: 'button', text: t('td_copy'), onclick: function () {
             navigator.clipboard.writeText(r.url).then(function () { toast(t('td_copied')); }).catch(function () { /* not allowed */ });
           } }) : null;
-          var ok = el('button', { 'class': 'btn primary wide', type: 'button', id: 's-td-finish', onclick: function () {
-            ok.disabled = true; result(res, true, t('s_td_checking'));
-            api('tidal/login/finish', { url: input.value.trim() }).then(connectedNow).catch(function (e) { ok.disabled = false; result(res, false, errText(e)); });
-          } }, [svgIcon('', ICON_CHECK), t('td_validate')]);
-          var pasteBox = el('div', { id: 's-td-paste-box', hidden: auto }, [
-            el('ol', {}, auto ? [el('li', { text: t('s_td_auto_steps') })] : [el('li', { text: t('s_td_step1') }), el('li', { text: t('s_td_step2') }), el('li', { text: t('s_td_step3') })]),
-            el('div', { 'class': 'field' }, [el('label', { 'for': 's-td-url', text: t('td_paste_addr') }), input]),
-            ok, res, el('div', { 'class': 'help', text: t('s_td_expiry') })]);
-          var actions = el('div', { 'class': 'actions' }, [el('a', { 'class': 'btn', id: 's-td-link', href: r.url, target: '_blank', rel: 'noopener', text: t('td_login_open') }), copy]);
-          if (auto) {
-            var toggle = el('a', { id: 's-td-paste-toggle', href: '#', text: t('s_td_manual'), onclick: function (ev) { ev.preventDefault(); pasteBox.hidden = false; input.focus(); } });
-            var retry = el('button', { 'class': 'btn', type: 'button', id: 's-td-retry-tidal', text: t('s_td_own_page'), onclick: function () { begin(btn, 'tidal'); } });
-            backBox = pasteBox;
-            loginBox.append(el('div', { 'class': 'help', id: 's-td-waiting', style: 'margin:0 0 10px', text: t('s_td_waiting') }), actions,
-              el('div', { style: 'margin:12px 0;display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center' }, [toggle, retry]), pasteBox);
-            startWait();
-          } else {
-            backBox = null;
-            loginBox.append(actions, el('div', { 'class': 'login-link', text: r.url }), pasteBox);
+          var sending = false;
+          var ok = el('button', { 'class': 'btn primary wide', type: 'button', id: 's-td-finish', onclick: function () { send(); } }, [svgIcon('', ICON_CHECK), t('td_validate')]);
+          function send() {
+            if (sending) return;
+            sending = true; ok.disabled = true; again.hidden = true; result(res, true, t('s_td_checking'));
+            api('tidal/login/finish', { url: input.value.trim() }).then(function (s2) {
+              if (focusWatch) { window.removeEventListener('focus', focusWatch); focusWatch = null; }
+              changed(s2); toast(t('td_logged_in', countryName(s2.country) || s2.country || '?'));
+              drawAccount(s2); drawCache(s2.cache);
+            }).catch(function (e) {
+              sending = false; ok.disabled = false; result(res, false, errText(e));
+              if (e.code === 'tidal_code_expired' || e.code === 'tidal_login_failed') again.hidden = false;
+            });
           }
+          // clearly a Tidal address with a code: sent without a second tap
+          function looksRight() { return /^https:\/\/([a-z0-9-]+\.)*tidal\.com\/[^\s]*[?&]code=[^\s&]{4,}/i.test(input.value.trim()); }
+          input.addEventListener('input', function () { if (looksRight()) send(); });
+          input.addEventListener('paste', function () { setTimeout(function () { if (looksRight()) send(); }, 0); });
+          focusWatch = function () { if (document.body.contains(input) && !input.value) input.focus(); };
+          window.addEventListener('focus', focusWatch);
+          loginBox.append(
+            el('ol', { 'class': 'td-guide' }, [el('li', { text: t('s_td_step1') }), el('li', { text: t('s_td_step2') }), el('li', { text: t('s_td_step3') }), el('li', { text: t('s_td_step4') })]),
+            el('div', { 'class': 'actions' }, [el('a', { 'class': 'btn primary', id: 's-td-link', href: r.url, target: '_blank', rel: 'noopener', text: t('td_login_open') }), copy]),
+            el('div', { 'class': 'field' }, [el('label', { 'for': 's-td-url', text: t('td_paste_addr') }), input]),
+            ok, res, again, el('div', { 'class': 'help', text: t('s_td_expiry') }));
         }).catch(function (e) { if (w) { try { w.close(); } catch (x) { /* nothing */ } } btn.disabled = false; result(startResult, false, errText(e)); });
       }
     }

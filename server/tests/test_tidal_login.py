@@ -1,4 +1,4 @@
-"""Tidal login that finishes by itself on the server's own address (PKCE redirect_uri), with the paste-the-address fallback.
+"""Tidal login (PKCE, address pasted back): redirect_uri, expiry and no code in the logs.
 Fake tidalapi and fake token endpoint: nothing leaves the machine. Run: python3 -I server/tests/test_tidal_login.py"""
 import io
 import json
@@ -108,93 +108,29 @@ class TidalLogin(unittest.TestCase):
         S.Handler.tidal_post(out, urllib.parse.urlparse(path), body or {})
         return out.sent[-1]
 
-    def callback(self, query, lang="fr"):
-        class H:
-            OAUTH_PAGE, TIDAL_OAUTH_TEXTS = S.Handler.OAUTH_PAGE, S.Handler.TIDAL_OAUTH_TEXTS
-            headers = {"Accept-Language": lang}
-            def __init__(h):
-                h.out, h.status, h.hdrs = io.BytesIO(), None, {}
-                h.wfile = h.out
-            def send_response(h, c): h.status = c
-            def send_header(h, k, v): h.hdrs[k] = v
-            def end_headers(h): pass
-        h = H()
-        S.Handler.tidal_oauth_callback(h, urllib.parse.urlparse("/api/tidal/oauth-callback?" + query))
-        return h.status, h.hdrs, h.out.getvalue().decode()
-
-    LAN = "http://192.168.2.59:47283/api/tidal/oauth-callback"
-
-    def test_automatic_callback_uses_the_same_redirect_for_the_token_and_never_echoes_the_code(self):
-        self.assertIn("Connexion non démarrée", self.callback("code=" + CODE)[2])          # nothing pending
-        self.assertEqual(self.http.posts, [])
-        out, code = self.post("/api/tidal/login/start", {"origin": "http://192.168.2.59:47283"})
-        self.assertEqual((code, out["kind"]), (200, "lan"))
-        self.assertIn("redirect_uri=" + urllib.parse.quote(self.LAN, safe=""), out["url"])
-        self.http.expect_redirect = self.LAN
-        status, hdrs, page = self.callback("code=wrong")                                       # refused: single use is spent
-        self.assertIn("Connexion non terminée", page)
-        self.assertIn("Connexion non démarrée", self.callback("code=" + CODE)[2])
-        self.post("/api/tidal/login/start", {"origin": "http://192.168.2.59:47283"})
-        status, hdrs, page = self.callback("code=" + CODE)
-        self.assertEqual(status, 200)
-        self.assertIn("Tidal est connecté", page)
-        self.assertNotIn("Qobuz", page)
-        self.assertEqual((hdrs["Referrer-Policy"], hdrs["Cache-Control"]), ("no-referrer", "no-store"))
-        for secret in (CODE, TOKEN, "refresh-FAKE-1"):
-            self.assertNotIn(secret, page)
-        self.assertEqual(self.http.posts[-1]["redirect_uri"], self.LAN)                       # (b) same redirect_uri in the exchange
-        self.assertEqual(self.acct.preferred(), "lan")
-        self.assertFalse(os.path.exists(self.acct.pkce_file))
-        self.assertTrue(self.acct.tokens["is_pkce"])
-
-    def test_pasted_address_with_either_redirect(self):
-        self.post("/api/tidal/login/start", {"origin": "http://nas.local:8098"})
-        self.http.expect_redirect = "http://nas.local:8098/api/tidal/oauth-callback"
-        st, code = self.post("/api/tidal/login/finish", {"url": "http://nas.local:8098/api/tidal/oauth-callback?code=" + CODE})
+    def test_paste_flow_uses_the_registered_redirect_and_reports_expiry(self):
+        out, _ = self.post("/api/tidal/login/start")
+        self.assertIn("redirect_uri=" + urllib.parse.quote("https://tidal.com/android/login/auth", safe=""), out["url"])
+        self.assertEqual(self.post("/api/tidal/login/finish", {"url": "nothing"})[0]["error"], "tidal_bad_url")
+        self.http.expect_redirect = "https://tidal.com/android/login/auth"
+        self.assertEqual(self.post("/api/tidal/login/finish", {"url": "https://tidal.com/android/login/auth?code=old-FAKE-1234"})[0]["error"], "tidal_code_expired")
+        st, code = self.post("/api/tidal/login/finish", {"url": "https://tidal.com/android/login/auth?code=" + CODE})
         self.assertEqual((code, st["connected"]), (200, True))
-        self.acct.logout()
-        out, _ = self.post("/api/tidal/login/start", {"origin": "http://nas.local:8098", "mode": "tidal"})
-        self.assertEqual(out["kind"], "tidal")
-        self.assertIn("redirect_uri=" + urllib.parse.quote(S.TidalAccount.TIDAL_REDIRECT, safe=""), out["url"])
-        self.http.expect_redirect = S.TidalAccount.TIDAL_REDIRECT
-        st, code = self.post("/api/tidal/login/finish", {"url": "https://tidal.com/android/login/auth?code=" + CODE + "&state=x"})
-        self.assertEqual(code, 200)
-        self.assertEqual(self.acct.preferred(), "tidal")                                      # remembered, kept by the logout
-        self.acct.logout()
-        self.assertEqual(self.post("/api/tidal/login/start", {"origin": "http://nas.local:8098"})[0]["kind"], "tidal")
-        self.assertEqual(self.post("/api/tidal/login/start", {"origin": "http://nas.local:8098", "mode": "lan"})[0]["kind"], "lan")
+        self.assertEqual(self.http.posts[-1]["redirect_uri"], "https://tidal.com/android/login/auth")
 
-    def test_only_lan_http_origins_are_used(self):
-        for origin in ("https://192.168.2.59:47283", "http://example.com", "http://8.8.8.8:80", "http://192.168.2.59:47283/x?y=1"):
-            out, _ = self.post("/api/tidal/login/start", {"origin": origin})
-            self.assertEqual(out["kind"], "tidal", origin)
-        self.assertEqual(self.post("/api/tidal/login/start", {"origin": "http://100.64.1.2:8098"})[0]["kind"], "lan")
-
-    def test_pending_expires_and_bad_input(self):
-        self.post("/api/tidal/login/start", {"origin": "http://192.168.2.59:47283"})
-        real = time.time()
-        with mock.patch.object(S.time, "time", lambda: real + 601):
-            self.assertIn("Connexion non démarrée", self.callback("code=" + CODE)[2])
-        self.assertEqual(self.http.posts, [])
-        self.assertEqual(self.post("/api/tidal/login/finish", {"url": "nothing here"})[0]["error"], "tidal_bad_url")
-        os.remove(self.acct.pkce_file)
-        self.assertEqual(self.post("/api/tidal/login/finish", {"url": "?code=" + CODE})[0]["error"], "tidal_login_not_started")
-
-    def test_no_code_in_logs_and_never_on_the_remote_listener(self):
+    def test_no_callback_route_and_no_code_in_logs(self):
         import inspect
+        self.assertFalse(hasattr(S.Handler, "tidal_oauth_callback"))
+        self.assertNotIn("oauth-callback", inspect.getsource(S.Handler.tidal_get))
         logs = []
         with mock.patch.object(S, "log", lambda *a, **k: logs.append(" ".join(str(x) for x in a))):
-            self.post("/api/tidal/login/start", {"origin": "http://192.168.2.59:47283"})
-            self.http.expect_redirect = self.LAN
-            self.callback("code=" + CODE)
-            self.post("/api/tidal/login/start", {"origin": "http://192.168.2.59:47283"})
-            self.callback("code=nope-1234")
+            self.post("/api/tidal/login/start")
+            self.http.expect_redirect = "https://tidal.com/android/login/auth"
+            self.post("/api/tidal/login/finish", {"url": "https://tidal.com/android/login/auth?code=" + CODE})
         self.assertTrue(logs)
         for line in logs:
-            for secret in (CODE, TOKEN, "nope-1234"):
+            for secret in (CODE, TOKEN, "refresh-FAKE-1"):
                 self.assertNotIn(secret, line)
-        self.assertNotIn("oauth-callback", inspect.getsource(S.RemoteHandler))
-        self.assertFalse([k for k in S.RemoteHandler.ROUTES if "oauth" in k[1].lower()])
 
 
 if __name__ == "__main__":
