@@ -9,7 +9,10 @@
   it is up to date the line only says so. Nothing is shown with OPPO's own firmware (the setup assistant still offers the
   install), with no USB player, or when the DAC is not seen. The latest version comes from the firmware release the server
   already fetches once a day; the installed one from the USB player's agent. The real write over an existing 3.x firmware
-  has not been exercised end to end yet.
+  has not been exercised end to end yet. When a Denon is configured as the volume control, it is muted for the write and
+  unmuted about two seconds after it ends, whatever the outcome (only if the write muted it; its volume is never touched;
+  a mute left by a restart in the middle is undone at the next start). Without a Denon nothing amplifier-related is
+  touched or mentioned.
 - **Track cache block.** The cache size, folder and status line moved out of the Tidal card into their own block, *Track
   cache (Tidal and Qobuz)*, since Qobuz tracks use the same folder and limit. The Tidal and Qobuz cards point to it. The
   settings and environment names are unchanged (TIDAL_CACHE, tidal_cache_gb...); the block stays editable with Tidal off.

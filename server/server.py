@@ -14005,7 +14005,7 @@ class Updates:
         a, b = dac_version_key(latest), dac_version_key((d or {}).get("version"))
         return {"version": (d or {}).get("version") if ours else None, "latest": latest,
                 "behind": bool(ours and a and b and a > b), "multichannel": bool(d and d.get("multichannel")),
-                "known": bool(d), "ours": ours}
+                "known": bool(d), "ours": ours, "amp": DacFlash.amp()}
 
     @classmethod
     def view(cls):
@@ -14502,6 +14502,68 @@ class DacFlash:
         with cls.lock:
             cls.state.setdefault("log", []).append(str(line)[:300])
 
+    MUTE_FILE = os.path.join(DATA_DIR, "dac-flash-denon.json")      # kept while the amplifier is muted by a write
+
+    @staticmethod
+    def amp():
+        """A Denon is configured and is the volume control: the only amplifier a write mutes (nothing else is touched)."""
+        return bool(DENON and VOLUME_CONTROL == "denon")
+
+    @classmethod
+    def mute_amp(cls):
+        """Mutes the Denon for the write when it is connected and on, and notes that WE did it (volume never touched).
+        An amplifier already muted stays as it is, and is not unmuted afterwards."""
+        dn = DENON.state if cls.amp() else None
+        if not dn or not dn.get("connected") or dn.get("power") != "ON":
+            return False
+        if dn.get("mute"):
+            cls.add("the amplifier was already muted: left as it is")
+            return False
+        try:
+            DENON.send("MUON")
+        except (RuntimeError, OSError, ValueError) as ex:
+            log("USB DAC firmware: amplifier not muted:", repr(ex))
+            return False
+        write_json_file(cls.MUTE_FILE, {"muted_by_flash": True, "at": int(time.time())})
+        cls.add("the amplifier is muted during the write")
+        log("USB DAC firmware: amplifier muted for the write")
+        return True
+
+    @classmethod
+    def unmute_amp(cls, delay=2.0):
+        """Gives back the sound, only when a write muted it; a short pause first (the chip has just come back)."""
+        if not (read_json_file(cls.MUTE_FILE, None) or {}).get("muted_by_flash"):
+            return
+        time.sleep(delay)
+        try:
+            if cls.amp() and DENON.state.get("connected"):
+                DENON.send("MUOFF")
+                log("USB DAC firmware: amplifier unmuted")
+                cls.add("the amplifier is unmuted")
+            else:
+                log("USB DAC firmware: amplifier unreachable, still muted")
+                return
+        except (RuntimeError, OSError, ValueError) as ex:
+            log("USB DAC firmware: amplifier not unmuted:", repr(ex))
+            return
+        try:
+            os.remove(cls.MUTE_FILE)
+        except OSError:
+            pass
+
+    @classmethod
+    def restore_leftover(cls):
+        """After a restart in the middle of a write: unmute what the write had muted (at start-up, once the amplifier answers)."""
+        def work():
+            for _ in range(30):
+                if DENON and DENON.state.get("connected"):
+                    break
+                time.sleep(2)
+            if cls.view().get("phase") != "running":
+                cls.unmute_amp(delay=0)
+        if os.path.exists(cls.MUTE_FILE) and DENON:
+            threading.Thread(target=work, daemon=True).start()
+
     @classmethod
     def start(cls, target):
         if not PI:
@@ -14529,6 +14591,7 @@ class DacFlash:
                     raise RuntimeError("no_firmware")
                 fw = meta[target]
                 cls.add("firmware: %s %s (%s)" % ("USB DAC 7.1" if target == "mch" else "OPPO", fw["version"], fw["name"]))
+                cls.mute_amp()
                 cls.add("the OPPO on, on its USB input")
                 PI.oppo_on_usb()
                 code, r = agent_request("/dac/flash", {"firmware": target, "sha256": fw["sha256"]}, timeout=20)
@@ -14575,6 +14638,8 @@ class DacFlash:
             except Exception as ex:          # noqa: BLE001
                 cls.set(phase="failed", error="not_written", finished=int(time.time()))
                 cls.add("error: %r" % ex)
+            finally:
+                cls.unmute_amp()
         threading.Thread(target=work, daemon=True).start()
         return cls.view()
 
@@ -22036,6 +22101,7 @@ def main():
     threading.Thread(target=lambda: (LIB.scan(), Watch.after_scan()), daemon=True).start()
     if DENON:
         DENON.start()
+        DacFlash.restore_leftover()
     if PI:
         log("Pi: MPD at %s:%d plays everything (the OPPO is its DAC)" % (PI.host, PI.port))
         PI.start()

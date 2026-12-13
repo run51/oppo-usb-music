@@ -62,6 +62,15 @@ class DacUpdateLine(unittest.TestCase):
         self.assertTrue(r["doneOk"], r)
         self.assertIn("updated", r["done"])
 
+    def test_panel_amp_sentence(self):
+        act = "q('[data-dac-update]').click(); await wait(300); out.ask = text('[data-dac-ask]');"
+        no = self.page(dict(BEHIND, amp=False), act)["ask"]
+        self.assertIn("Sound stops", no)
+        for w in ("Denon", "muted", "amplifier"):
+            self.assertNotIn(w, no)
+        yes = self.page(dict(BEHIND, amp=True), act)["ask"]
+        self.assertIn("The Denon is muted", yes)
+
     def test_behind_fr(self):
         r = self.page(BEHIND, lang="fr")
         self.assertIn("Installé 3.40 · 3.42 est disponible", r["line"])
