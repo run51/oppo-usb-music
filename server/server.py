@@ -13989,6 +13989,24 @@ class Updates:
             version = seen["version"]
         return version
 
+    dac_seen = None          # the last USB DAC the player's agent described (kept while the OPPO is off)
+
+    @classmethod
+    def dac_view(cls):
+        """The USB DAC's firmware: installed (as the USB player's agent last saw it) against the latest release's.
+        'behind' only for this project's firmware (the 7.1 product); OPPO's own 1.18 has the setup assistant."""
+        live = (getattr(PI, "renderers", None) or {}).get("usb_dac") if PI else None
+        if isinstance(live, dict) and live.get("version"):
+            cls.dac_seen = dict(live)
+        d = cls.dac_seen if PI else None
+        meta = DacFirmware.cached() or {}
+        latest = (meta.get("mch") or {}).get("version")
+        ours = bool(d and d.get("multichannel") and d.get("product") == "OPPO UDP-205 USB DAC 7.1")
+        a, b = dac_version_key(latest), dac_version_key((d or {}).get("version"))
+        return {"version": (d or {}).get("version") if ours else None, "latest": latest,
+                "behind": bool(ours and a and b and a > b), "multichannel": bool(d and d.get("multichannel")),
+                "known": bool(d), "ours": ours}
+
     @classmethod
     def view(cls):
         saved = read_json_file(PLAYER_FILE, {}) or {}
@@ -14004,6 +14022,7 @@ class Updates:
                            "behind": player_behind,
                            "options": {k: (saved.get("options") or {}).get(k) for k in PLAYER_RENDERERS} | {
                                "name": saved.get("name") or (saved.get("options") or {}).get("name") or "OPPO UDP-205"}},
+                "dac": cls.dac_view(),
                 "job": dict(cls.job), "setup": {k: PlayerSetup.state.get(k) for k in ("phase", "step", "steps", "done_steps", "error")},
                 "oppo_patch": dict(OppoPatch.view(), oppo=bool(OPPO_HOST))}
 
@@ -14427,6 +14446,22 @@ class DacFirmware:
         if not m or time.time() - (m.get("checked") or 0) > 24 * 3600:
             return cls.refresh()
         return m
+
+    @classmethod
+    def cached(cls):
+        """The kept meta, at once: a refresh, when it is due, runs in the background (never on the caller's time)."""
+        m = cls.meta()
+        if (not m or time.time() - (m.get("checked") or 0) > 24 * 3600) and not cls.lock.locked() \
+                and time.time() - getattr(cls, "kicked", 0) > 3600:
+            cls.kicked = time.time()
+            threading.Thread(target=cls.refresh, daemon=True).start()
+        return m
+
+
+def dac_version_key(v):
+    """'3.42' -> (3, 42): the DAC's own 'major.minor' compared as numbers (3.42 > 3.40 > 3.9). None: not a version."""
+    m = re.match(r"^(\d+)\.(\d+)$", str(v or "").strip())
+    return (int(m.group(1)), int(m.group(2))) if m else None
 
 
 def agent_request(path, body=None, timeout=10):

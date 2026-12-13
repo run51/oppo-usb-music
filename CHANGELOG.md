@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.0.35 — Unreleased
+
+- **USB DAC firmware update notice.** Settings > General > Updates now shows the USB DAC's firmware when the DAC runs this
+  project's firmware: "Installed 3.40 · 3.42 is available" with an *Update the firmware* button (a dot appears on the
+  Settings entry too). The button opens a confirmation (OPPO on its USB input and nothing playing, music paused for about a
+  minute, do not unplug) and then runs the same firmware write as the setup assistant, with the same progress steps. When
+  it is up to date the line only says so. Nothing is shown with OPPO's own firmware (the setup assistant still offers the
+  install), with no USB player, or when the DAC is not seen. The latest version comes from the firmware release the server
+  already fetches once a day; the installed one from the USB player's agent. The real write over an existing 3.x firmware
+  has not been exercised end to end yet.
+- **Track cache block.** The cache size, folder and status line moved out of the Tidal card into their own block, *Track
+  cache (Tidal and Qobuz)*, since Qobuz tracks use the same folder and limit. The Tidal and Qobuz cards point to it. The
+  settings and environment names are unchanged (TIDAL_CACHE, tidal_cache_gb...); the block stays editable with Tidal off.
+
 ## 1.0.34 — 2026-12-13
 
 Qobuz joins Tidal, and both sign-ins are simpler. Unofficial: Qobuz has no public programme for individuals, so this
