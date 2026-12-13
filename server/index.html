@@ -8971,6 +8971,10 @@ details.su-dbg summary,
   }
   function qbFavKnown(kind, id) { return QBF ? !!QBF[kind][String(id)] : null; }
   // Add to / remove from the Qobuz favourites; resolves with the new state (null: refused)
+  function qbShuffleBtn(kind, id) {
+    var b = roundBtn('shuffle', t('shuffle_play'), function () { qbPlay({ kind: kind, id: String(id), shuffle: true }, b); });
+    return b;
+  }
   function qbFavorite(kind, id, on, btn) {
     if (btn) btn.disabled = true;
     return api('qobuz/favorite', { kind: kind, id: String(id), on: on }).then(function (r) {
@@ -9348,7 +9352,7 @@ details.su-dbg summary,
       a.artistId ? el('a', { 'class': 'a-artist', href: '#/qobuz/artist/' + a.artistId, text: a.artist }) : el('div', { 'class': 'a-artist', text: a.artist }),
       el('div', { 'class': 'a-meta', text: [a.year, tnTracks(items.length || a.tracks), a.duration ? durationText(a.duration) : null].filter(Boolean).join(' · ') }),
       el('div', { 'class': 'specs' }, specs),
-      el('div', { 'class': 'actions' }, [playBtn, qbFavButton('album', a)])]);
+      el('div', { 'class': 'actions' }, [playBtn, qbFavButton('album', a), items.filter(function (tr) { return tr.available !== false; }).length < 2 ? null : qbShuffleBtn('album', a.id)])]);
     var tracks = el('section', { 'class': 'card tracks' }), volumes = items.reduce(function (n, x) { return Math.max(n, x.volume || 1); }, 1), vol = 0, num = 0;
     items.forEach(function (tr) {
       if ((tr.volume || 1) !== vol) {
@@ -9390,7 +9394,10 @@ details.su-dbg summary,
     main.appendChild(el('section', { 'class': 'p-hero' }, [el('div', { 'class': 'p-in' }, [tpic(p), el('div', { style: 'min-width:0' }, [el('div', { 'class': 'eyebrow', text: t('qb_e_artist') }), el('h1', { 'class': 'p-name display', text: p.name })])])]));
     var radio = el('button', { 'class': 'btn', id: 'qb-artist-radio', type: 'button', onclick: function () { qbPlay({ kind: 'artist_radio', id: String(p.id) }, radio); } },
       [svgIcon('station'), t('artist_radio')]);
-    main.appendChild(el('div', { 'class': 'actions p-actions' }, [radio, qbFavButton('artist', p)]));
+    var topIds = top.filter(function (x) { return x.available !== false && !x.preview; }).map(function (x) { return String(x.id); });
+    var playTop = el('button', { 'class': 'play-btn', type: 'button', id: 'qb-play-top', disabled: topIds.length ? null : true,
+      onclick: function () { qbPlay({ kind: 'tracks', ids: topIds, start: 0 }, playTop); } }, [svgIcon('play'), t('td_play_top')]);
+    main.appendChild(el('div', { 'class': 'actions p-actions' }, [playTop, radio, qbFavButton('artist', p)]));
     if (p.bio) {
       var text = el('p', { 'class': 'bio short', text: p.bio });
       var more = el('button', { 'class': 'link-btn', type: 'button', text: t('a_more'), onclick: function () { var s = text.classList.toggle('short'); more.textContent = s ? t('a_more') : t('a_less'); } });
@@ -9406,8 +9413,11 @@ details.su-dbg summary,
     var items = p.items || [], playable = items.some(function (tr) { return tr.available !== false; });
     var playBtn = el('button', { 'class': 'play-btn', type: 'button', disabled: playable ? null : true,
       onclick: function () { qbPlay({ kind: 'playlist', id: String(p.id), start: 0 }, playBtn); } }, [svgIcon('play'), t('qb_play_oppo')]);
-    main.appendChild(qbHead(p.title, playBtn));
+    var shuf = items.filter(function (tr) { return tr.available !== false; }).length < 2 ? null
+      : roundBtn('shuffle', t('shuffle_play'), function () { qbPlay({ kind: 'playlist', id: String(p.id), shuffle: true }, shuf); });
+    main.appendChild(qbHead(p.title));
     main.appendChild(el('div', { 'class': 'a-meta', text: [p.creator, tnTracks(items.length || p.tracks), p.duration ? durationText(p.duration) : null].filter(Boolean).join(' · ') }));
+    main.appendChild(el('div', { 'class': 'actions', style: 'margin-top:14px;justify-content:flex-start' }, [playBtn, shuf]));
     main.appendChild(el('div', { 'class': 'rows', style: 'margin-top:12px' }, items.map(qbTrackRow)));
   }
 

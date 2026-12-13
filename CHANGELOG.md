@@ -15,6 +15,8 @@
   for at least 30 seconds, recent ones counting most, kept on this server only) and from your library's recent plays, completed
   by the artists you follow; they rotate every day among your top eight. At most 12 requests to Qobuz for the whole view, kept
   6 hours. Without any history the followed artists are used.
+- **Qobuz artist, playlist and album pages can be played like Tidal's.** The artist page has a *Play the popular tracks* button
+  (the playable ones, in order, from the first); playlists and albums get a shuffle button next to *Play*.
 - Test fix: a test no longer rejects the one text that names Tidal and Qobuz on purpose (the shared track cache).
 - Fix: the "Album of the week" shelf was silently missing (Qobuz refuses that type on the old call); it now uses its own list.
 - Artist pictures of Qobuz now show (round cards, similar artists).

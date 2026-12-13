@@ -78,6 +78,11 @@ def answer(path, query):
         return DETAIL
     if path == "/api/qobuz/artist/42":
         return {"id": 42, "name": "The Quiet Meridian", "picture": None, "bio": "A band.", "top": [TRACK], "similar": [{"id": 43, "name": "Other Band", "picture": None}]}
+    if path == "/api/qobuz/artist/43":
+        return {"id": 43, "name": "Popular Band", "picture": None, "bio": "", "similar": [],
+                "top": [dict(TRACK, id=2001), dict(TRACK, id=2002, title="Gone", available=False), dict(TRACK, id=2003, title="Preview", preview=True), dict(TRACK, id=2004)]}
+    if path == "/api/qobuz/playlist/777":
+        return {"id": "777", "title": "Christmas Jazz", "tracks": 2, "duration": 400, "cover": COVER, "creator": "Qobuz", "items": [dict(TRACK, id=3001), dict(TRACK, id=3002)]}
     if path == "/api/qobuz/favorite-ids":
         return {"album": ["abc123"], "track": [], "artist": []}
     if path == "/api/qobuz/favorites":
@@ -292,6 +297,20 @@ BODY_VIEWS = r"""
       out.simCards = qa('#main .pcard').length;
 """
 
+BODY_PLAYTOP = r"""
+      await wait(900);
+      location.hash = '#/qobuz/artist/43'; await wait(1000);
+      out.topBtn = text('#qb-play-top'); out.topOrder = qa('#main .actions > *').map(function (n) { return n.id || n.className; });
+      out.rows = qa('#main .lrow').length;
+      q('#qb-play-top').click(); await wait(400);
+      location.hash = '#/qobuz/playlist/777'; await wait(1000);
+      out.plShuffle = !!q('#main .actions .round[aria-label="Shuffle play"]');
+      q('#main .actions .round[aria-label="Shuffle play"]').click(); await wait(400);
+      q('#main .play-btn').click(); await wait(400);
+      location.hash = '#/qobuz/album/abc123'; await wait(1000);
+      q('.a-hero .actions .round[aria-label="Shuffle play"]').click(); await wait(400);
+"""
+
 BODY_RADIO = r"""
       await wait(800);
       var acts = function () { return qa('.sheet .sheet-it').map(function (b) { return b.getAttribute('data-act'); }); };
@@ -349,6 +368,9 @@ class QobuzPage(unittest.TestCase):
         del CALLS[:]
         cls.on_fr = P.run(cls.httpd, "await wait(800); location.hash = '#/qobuz'; await wait(1200); out.rows = qa('#main .sec .sec-h h2').map(function (n) { return n.textContent; }); out.tab = text('#tabbar a[data-nav=\"qobuz\"]');", width=420, ua=P.WEB_UA, lang="fr")
         del PLAYS[:]
+        cls.playtop = P.run(cls.httpd, BODY_PLAYTOP, width=420, ua=P.WEB_UA, lang="en")
+        cls.playtop_plays = list(PLAYS)
+        del PLAYS[:]
         cls.radio = P.run(cls.httpd, BODY_RADIO, width=420, ua=P.WEB_UA, lang="en")
         cls.radio_plays = list(PLAYS)
         cls.radio_fr = P.run(cls.httpd, "await wait(800); location.hash = '#/qobuz/artist/42'; await wait(900); out.btn = text('#qb-artist-radio'); q('#main .lrow .row-more').click(); await wait(300); out.item = text('.sheet-it[data-act=\"radio\"]');", width=420, ua=P.WEB_UA, lang="fr")
@@ -375,7 +397,7 @@ class QobuzPage(unittest.TestCase):
         cls.httpd.shutdown()
 
     def test_no_script_error(self):
-        for r in (self.off, self.on, self.views, self.on_fr, self.radio, self.radio_fr, self.away):
+        for r in (self.off, self.on, self.views, self.playtop, self.on_fr, self.radio, self.radio_fr, self.away):
             self.assertNotIn("error", r)
 
     def test_no_tab_when_not_connected(self):
@@ -436,6 +458,17 @@ class QobuzPage(unittest.TestCase):
         self.assertEqual(o["pillSel"], ["false", "false", "true"])
         self.assertEqual((o["moreTitle"], o["moreCards"], o["moreCards2"], o["moreBtn2"]), ("New releases", 2, 3, False))
         self.assertEqual((o["tagTitle"], o["tagCards"], o["simCards"]), ("Christmas", 1, 2))
+
+    def test_popular_tracks_play_button_and_shuffles(self):
+        o = self.playtop
+        self.assertEqual(o["topBtn"], "Play the popular tracks")
+        self.assertEqual(o["topOrder"][0], "qb-play-top")
+        p = self.playtop_plays
+        self.assertEqual(p[0], {"kind": "tracks", "ids": ["2001", "2004"], "start": 0})          # only the playable ones, in order, from the first
+        self.assertEqual(p[1], {"kind": "playlist", "id": "777", "shuffle": True})
+        self.assertEqual(p[2], {"kind": "playlist", "id": "777", "start": 0})
+        self.assertEqual(p[3], {"kind": "album", "id": "abc123", "shuffle": True})
+        self.assertTrue(o["plShuffle"])
 
     def test_album_artist_lists_search(self):
         o = self.on
