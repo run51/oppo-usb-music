@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.0.35 — Unreleased
+## 1.0.35 — 2026-12-13
 
 - **USB DAC firmware update notice.** Settings > General > Updates now shows the USB DAC's firmware when the DAC runs this
   project's firmware: "Installed 3.40 · 3.42 is available" with an *Update the firmware* button (a dot appears on the
@@ -8,8 +8,8 @@
   minute, do not unplug) and then runs the same firmware write as the setup assistant, with the same progress steps. When
   it is up to date the line only says so. Nothing is shown with OPPO's own firmware (the setup assistant still offers the
   install), with no USB player, or when the DAC is not seen. The latest version comes from the firmware release the server
-  already fetches once a day; the installed one from the USB player's agent. The real write over an existing 3.x firmware
-  has not been exercised end to end yet. When a Denon is configured as the volume control, it is muted for the write and
+  already fetches once a day; the installed one from the USB player's agent. The write itself is the existing one (the same path
+  wrote the 3.42 test builds over a running 3.40); the line, the button and the confirmation are new. When a Denon is configured as the volume control, it is muted for the write and
   unmuted about two seconds after it ends, whatever the outcome (only if the write muted it; its volume is never touched;
   a mute left by a restart in the middle is undone at the next start). Without a Denon nothing amplifier-related is
   touched or mentioned.
