@@ -9369,6 +9369,8 @@ class PiPlayer:
             out["position"], out["duration"] = round(elapsed, 2), (round(duration, 2) if duration else None)
             out.update(track=pos + 1, tracks=len(q.tracks), title=q.tracks[pos]["title"])
             out["now"] = QOBUZ_PLAYER.now(q, pos, player="pi", uid="m" + song.get("Id", ""), queueVersion=int(st.get("playlist") or 0))
+            if state == "PLAY" and elapsed >= 30:                      # a track listened to for half a minute: the 'For you' seeds
+                QOBUZ_LISTENS.note(q.tracks[pos])
             out["album"] = QobuzPlayer.status_album(out["now"], out)
             fmt = q.fmt.get(pos)
             codec = "FLAC" if (fmt and fmt.get("bits")) else "MP3"
@@ -11318,6 +11320,24 @@ if qobuz is not None:
                                        file_path=os.path.join(DATA_DIR, "qobuz.json"))
     QOBUZ_CLIENT = qobuz.QobuzClient(QOBUZ_SESSION, log=log)
     QOBUZ_CATALOG = qobuz.QobuzCatalog(QOBUZ_CLIENT)
+    QOBUZ_LISTENS = qobuz.QobuzListens(os.path.join(QOBUZ_DIR, "listens.json"), write_private, read_json)
+    QOBUZ_CATALOG.listens = QOBUZ_LISTENS
+    QOBUZ_CATALOG.resolver_store = (os.path.join(QOBUZ_DIR, "artist_ids.json"), write_private, read_json)
+
+
+def qobuz_local_plays():
+    """(artist name, time, weight) of the library's albums played lately: seeds for the Qobuz 'For you' shelves (never sent anywhere)."""
+    out, since = [], time.time() - 61 * 86400
+    for album_id, (count, last) in PLAYS.get().items():
+        if last >= since:
+            a = LIB.album(album_id)
+            if a and a.get("artist"):
+                out.append((a["artist"], last, float(min(count, 5))))
+    return out
+
+
+if qobuz is not None:
+    QOBUZ_CATALOG.local_plays = qobuz_local_plays
 
 
 def qobuz_status():
@@ -13010,6 +13030,10 @@ class QobuzPlayer:
                 raise RuntimeError("qobuz_empty")
             key = "radio:%s:%s:%s" % (kind, ident, short_id(",".join(str(t["id"]) for t in items)))
             return (key, queue_folder("o", key), "Radio · " + title, who, None, [self.entry(t) for t in items][:self.MAX_TRACKS])
+        if kind == "mix":                                               # 'Your selection of the moment': built now, from the For-you seeds
+            got = self.catalog.mix()
+            key = "mix:" + short_id(",".join(str(t["id"]) for t in got["items"]))
+            return (key, queue_folder("o", key), "Mix", got["title"], None, [self.entry(t) for t in got["items"]][:self.MAX_TRACKS])
         if kind in ("track", "tracks"):
             ids = [str(x) for x in ([ident] if kind == "track" else ids if isinstance(ids, list) else [])][:self.MAX_TRACKS]
             if not ids or not all(x.isdigit() for x in ids):

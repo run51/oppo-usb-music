@@ -41,8 +41,12 @@ SHELVES = {
     "picks": [{"key": "aotw", "kind": "feature", "more": "aotw", "items": [dict(ALB, awards=["Album of the week"]), CD]},
               {"key": "qobuzissims", "kind": "albums", "more": "qobuzissims", "items": [CD]},
               {"key": "top", "kind": "albums", "more": "top", "items": [MP]}],
-    "foryou": [{"key": "similar", "kind": "artists", "more": "similar:10118", "seed": {"id": 10118, "name": "Herbie Hancock", "picture": None}, "items": [ARTIST2]},
-               {"key": "because", "kind": "albums", "seed": {"id": 6251, "name": "Chick Corea", "picture": None}, "items": [CD]}]}
+    "foryou": [{"key": "mix", "kind": "mix", "items": [{"seeds": [{"id": 10118, "name": "Herbie Hancock", "picture": None}, {"id": 6251, "name": "Chick Corea", "picture": None}]}]},
+               {"key": "listened", "kind": "albums", "items": [CD]},
+               {"key": "because1", "kind": "albums", "seed": {"id": 6251, "name": "Chick Corea", "picture": None}, "items": [CD, MP]},
+               {"key": "similar1", "kind": "artists", "more": "similar:10118", "seed": {"id": 10118, "name": "Herbie Hancock", "picture": None}, "items": [ARTIST2]},
+               {"key": "favs", "kind": "albums", "href": "#/qobuz/favorites/albums", "items": [ALB]},
+               {"key": "because2", "kind": "albums", "seed": {"id": 1, "name": "Third Artist", "picture": None}, "items": [MP]}]}
 ST = {"connected": False}
 CALLS = []
 PLAYS = []
@@ -273,6 +277,10 @@ BODY_VIEWS = r"""
       q('#main .qb-feature .play-btn').click(); await wait(300);
       qa('#main .pill')[2].click(); await wait(1300);
       out.foryouHash = location.hash; out.foryou = rows();
+      out.mixChips = qa('[data-shelf="mix"] .chip').map(function (n) { return n.textContent; });
+      out.favsAll = (q('[data-shelf="favs"] a.more') || {}).getAttribute('href');
+      out.mixPlay = text('#qb-mix-play');
+      q('#qb-mix-play').click(); await wait(300);
       out.pillSel = qa('#main .pill').map(function (n) { return n.getAttribute('aria-selected'); });
       location.hash = '#/qobuz/more/new'; await wait(900);
       out.moreTitle = text('#main h1'); out.moreCards = qa('#main .acard').length; out.moreBtn = text('#main .more-row .btn');
@@ -419,7 +427,12 @@ class QobuzPage(unittest.TestCase):
         self.assertIn("Album of the week", o["featureChips"])
         self.assertIn("POST /api/qobuz/play " + json.dumps(["id", "kind", "start"]), self.view_calls)
         self.assertEqual(o["foryouHash"], "#/qobuz/foryou")
-        self.assertEqual(o["foryou"], ["New from your artists", "Artists to follow", "Similar to Herbie Hancock", "Because you follow Chick Corea"])
+        self.assertEqual(o["foryou"], ["Recently listened on Qobuz", "Because you follow Chick Corea", "Similar to Herbie Hancock", "Your favourites", "Because you follow Third Artist"])
+        self.assertEqual(o["mixChips"][:2], ["Hi-Res", "about 40 tracks"])
+        self.assertIn("Chick Corea", o["mixChips"])
+        self.assertEqual(o["mixPlay"], "Listen")
+        self.assertEqual(o["favsAll"], "#/qobuz/favorites/albums")
+        self.assertIn("POST /api/qobuz/play " + json.dumps(["id", "kind"]), self.view_calls)
         self.assertEqual(o["pillSel"], ["false", "false", "true"])
         self.assertEqual((o["moreTitle"], o["moreCards"], o["moreCards2"], o["moreBtn2"]), ("New releases", 2, 3, False))
         self.assertEqual((o["tagTitle"], o["tagCards"], o["simCards"]), ("Christmas", 1, 2))

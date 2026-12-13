@@ -8,6 +8,14 @@
   Our picks: album of the week, Qobuzissimes, press awards, most streamed. For you: similar to one of your artists, and
   albums of another. Every shelf has a "See all" page. A shelf Qobuz refuses or leaves empty is simply not shown; Qobuz
   offers no weekly mix to third-party apps, so there is none. The editorial shelves come from one request.
+- **A much richer "For you" view.** It now opens with "Your selection right now", a big card with a Listen button that builds a
+  mix when you press it (the radio of one of your artists blended with top tracks of the others; nothing is requested before).
+  Under it: recently listened albums, then "Because you follow <artist>" and "Similar to <artist>" for several artists
+  (round cover and name in the header), and your favourite albums. Artists come from what you listen to on Qobuz (tracks played
+  for at least 30 seconds, recent ones counting most, kept on this server only) and from your library's recent plays, completed
+  by the artists you follow; they rotate every day among your top eight. At most 12 requests to Qobuz for the whole view, kept
+  6 hours. Without any history the followed artists are used.
+- Test fix: a test no longer rejects the one text that names Tidal and Qobuz on purpose (the shared track cache).
 - Fix: the "Album of the week" shelf was silently missing (Qobuz refuses that type on the old call); it now uses its own list.
 - Artist pictures of Qobuz now show (round cards, similar artists).
 

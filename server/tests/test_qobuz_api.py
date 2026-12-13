@@ -439,7 +439,7 @@ class QobuzPlayerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.player.build("tracks", "", ["not-a-number"])
         with self.assertRaises(ValueError):
-            self.player.build("mix", "x", None)      # Qobuz has no mixes: not a valid kind here
+            self.player.build("nope", "x", None)      # not a valid kind here
 
     def test_build_radios(self):
         self.fake.answers.update({"track/get": Q.raw_track(99), "dynamic/suggest": {"tracks": {"items": [Q.raw_track(i) for i in range(11, 17)]}},

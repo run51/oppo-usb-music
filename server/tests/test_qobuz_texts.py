@@ -6,7 +6,7 @@ import unittest
 
 PAGE = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "index.html"), encoding="utf-8").read()
 # generic strings shared with the Tidal tab that say nothing of any service ("Try again", "Explicit"...)
-SHARED_OK = {"td_bits_rate", "td_explicit", "td_more", "td_retry", "td_similar", "td_top", "td_track_radio", "td_unavailable"}
+SHARED_OK = {"s_cache_ptr", "td_bits_rate", "td_explicit", "td_more", "td_retry", "td_similar", "td_top", "td_track_radio", "td_unavailable"}
 
 
 def qobuz_code():

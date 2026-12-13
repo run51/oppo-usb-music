@@ -746,7 +746,12 @@ input[type="range"]:disabled { opacity: .4; }
 .qb-feature .chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
 .qb-feature .btns { display: flex; flex-wrap: wrap; gap: 10px; }
 @media (min-width: 600px) { .qb-feature { flex-direction: row; align-items: center; } .qb-feature .cv { width: 220px; flex: none; } }
-.qb-seed { display: flex; align-items: center; gap: 12px; }
+.qb-mix { background: linear-gradient(135deg, rgba(157, 184, 232, .16), rgba(255, 255, 255, .04)); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); }
+.qb-mix-art { display: flex; flex: none; }
+.qb-mix-art .pp { width: 84px; margin: 0 -14px 0 0; border: 2px solid rgba(20, 22, 30, .9); }
+@media (min-width: 600px) { .qb-mix-art .pp { width: 110px; } }
+.sec-h .more { white-space: nowrap; flex: none; }
+.qb-seed { min-width: 0; display: flex; align-items: center; gap: 12px; }
 .qb-seed .pp { width: 44px; margin: 0; flex: none; }
 .settings .adv summary { font: 500 11px var(--font-spec); letter-spacing: .1em; text-transform: uppercase; color: var(--muted); margin-bottom: 14px; }
 .settings .fallback { margin-top: 18px; padding: 14px; border-radius: 14px; border: 1px dashed rgba(255, 255, 255, .16); background: rgba(255, 255, 255, .025); }
@@ -2370,6 +2375,8 @@ details.su-dbg summary,
     qb_row_playlists: "Qobuz playlists", qb_row_ideal: "Ideal discography", qb_row_cats: "Playlists by category",
     qb_row_releases: "New from your artists", qb_row_follow: "Artists to follow", qb_row_similar: "Similar to {0}",
     qb_row_because: "Because you follow {0}", qb_see_all: "See all", qb_follow: "Follow", qb_followed: "Following",
+    qb_row_favs: "Your favourites", qb_row_listened: "Recently listened on Qobuz", qb_mix_title: "Your selection right now",
+    qb_mix_text: "A mix built from what you listen to: your artists and the ones close to them.", qb_mix_play: "Listen", qb_mix_n: "about 40 tracks",
     qb_row_cat_one: "Playlists: {0}", qb_more_hint: "Show more", qb_pick_sub: "The editors’ choice of the week",
     qb_empty: "Nothing here yet.",
     qb_search_title: "Search Qobuz",
@@ -2469,6 +2476,8 @@ details.su-dbg summary,
     qb_row_playlists: "Playlists Qobuz", qb_row_ideal: "Discothèque idéale", qb_row_cats: "Playlists par catégorie",
     qb_row_releases: "Vos sorties à ne pas manquer", qb_row_follow: "Artistes à suivre", qb_row_similar: "Similaire à {0}",
     qb_row_because: "Parce que vous suivez {0}", qb_see_all: "Voir tout", qb_follow: "Suivre", qb_followed: "Suivi",
+    qb_row_favs: "Vos favoris", qb_row_listened: "Récemment écoutés sur Qobuz", qb_mix_title: "Votre sélection du moment",
+    qb_mix_text: "Un mélange construit d’après ce que vous écoutez : vos artistes et ceux qui leur ressemblent.", qb_mix_play: "Écouter", qb_mix_n: "environ 40 titres",
     qb_row_cat_one: "Playlists : {0}", qb_more_hint: "Afficher plus", qb_pick_sub: "Le choix de la rédaction cette semaine",
     qb_empty: "Rien ici pour l’instant.",
     qb_search_title: "Rechercher sur Qobuz",
@@ -9095,10 +9104,11 @@ details.su-dbg summary,
   var QB_PLAN = {
     '': [['home', ['new', 'playlists', 'ideal', 'tags']], ['releases', ['releases']], ['follow', ['follow']]],
     picks: [['picks', ['aotw', 'qobuzissims', 'press', 'top']], ['home', ['ideal', 'playlists', 'tags']]],
-    foryou: [['releases', ['releases']], ['follow', ['follow']], ['foryou', ['similar', 'because']]]
+    foryou: [['foryou', ['*']]]
   };
   var QB_TITLES = { 'new': 'qb_row_new', playlists: 'qb_row_playlists', ideal: 'qb_row_ideal', tags: 'qb_row_cats', releases: 'qb_row_releases', follow: 'qb_row_follow',
-    aotw: 'qb_row_aotw', qobuzissims: 'qb_row_qobuzissime', press: 'qb_row_press', top: 'qb_row_top', similar: 'qb_row_similar', because: 'qb_row_because' };
+    aotw: 'qb_row_aotw', qobuzissims: 'qb_row_qobuzissime', press: 'qb_row_press', top: 'qb_row_top', similar: 'qb_row_similar', because: 'qb_row_because',
+    favs: 'qb_row_favs', listened: 'qb_row_listened' };
   var QB_TAGS = {};
   function qbFollowBtn(p) {
     var b = el('button', { 'class': 'qb-follow', type: 'button', 'data-qbfav': 'artist:' + p.id });
@@ -9129,8 +9139,20 @@ details.su-dbg summary,
       el('div', { 'class': 'btns' }, [play, el('a', { 'class': 'btn', href: '#/qobuz/album/' + encodeURIComponent(a.id), text: t('m_view_album') })])])]);
   }
   function qbDrawShelf(slot, sh) {
-    var seed = sh.seed ? sh.seed.name : '', title = t(QB_TITLES[sh.key] || 'qb_row_new', seed);
+    var seed = sh.seed ? sh.seed.name : '', title = t(QB_TITLES[String(sh.key).replace(/\d+$/, '')] || 'qb_row_new', seed);
     var items = sh.items || [], body;
+    if (sh.kind === 'mix') {
+      var go = el('button', { 'class': 'play-btn', type: 'button', id: 'qb-mix-play', onclick: function () { qbPlay({ kind: 'mix', id: 'now' }, go); } }, [svgIcon('play'), t('qb_mix_play')]);
+      var chips = [];
+      if (QB && QB.quality === 'hires') chips.push(tspec('Hi-Res', 'acc'));
+      chips.push(tspec(t('qb_mix_n')));
+      ((items[0] && items[0].seeds) || []).forEach(function (sd) { chips.push(tspec(sd.name)); });
+      slot.appendChild(el('section', { 'class': 'sec', 'data-shelf': 'mix' }, [el('div', { 'class': 'qb-feature qb-mix' }, [
+        el('div', { 'class': 'qb-mix-art' }, ((items[0] && items[0].seeds) || []).slice(0, 3).map(function (sd) { return tpic(sd); })),
+        el('div', {}, [el('div', { 'class': 'eyebrow', text: 'Qobuz' }), el('h3', { text: t('qb_mix_title') }), el('div', { 'class': 'by', text: t('qb_mix_text') }),
+          el('div', { 'class': 'chips' }, chips), el('div', { 'class': 'btns' }, [go])])])]));
+      return;
+    }
     if (sh.kind === 'feature') {
       slot.appendChild(el('section', { 'class': 'sec', 'data-shelf': sh.key }, [el('div', { 'class': 'sec-h' }, [el('h2', { text: title }), el('span', { 'class': 'grow' }),
         sh.more && items.length > 1 ? el('a', { 'class': 'more', href: '#/qobuz/more/' + encodeURIComponent(sh.more), text: t('qb_see_all') }) : null]), qbFeature(items[0])]));
@@ -9142,7 +9164,7 @@ details.su-dbg summary,
     else body = tshelf(items.map(function (a) { return qbAlbumCard(a, null, sh.key === 'releases' && a.date ? tday(a.date) : null); }));
     var head = el('div', { 'class': 'sec-h' }, [
       sh.seed ? el('div', { 'class': 'qb-seed' }, [tpic({ name: seed, picture: sh.seed.picture }), el('h2', { text: title })]) : el('h2', { text: title }), el('span', { 'class': 'grow' }),
-      sh.more ? el('a', { 'class': 'more', href: '#/qobuz/more/' + encodeURIComponent(sh.more), text: t('qb_see_all') }) : null]);
+      sh.href || sh.more ? el('a', { 'class': 'more', href: sh.href || '#/qobuz/more/' + encodeURIComponent(sh.more), text: t('qb_see_all') }) : null]);
     slot.appendChild(el('section', { 'class': 'sec', 'data-shelf': sh.key }, [head, body]));
   }
   function viewQobuzHome(main, view) {
@@ -9163,7 +9185,6 @@ details.su-dbg summary,
     var plan = QB_PLAN[view] || QB_PLAN[''], at = VIEW_N, slots = {}, shown = 0, first = true;
     var order = [];
     plan.forEach(function (p) { p[1].forEach(function (k) { if (!slots[k]) { slots[k] = el('div', { 'class': 'qb-slot', 'data-slot': k }); order.push(k); } }); });
-    if (view === 'picks') order = ['aotw', 'qobuzissims', 'press', 'top', 'ideal', 'playlists', 'tags'];
     order.forEach(function (k) { main.appendChild(slots[k]); });
     var done = 0, hold = el('div', { 'class': 'empty', text: t('loading') });
     main.appendChild(hold);
@@ -9174,7 +9195,11 @@ details.su-dbg summary,
     plan.forEach(function (p, idx) {
       tget('qobuz/shelves/' + p[0] + '?lang=' + LANG, 120000).then(function (d) {
         if (VIEW_N !== at) return;
-        (d.shelves || []).forEach(function (sh) { if (p[1].indexOf(sh.key) >= 0 && (sh.items || []).length && !slots[sh.key].firstChild) { qbDrawShelf(slots[sh.key], sh); shown++; } });
+        (d.shelves || []).forEach(function (sh) {
+          if (!(sh.items || []).length) return;
+          var slot = p[1][0] === '*' ? slots['*'].appendChild(el('div', { 'class': 'qb-slot', 'data-slot': sh.key })) : (p[1].indexOf(sh.key) >= 0 && !slots[sh.key].firstChild ? slots[sh.key] : null);
+          if (slot) { qbDrawShelf(slot, sh); shown++; }
+        });
         onScroll();
         finish();
       }).catch(function (e) {

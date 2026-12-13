@@ -494,6 +494,7 @@ class QobuzClient:
         self.session, self.log, self.clock, self.sleep = session, log, clock, sleep
         self.opener = opener or (lambda req, timeout: urllib.request.urlopen(req, timeout=timeout))
         self.lock, self.last, self.paused_until = threading.Lock(), 0.0, 0.0
+        self.requests = 0                                # network requests made so far (a view's budget is measured with it)
 
     def paused_for(self):
         return max(0, int(self.paused_until - self.clock()))
@@ -537,6 +538,7 @@ class QobuzClient:
             wait = self.last + SPACING - self.clock()
             if wait > 0:
                 self.sleep(wait)
+            self.requests += 1
             try:
                 resp = self.opener(urllib.request.Request(url, data=data, headers=headers), 20)
                 body = resp.read()
@@ -576,6 +578,79 @@ class QobuzClient:
             raise QobuzError("qobuz_error", 502)
         return out
 
+
+
+# ---------------------------------------------------------------------------------------------------- listening history
+
+class QobuzListens:
+    """What was listened to on Qobuz, kept on this server only (DATA_DIR/qobuz/listens.json): one entry per track played for
+    at least half a minute, [{t: track id, ar: artist id, an: artist name, al: album id, at: album title, cv: cover, ql: quality,
+    ts: time}], newest last, at most MAX. It seeds the 'For you' shelves; it is never sent anywhere."""
+    MAX, GAP, HALF_LIFE = 1500, 1800, 14.0
+
+    def __init__(self, path, write_private, read_json, clock=time.time):
+        self.path, self._write, self._read, self.clock = path, write_private, read_json, clock
+        self.lock, self.data = threading.Lock(), None
+
+    def _load(self):
+        if self.data is None:
+            d = self._read(self.path)
+            self.data = [x for x in d if isinstance(x, dict) and x.get("t") is not None] if isinstance(d, list) else []
+        return self.data
+
+    def note(self, tj, at=None):
+        """A track (track_json) was listened to: kept once per GAP seconds; True when it was added."""
+        if not isinstance(tj, dict) or tj.get("id") is None:
+            return False
+        at = int(at if at is not None else self.clock())
+        with self.lock:
+            data = self._load()
+            for x in reversed(data[-60:]):
+                if x.get("t") == tj["id"] and abs(at - x.get("ts", 0)) < self.GAP:
+                    return False
+            data.append({"t": tj["id"], "ar": tj.get("artistId"), "an": tj.get("artist") or "", "al": tj.get("albumId"),
+                         "at": tj.get("album") or "", "cv": tj.get("cover"), "ql": tj.get("quality"), "ts": at})
+            del data[:-self.MAX]
+            try:
+                self._write(self.path, data)
+            except OSError:
+                pass
+            return True
+
+    def items(self):
+        with self.lock:
+            return list(self._load())
+
+    def artists(self, days=60, extra=()):
+        """[{id, name, score}] best first: each track listened to within `days` counts 0.5 ** (age / HALF_LIFE days), so the recent
+        ones weigh most. `extra`: (artist name, time, weight) of listening kept elsewhere (the library's own plays)."""
+        now, out, by_name = self.clock(), {}, {}
+        rows = [(x.get("ar"), x.get("an") or "", x.get("ts", 0), 1.0) for x in self.items()] + [(None, n, t, w) for n, t, w in extra]
+        for aid, name, ts, w in sorted(rows, key=lambda r: r[0] is None):         # the ones with an id first: names join them
+            age = (now - ts) / 86400.0
+            if age > days or age < -1 or not name:
+                continue
+            key = ("id", aid) if aid else by_name.get(name.casefold(), ("name", name.casefold()))
+            rec = out.setdefault(key, {"id": aid, "name": name, "score": 0.0})
+            rec["score"] += w * 0.5 ** (max(0.0, age) / self.HALF_LIFE)
+            if aid:
+                by_name[name.casefold()] = key
+        return sorted(out.values(), key=lambda r: -r["score"])
+
+    def albums(self, limit=20):
+        """The albums listened to, the latest first: [{id, title, artist, artistId, cover, quality}] (no request needed)."""
+        out, seen = [], set()
+        for x in sorted(self.items(), key=lambda x: -x.get("ts", 0)):
+            if x.get("al") and x["al"] not in seen:
+                seen.add(x["al"])
+                out.append({"id": str(x["al"]), "title": x.get("at") or "", "artist": x.get("an") or "", "artistId": x.get("ar"),
+                            "cover": x.get("cv"), "quality": x.get("ql") or "lossless"})
+                if len(out) >= limit:
+                    break
+        return out
+
+    def album_ids(self):
+        return {str(x["al"]) for x in self.items() if x.get("al")}
 
 # ---------------------------------------------------------------------------------------------------- catalogue
 
@@ -752,6 +827,9 @@ class QobuzCatalog:
         if part not in ("home", "picks", "releases", "follow", "foryou"):
             raise ValueError("bad_request")
         lang = "fr" if lang == "fr" else "en"
+        if part == "foryou":
+            day = self.clock() // 86400
+            return self.cached("shelves:foryou:%s:%d" % (lang, day), self.FORYOU_TTL, lambda: {"shelves": self._foryou(lang, int(day))})
         def build():
             out = []
             for make in getattr(self, "_part_" + part)(lang):
@@ -819,26 +897,188 @@ class QobuzCatalog:
             return {"key": "follow", "kind": "artists", "items": pool[:self.FOLLOW_MAX]}
         return [follow]
 
-    def _part_foryou(self, lang):
-        def similar():
+    # ---- "For you": built from our own listening (QobuzListens + the library's plays), else from the followed artists
+    FORYOU_BUDGET, FORYOU_TTL, SEED_POOL, RESOLVE_MAX, RESOLVE_TTL, RESOLVE_NEG_TTL = 12, 6 * 3600, 8, 3, 30 * 86400, 7 * 86400
+    listens = None                  # QobuzListens (set by the server); None: followed artists only
+    local_plays = None              # () -> [(artist name, time, weight)]: the library's plays, for seeds
+    resolver_store = None           # (path, write_private, read_json) of the name -> Qobuz artist id file
+    mix_seeds = ()
+
+    def _resolved(self):
+        with self.lock:
+            if getattr(self, "_res", None) is None:
+                d = self.resolver_store[2](self.resolver_store[0]) if self.resolver_store else None
+                self._res = d if isinstance(d, dict) else {}
+            return self._res
+
+    def resolve_artist(self, name):
+        """The Qobuz id of an artist known by name only: (id or None, whether a request was made). Kept 30 days (7 when not found)."""
+        key = str(name or "").casefold().strip()[:100]
+        if not key:
+            return None, False
+        res, now = self._resolved(), self.clock()
+        hit = res.get(key)
+        if isinstance(hit, list) and len(hit) == 2 and now - hit[1] < (self.RESOLVE_TTL if hit[0] else self.RESOLVE_NEG_TTL):
+            return hit[0] or None, False
+        found = self.client.get("catalog/search", {"query": key, "limit": 5})
+        got = next((a["id"] for a in (((found.get("artists") or {}).get("items")) or []) if isinstance(a, dict) and a.get("id") and _name(a).casefold().strip() == key), 0)
+        with self.lock:
+            res[key] = [got, now]
+            if len(res) > 2000:
+                for k in sorted(res, key=lambda k: res[k][1])[:500]:
+                    res.pop(k, None)
+            if self.resolver_store:
+                try:
+                    self.resolver_store[1](self.resolver_store[0], res)
+                except OSError:
+                    pass
+        return got or None, True
+
+    def _candidates(self, day):
+        """The seed artists, best first then rotated by the day among the top SEED_POOL: [{id|None, name, picture}]. Our listening first,
+        the followed artists (most recently followed first) after."""
+        pool, seen_id, seen_name = [], set(), set()
+        def add(aid, name, picture):
+            key = str(name or "").casefold()
+            if not name or (aid and str(aid) in seen_id) or key in seen_name:
+                return
+            if aid:
+                seen_id.add(str(aid))
+            seen_name.add(key)
+            pool.append({"id": aid, "name": name, "picture": picture})
+        favs = []
+        try:
             favs = self._fav_artists()
-            if not favs:
+        except QobuzError as ex:
+            if self._fatal(ex):
+                raise
+        by_name = {f["name"].casefold(): f for f in favs}
+        if self.listens:
+            try:
+                extra = self.local_plays() if self.local_plays else ()
+            except Exception:                                  # the library's plays are a bonus
+                extra = ()
+            for r in self.listens.artists(extra=extra):
+                f = by_name.get(r["name"].casefold())
+                add(r["id"] or (f or {}).get("id"), r["name"], (f or {}).get("picture"))
+        for f in favs:
+            add(f["id"], f["name"], f.get("picture"))
+        top = pool[:self.SEED_POOL]
+        random.Random(day).shuffle(top)
+        return top
+
+    def _foryou(self, lang, day):
+        """The shelves of 'For you', at most FORYOU_BUDGET requests: mix card, recently listened, then (because / similar) for several
+        seeds, and the favourite albums."""
+        start = self.client.requests
+        left = lambda: self.FORYOU_BUDGET - (self.client.requests - start)
+        cands, seeds, resolved = self._candidates(day), [], 0
+        for c in cands:
+            if len(seeds) >= 6:
+                break
+            if not c["id"]:
+                if resolved >= self.RESOLVE_MAX or left() < 8:
+                    continue
+                try:
+                    c["id"], asked = self.resolve_artist(c["name"])
+                except QobuzError as ex:
+                    if self._fatal(ex):
+                        raise
+                    continue
+                resolved += asked
+                if not c["id"]:
+                    continue
+            seeds.append(c)
+        because_seeds = seeds[:3]
+        similar_seeds = seeds[3:6] or seeds[:3]
+        self.mix_seeds = tuple(str(sd["id"]) for sd in seeds[:4])
+        rows = []
+        def guard(fn):
+            try:
+                return fn()
+            except QobuzError as ex:
+                if self._fatal(ex):
+                    raise
+                self.client.log("qobuz for-you row left out:", ex.code)
+            except (ValueError, KeyError, TypeError) as ex:
+                self.client.log("qobuz for-you row left out:", type(ex).__name__)
+            return None
+        played = self.listens.album_ids() if self.listens else set()
+        def because(sd):
+            if left() < 1 and ("artistraw:%d" % int(sd["id"])) not in self.cache:
                 return None
-            return {"key": "similar", "kind": "artists", "more": "similar:%s" % favs[0]["id"], "seed": {"id": favs[0]["id"], "name": favs[0]["name"], "picture": favs[0]["picture"]},
-                    "items": self.similar_artists(favs[0]["id"], self.SIMILAR_LIMIT)}
-        def because():
-            favs = self._fav_artists()
-            if not favs:
-                return None
-            seed = favs[1] if len(favs) > 1 else favs[0]
-            raw = self._artist_raw(str(int(seed["id"])))
+            raw = self._artist_raw(str(int(sd["id"])))
             albums = []
             for grp in (raw.get("releases") or []):
                 if isinstance(grp, dict) and grp.get("type") == "album":
                     albums = [release_json(x) for x in (grp.get("items") or []) if isinstance(x, dict)]
                     break
-            return {"key": "because", "kind": "albums", "seed": {"id": seed["id"], "name": seed["name"], "picture": seed["picture"]}, "items": albums[:12]}
-        return [similar, because]
+            albums = [a for a in albums if a["id"] not in played]
+            pic = sd.get("picture") or artist_json(raw)["picture"]
+            return {"key": "because%d" % (because_seeds.index(sd) + 1), "kind": "albums", "seed": {"id": sd["id"], "name": sd["name"], "picture": pic}, "items": albums[:12]}
+        def similar(sd):
+            if left() < 1 and ("similar:%s:%d" % (int(sd["id"]), self.SIMILAR_LIMIT)) not in self.cache:
+                return None
+            items = [a for a in self.similar_artists(sd["id"], self.SIMILAR_LIMIT) if str(a["id"]) != str(sd["id"])]
+            return {"key": "similar%d" % (similar_seeds.index(sd) + 1), "kind": "artists", "more": "similar:%s" % sd["id"],
+                    "seed": {"id": sd["id"], "name": sd["name"], "picture": sd.get("picture")}, "items": items}
+        def favs():
+            if left() < 1:
+                return None
+            got = self.favorites("albums", 0, 20)
+            return {"key": "favs", "kind": "albums", "href": "#/qobuz/favorites/albums", "items": got["items"]}
+        if seeds:
+            rows.append({"key": "mix", "kind": "mix", "items": [{"seeds": [{"id": sd["id"], "name": sd["name"], "picture": sd.get("picture")} for sd in seeds[:3]]}]})
+        if self.listens:
+            rows.append({"key": "listened", "kind": "albums", "items": self.listens.albums(20)})
+        order = []
+        for n in range(3):
+            if n < len(because_seeds):
+                order.append(lambda sd=because_seeds[n]: because(sd))
+            if n < len(similar_seeds):
+                order.append(lambda sd=similar_seeds[n]: similar(sd))
+            if n == 0:
+                order.append(favs)
+        for make in order:
+            row = guard(make)
+            if row:
+                rows.append(row)
+        self.client.log("qobuz for-you: %d requests, %d seeds" % (self.client.requests - start, len(seeds)))
+        return [r for r in rows if r.get("items")]
+
+    def mix(self, rng=random, size=40):
+        """Our own 'selection of the moment', built when asked: the radio of the first seed (dynamic/suggest and similar artists), mixed with
+        the top tracks of the other seeds. {"title", "items": [track JSON]}."""
+        if not self.mix_seeds:
+            self.shelves("foryou")
+        ids = list(self.mix_seeds)[:4]
+        if not ids:
+            raise ValueError("bad_request")
+        items = []
+        got = self.artist_radio(ids[0], rng=rng)
+        others = []
+        for aid in ids[1:]:
+            try:
+                top = self._unique(self.artist(aid).get("top") or [])
+            except (QobuzError, ValueError) as ex:
+                if isinstance(ex, QobuzError) and self._fatal(ex):
+                    raise
+                continue
+            rng.shuffle(top)
+            others.append(top[:5])
+        rest = list(got["items"])
+        others = [list(o) for o in others]
+        while (rest or any(others)) and len(items) < size:
+            for o in others:
+                if o:
+                    items.append(o.pop(0))
+            items += rest[:2]
+            rest = rest[2:]
+        items = self._unique(items)[:size]
+        if not items:
+            raise ValueError("bad_request")
+        self.remember(items)
+        return {"title": got.get("artist") or "", "items": items}
 
     def more(self, key, offset=0, limit=30, tag=None, lang="en"):
         """One page of a 'Voir tout': {items, total (None when Qobuz gives only has_more), kind}."""
