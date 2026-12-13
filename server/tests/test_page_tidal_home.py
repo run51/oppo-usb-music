@@ -160,28 +160,40 @@ BODY_HOME = r"""
 """
 BODY_SEARCH = r"""
       await wait(900);
-      location.hash = '#/search'; await wait(500);
-      var chip = qa('.chips-row button').filter(function (b) { return b.textContent.trim() === 'Tidal'; })[0];
-      chip.click(); await wait(1000);
-      out.ph = q('#q').placeholder;
+      location.hash = '#/tidal'; await wait(900);
+      qa('#main .hello-row .icon-btn')[1].click(); await wait(1000);
+      out.hash = location.hash; out.title = text('#main h1');
+      out.ph = q('#td-q').placeholder;
       out.secs = qa('#main .sec .sec-h h2').map(function (n) { return n.textContent; });
       out.genres = qa('[data-chips="genres"] .td-chip').map(function (n) { return n.textContent + '|' + n.getAttribute('href'); });
       out.allLinks = qa('#main .sec .sec-h .more').map(function (n) { return n.textContent; });
       out.browse = qa('.td-lrow[data-key]').map(function (n) { return n.querySelector('.grow').textContent + '|' + n.getAttribute('href'); });
       out.fits = document.documentElement.scrollWidth <= window.innerWidth;
-      qa('[data-chips="genres"] .td-chip')[0].click(); await wait(1000);
-      out.landHash = location.hash; out.landTitle = text('#main h1'); out.landHeads = qa('#main .sec .sec-h h2').map(function (n) { return n.textContent; });
+      var i = q('#td-q'); i.value = 'sung'; i.dispatchEvent(new Event('input')); await wait(1500);
+      out.heads = qa('#main .sec .sec-h h2').map(function (n) { return n.textContent; });
+      location.hash = '#/tidal/browse/genre_hip_hop'; await wait(900);
+      out.landTitle = text('#main h1'); out.landHeads = qa('#main .sec .sec-h h2').map(function (n) { return n.textContent; });
+      history.back(); await wait(900);
+      out.backHash = location.hash; out.kept = q('#td-q').value; out.keptHeads = qa('#main .sec .sec-h h2').length;
+      i = q('#td-q'); i.value = ''; i.dispatchEvent(new Event('input')); await wait(900);
+      qa('[data-chips="genres"] .td-chip')[0].click(); await wait(900);
+      out.landHash = location.hash;
       location.hash = '#/tidal/browse/genre_decades'; await wait(900);
       out.tiles = qa('#main .td-tile').map(function (n) { return n.textContent + '|' + n.getAttribute('href'); });
       location.hash = '#/tidal/browse/hires'; await wait(800);
       out.hiresTitle = text('#main h1'); out.hiresEmpty = text('#main .note');
-"""
-BODY_FIND = r"""
-      await wait(900);
+      // the general search: chip with an empty field goes to the tab's search; with text, grouped results and a link carrying the text
       location.hash = '#/search'; await wait(500);
-      qa('.chips-row button').filter(function (b) { return b.textContent.trim() === 'Tidal'; })[0].click(); await wait(500);
-      var i = q('#q'); i.value = 'sung'; i.dispatchEvent(new Event('input')); await wait(1500);
-      out.heads = qa('#main .sec .sec-h h2').map(function (n) { return n.textContent; });
+      var chip = function () { return qa('.chips-row button').filter(function (b) { return b.textContent.trim() === 'Tidal'; })[0]; };
+      chip().click(); await wait(900);
+      out.chipEmpty = location.hash;
+      location.hash = '#/search'; await wait(500);
+      var g = q('#q'); g.value = 'sung'; g.dispatchEvent(new Event('input')); await wait(500);
+      chip().click(); await wait(1500);
+      out.gHash = location.hash; out.gGroups = qa('.group-h').map(function (n) { return n.textContent; });
+      out.gLink = (q('.svc-link a') || {}).hash; out.gLinkText = text('.svc-link a'); out.gNoChips = !q('[data-chips]');
+      q('.svc-link a').click(); await wait(1200);
+      out.carriedHash = location.hash; out.carried = q('#td-q').value; out.carriedHeads = qa('#main .sec .sec-h h2').map(function (n) { return n.textContent; });
 """
 BODY_COLL = r"""
       await wait(900);
@@ -211,8 +223,11 @@ BODY_FR = r"""
       out.kindLabels = qa('.td-sc .s').map(function (n) { return n.textContent; });
       out.seeAll = text('#main .sec-h a.more');
       location.hash = '#/search'; await wait(400);
-      qa('.chips-row button').filter(function (b) { return b.textContent.trim() === 'Tidal'; })[0].click(); await wait(900);
-      out.ph = q('#q').placeholder; out.secs = qa('#main .sec .sec-h h2').map(function (n) { return n.textContent; });
+      var g = q('#q'); g.value = 'sung'; g.dispatchEvent(new Event('input')); await wait(300);
+      qa('.chips-row button').filter(function (b) { return b.textContent.trim() === 'Tidal'; })[0].click(); await wait(500);
+      out.link = text('.svc-link a');
+      location.hash = '#/tidal/search'; await wait(900);
+      out.tsTitle = text('#main h1'); out.ph = q('#td-q').placeholder; out.secs = qa('#main .sec .sec-h h2').map(function (n) { return n.textContent; });
       out.browse = qa('.td-lrow[data-key] .grow').map(function (n) { return n.textContent; });
       location.hash = '#/tidal/favorites'; await wait(900);
       out.coll = [text('#main h1'), qa('.td-lrow .grow').map(function (n) { return n.textContent; })];
@@ -240,7 +255,6 @@ class TidalHomePage(unittest.TestCase):
         cls.home = go(BODY_HOME, width=420, ua=P.WEB_UA, lang="en")
         cls.home_calls = list(CALLS)
         cls.search = go(BODY_SEARCH, width=420, ua=P.WEB_UA, lang="en")
-        cls.find = go(BODY_FIND, width=420, ua=P.WEB_UA, lang="en")
         cls.coll = go(BODY_COLL, width=420, ua=P.WEB_UA, lang="en")
         cls.fr = go(BODY_FR, width=420, ua=P.WEB_UA, lang="fr")
         EMPTY["on"] = True
@@ -251,7 +265,7 @@ class TidalHomePage(unittest.TestCase):
         cls.httpd.shutdown()
 
     def test_no_script_error(self):
-        for r in (self.home, self.search, self.find, self.coll, self.fr, self.empty):
+        for r in (self.home, self.search, self.coll, self.fr, self.empty):
             self.assertNotIn("error", r)
 
     def test_home_pills_and_shelves_in_tidals_order(self):
@@ -294,20 +308,30 @@ class TidalHomePage(unittest.TestCase):
         self.assertEqual(calls.count("/api/tidal/shelves/picks"), 1)
         self.assertNotIn("/api/tidal/home", calls)             # the old gathering of the favourites is not started by the home
 
-    def test_search_home_chips_and_browse(self):
+    def test_search_stays_in_the_tab_with_home_chips_and_landing_pages(self):
         o = self.search
-        self.assertEqual(o["ph"], "Search Tidal")
+        self.assertEqual((o["hash"], o["title"], o["ph"]), ("#/tidal/search", "Search Tidal", "Search Tidal"))
         self.assertEqual(o["secs"], ["Genres", "Moods", "Decades", "Browse"])
         self.assertEqual(o["genres"], ["Hip-Hop|#/tidal/browse/genre_hip_hop", "Jazz|#/tidal/browse/genre_jazz"])
         self.assertEqual(o["allLinks"], ["See all", "See all", "See all"])
         self.assertEqual(o["browse"], ["New releases|#/tidal/browse/explore_new_music", "Top|#/tidal/browse/explore_top_music", "Hi-Res|#/tidal/browse/hires"])
         self.assertTrue(o["fits"])
-        self.assertEqual((o["landHash"], o["landTitle"], o["landHeads"]), ("#/tidal/browse/genre_hip_hop", "Hip-Hop", ["Playlists", "Top Artists"]))
+        self.assertEqual(o["heads"], ["Albums on Tidal", "Artists on Tidal", "Tracks on Tidal", "Playlists on Tidal"])
+        self.assertEqual((o["landTitle"], o["landHeads"]), ("Hip-Hop", ["Playlists", "Top Artists"]))
+        self.assertEqual((o["backHash"], o["kept"]), ("#/tidal/search", "sung"))       # back from a landing page: the typed text is still there
+        self.assertGreater(o["keptHeads"], 0)
+        self.assertEqual(o["landHash"], "#/tidal/browse/genre_hip_hop")
         self.assertEqual(o["tiles"], ["1950s|#/tidal/browse/m_1950s", "1960s|#/tidal/browse/m_1960s"])
         self.assertEqual((o["hiresTitle"], o["hiresEmpty"]), ("Hi-Res", "Nothing to show here."))
 
-    def test_tidal_search_results_order(self):
-        self.assertEqual(self.find["heads"], ["Albums on Tidal", "Artists on Tidal", "Tracks on Tidal", "Playlists on Tidal"])
+    def test_general_search_chip_links_to_the_tab_search(self):
+        o = self.search
+        self.assertEqual(o["chipEmpty"], "#/tidal/search")
+        self.assertEqual(o["gHash"], "#/search")
+        self.assertEqual(o["gGroups"], ["Tidal"])
+        self.assertEqual((o["gLink"], o["gLinkText"], o["gNoChips"]), ("#/tidal/search/sung", "Open Tidal search", True))
+        self.assertEqual((o["carriedHash"], o["carried"]), ("#/tidal/search/sung", "sung"))
+        self.assertEqual(o["carriedHeads"], ["Albums on Tidal", "Artists on Tidal", "Tracks on Tidal", "Playlists on Tidal"])
 
     def test_collection_root_sub_pages_and_recent(self):
         o = self.coll
@@ -324,9 +348,10 @@ class TidalHomePage(unittest.TestCase):
         self.assertEqual(o["pills"], ["Pour vous", "Sélection de l’équipe"])
         self.assertEqual(o["kindLabels"], ["Artiste", "Mix", "Playlist", "Album"])
         self.assertEqual(o["seeAll"], "Voir tout")
-        self.assertEqual(o["ph"], "Rechercher sur Tidal")
+        self.assertEqual((o["ph"], o["tsTitle"]), ("Rechercher sur Tidal", "Rechercher sur Tidal"))
         self.assertEqual(o["secs"], ["Genres", "Ambiances", "Décennies", "Parcourir"])
         self.assertEqual(o["browse"], ["Nouveautés", "Top", "Hi-Res"])
+        self.assertEqual(o["link"], "Ouvrir la recherche Tidal")
         self.assertEqual(o["coll"][0], "Collection")
         self.assertEqual(o["coll"][1][:3], ["Mixes et radios", "Playlists", "Albums"])
 

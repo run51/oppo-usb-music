@@ -11,6 +11,11 @@
   top, Hi-Res); a chip opens that genre, mood or decade as a page of shelves. Search results read Albums, Artists, Tracks, Playlists.
 - **Tidal Collection.** The favourites are now the *Collection*: Mixes & Radio, Playlists, Albums, Tracks, Artists and Recent activity, each with its count.
   The new releases of your artists (one request per artist) are only gathered when you open that page.
+- **Each service has its own search inside its tab.** The Tidal tab's search button opens *Search Tidal* (genre, mood and decade chips, browse rows, then
+  the results Albums, Artists, Tracks, Playlists as you type); landing pages and *See all* stay in the tab and going back keeps what you typed. The Qobuz tab's
+  search page was already its own; its empty state now offers your favourites and purchases. In the general search, the Tidal and Qobuz filters show that
+  service's results grouped, with an *Open Tidal search* / *Open Qobuz search* link carrying your text (with nothing typed, choosing the filter opens the
+  service's search page directly). The artist link under a Tidal or Qobuz track now searches inside that service.
 - Test fix: the Tidal texts test accepts the one text that names both services on purpose (the shared track cache).
 
 ## 1.0.37 — Unreleased

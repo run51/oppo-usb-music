@@ -182,6 +182,18 @@ BODY_SEARCH = r"""
       if (chip) { chip.click(); await wait(800); }
       out.onlyGroups = qa('.group-h').map(function (n) { return n.textContent; });
       out.onlyCards = qa('#main a.acard[href^="#/qobuz/album/"]').length;
+      out.link = (q('.svc-link a') || {}).hash; out.linkText = text('.svc-link a');
+      out.order = qa('#main .sec .sec-h h2').map(function (n) { return n.textContent; });
+      q('.svc-link a').click(); await wait(900);
+      out.inTab = location.hash; out.tabTitle = text('#main h1'); out.carried = q('#qb-q').value;
+      location.hash = '#/qobuz'; await wait(900);
+      qa('#main .hello-row .icon-btn')[0].click(); await wait(700);
+      var qi = q('#qb-q'); qi.value = ''; qi.dispatchEvent(new Event('input', { bubbles: true })); await wait(700);
+      out.headerBtn = location.hash; out.emptyLinks = qa('#main .td-lrow').map(function (n) { return n.getAttribute('href'); });
+      location.hash = '#/search'; await wait(500);
+      var gq = q('#q'); gq.value = ''; gq.dispatchEvent(new Event('input')); await wait(400);
+      qa('.chips-row button').filter(function (b) { return b.textContent.trim() === 'Qobuz'; })[0].click(); await wait(700);
+      out.emptyChip = location.hash;
 """
 
 BODY_MENUS = r"""
@@ -568,8 +580,14 @@ class QobuzPage(unittest.TestCase):
         self.assertIn("Qobuz", o["hint"])
         self.assertIn("Qobuz", o["groups"])
         self.assertGreaterEqual(o["qbCards"], 1)
-        self.assertEqual(o["onlyGroups"], [])
+        self.assertEqual(o["onlyGroups"], ["Qobuz"])
         self.assertGreaterEqual(o["onlyCards"], 1)
+        self.assertEqual((o["link"], o["linkText"]), ("#/qobuz/search/quiet", "Open Qobuz search"))
+        self.assertEqual(o["order"][:3], ["Albums", "Artists", "Tracks"])
+        self.assertEqual((o["inTab"], o["tabTitle"], o["carried"]), ("#/qobuz/search/quiet", "Search Qobuz", "quiet"))
+        self.assertEqual(o["headerBtn"], "#/qobuz/search")
+        self.assertEqual(o["emptyLinks"], ["#/qobuz/favorites/albums", "#/qobuz/purchases/albums"])
+        self.assertEqual(o["emptyChip"], "#/qobuz/search")
 
     def test_track_and_album_menus(self):
         o = self.menus

@@ -2024,13 +2024,13 @@ details.su-dbg summary,
     td_v_foryou: 'For you', td_v_picks: 'Staff picks', td_see_all: 'See all', td_collection: 'Collection', td_k_mixes_radio: 'Mixes & Radio', td_k_recent: 'Recent activity',
     td_recent_text: 'What you listened to lately.', td_home_empty: 'Tidal has nothing to suggest right now.', td_search_ph: 'Search Tidal',
     td_genres: 'Genres', td_moods: 'Moods', td_decades: 'Decades', td_browse: 'Browse', td_b_new: 'New releases', td_b_top: 'Top', td_b_hires: 'Hi-Res', td_b_atmos: 'Dolby Atmos',
-    td_lb_artist: 'Artist', td_lb_mix: 'Mix', td_lb_playlist: 'Playlist', td_lb_album: 'Album', td_lb_track: 'Track', td_page_none: 'Nothing to show here.'
+    td_open_search: 'Open Tidal search', qb_open_search: 'Open Qobuz search', td_lb_artist: 'Artist', td_lb_mix: 'Mix', td_lb_playlist: 'Playlist', td_lb_album: 'Album', td_lb_track: 'Track', td_page_none: 'Nothing to show here.'
   });
   Object.assign(I18N.fr, {
     td_v_foryou: 'Pour vous', td_v_picks: 'Sélection de l’équipe', td_see_all: 'Voir tout', td_collection: 'Collection', td_k_mixes_radio: 'Mixes et radios', td_k_recent: 'Activité récente',
     td_recent_text: 'Ce que vous avez écouté dernièrement.', td_home_empty: 'Tidal n’a rien à proposer pour le moment.', td_search_ph: 'Rechercher sur Tidal',
     td_genres: 'Genres', td_moods: 'Ambiances', td_decades: 'Décennies', td_browse: 'Parcourir', td_b_new: 'Nouveautés', td_b_top: 'Top', td_b_hires: 'Hi-Res', td_b_atmos: 'Dolby Atmos',
-    td_lb_artist: 'Artiste', td_lb_mix: 'Mix', td_lb_playlist: 'Playlist', td_lb_album: 'Album', td_lb_track: 'Titre', td_page_none: 'Rien à afficher ici.'
+    td_open_search: 'Ouvrir la recherche Tidal', qb_open_search: 'Ouvrir la recherche Qobuz', td_lb_artist: 'Artiste', td_lb_mix: 'Mix', td_lb_playlist: 'Playlist', td_lb_album: 'Album', td_lb_track: 'Titre', td_page_none: 'Rien à afficher ici.'
   });
 
   // Strings of the 0.10.0 page (Tidal, device card)
@@ -4292,7 +4292,6 @@ details.su-dbg summary,
     main.append(el('h1', { 'class': 'page-h display', text: t('nav_search') }), el('label', { 'class': 'searchbox' }, [svgIcon('search'), input, clear]), filters, res);
     function drawFilters() {
       filters.hidden = !tidalOn() && !qobuzOn();
-      input.placeholder = t(SEARCH_SRC === 'tidal' && tidalOn() ? 'td_search_ph' : 'search_ph');
       var chips = [['all', 'sf_all'], ['lib', 'sf_library']];
       if (tidalOn()) chips.push(['tidal', 'sf_tidal']);
       if (qobuzOn()) chips.push(['qobuz', 'sf_qobuz']);
@@ -4300,6 +4299,7 @@ details.su-dbg summary,
         return tchip(t(f[1]), SEARCH_SRC === f[0], function () {
           SEARCH_SRC = f[0];
           try { localStorage.setItem('oppoMusic.searchSrc', f[0]); } catch (e) { /* not remembered */ }
+          if ((f[0] === 'tidal' || f[0] === 'qobuz') && nameKey(QUERY.trim()).length < 2) { location.hash = '#/' + f[0] + '/search'; return; }     // nothing typed: the service's own search
           drawFilters(); render();
         });
       }));
@@ -4311,13 +4311,17 @@ details.su-dbg summary,
       res.textContent = '';
       var q = QUERY.trim(), k = nameKey(q), td = tidalOn(), qb = qobuzOn();
       var src = (SEARCH_SRC === 'tidal' && !td) || (SEARCH_SRC === 'qobuz' && !qb) || (!td && !qb) ? (td || qb ? 'all' : 'lib') : SEARCH_SRC;
-      if (k.length < 2 && td && src === 'tidal') { tidalBrowseHome(res); return; }
+      function svcLink(svc) {
+        return el('div', { 'class': 'svc-link', style: 'margin-top:16px' }, [el('a', { 'class': 'btn', href: '#/' + svc + '/search' + (q ? '/' + encodeURIComponent(q) : ''), 'data-svc': svc, text: t(svc === 'tidal' ? 'td_open_search' : 'qb_open_search') })]);
+      }
+      if (k.length < 2 && (src === 'tidal' || src === 'qobuz')) { res.appendChild(svcLink(src)); return; }
       if (k.length < 2) { res.appendChild(el('p', { 'class': 'note', style: 'margin-top:18px', text: t(td && qb ? 'search_hint_both' : td ? 'search_hint_tidal' : qb ? 'search_hint_qobuz' : 'search_hint', nf(trackCount())) })); return; }
       var bestBox = el('div'), libBox = el('div'), tidalBox = el('div'), qobuzBox = el('div');
+      if (src === 'tidal' || src === 'qobuz') res.appendChild(svcLink(src));
       res.append(bestBox, libBox, tidalBox, qobuzBox);
       if (src === 'all' || src === 'lib') searchLibrary(q, k, libBox, bestBox, src === 'all');
-      if (td && (src === 'all' || src === 'tidal')) tidalSearch(q, tidalBox, bestBox, src === 'all');
-      if (qb && (src === 'all' || src === 'qobuz')) qobuzSearch(q, qobuzBox, src === 'all');
+      if (td && (src === 'all' || src === 'tidal')) tidalSearch(q, tidalBox, bestBox, true);
+      if (qb && (src === 'all' || src === 'qobuz')) qobuzSearch(q, qobuzBox, true);
     }
     render();
     if (!QUERY) setTimeout(function () { input.focus(); }, 50);
@@ -8289,6 +8293,7 @@ details.su-dbg summary,
     var what = h[1] || '', id = decodeURIComponent(h[2] || '');
     if (!what || what === 'picks') return viewTidalHome(main, what);
     if (what === 'favorites') return h[2] ? viewTidalFavorites(main, h[2]) : viewTidalCollection(main);
+    if (what === 'search') return viewTidalSearch(main, id);
     if (what === 'more' && /^m[0-9a-f]{12}$/.test(id)) return viewTidalMore(main, id);
     if (what === 'browse' && /^[A-Za-z0-9_-]{1,80}$/.test(id)) return viewTidalBrowse(main, id);
     if (what === 'new') return viewTidalNew(main);
@@ -8403,10 +8408,7 @@ details.su-dbg summary,
     setTitle('Tidal');
     ambient();
     var paste = headerBtn('link', t('td_paste'), tidalPasteFromClipboard);
-    var search = headerBtn('search', t('nav_search'), function () {
-      SEARCH_SRC = 'tidal'; try { localStorage.setItem('oppoMusic.searchSrc', 'tidal'); } catch (e) { /* not remembered */ }
-      location.hash = '#/search';
-    });
+    var search = headerBtn('search', t('nav_search'), function () { location.hash = '#/tidal/search'; });
     var heart = headerBtn('heart', t('td_collection'), function () { location.hash = '#/tidal/favorites'; });
     main.appendChild(el('div', { 'class': 'hello-row' }, [el('h1', { 'class': 'page-h display', text: 'Tidal' }), el('div', { style: 'display:flex;gap:8px' }, [paste, search, heart])]));
     if (tidalGate(main)) { paste.remove(); search.remove(); heart.remove(); return; }
@@ -8420,6 +8422,31 @@ details.su-dbg summary,
     tload(body, 'tidal/shelves/' + (view || 'foryou') + '?lang=' + LANG, function (d) {
       if (!thDrawShelves(body, d.shelves)) body.appendChild(el('p', { 'class': 'note', style: 'margin-top:18px', text: t('td_home_empty') }));
     }, 20 * 60000, 'home');
+  }
+  // The Tidal tab's own search: the search home (chips, browse) while the field is empty, the results when typing
+  var TD_QUERY = '';
+  function viewTidalSearch(main, carried) {
+    setTitle(t('td_search_ph')); ambient();
+    if (carried) TD_QUERY = carried;
+    var input = el('input', { id: 'td-q', type: 'search', placeholder: t('td_search_ph'), autocomplete: 'off', 'aria-label': t('nav_search') });
+    var res = el('div');
+    main.append(el('div', { 'class': 'hello-row' }, [el('h1', { 'class': 'page-h display', text: t('td_search_ph') })]), el('label', { 'class': 'searchbox' }, [svgIcon('search'), input]), res);
+    if (tidalGate(main)) return;
+    var timer, at = VIEW_N, last = null;
+    input.value = TD_QUERY;
+    function run() {
+      var q = input.value.trim();
+      TD_QUERY = input.value;
+      if (q === last) return;
+      last = q;
+      res.textContent = '';
+      if (q.length < 2) { last = ''; tidalBrowseHome(res); return; }
+      var best = el('div'), box = el('div');
+      res.append(best, box);
+      tidalSearch(q, box, best, false, function () { return VIEW_N === at && input.value.trim() === q; });
+    }
+    input.addEventListener('input', function () { clearTimeout(timer); timer = setTimeout(run, 300); });
+    run();
   }
   // "See all" of a shelf: #/tidal/more/<token>, pages of 30
   function viewTidalMore(main, token) {
@@ -8805,7 +8832,8 @@ details.su-dbg summary,
   // ---- search on Tidal (part of the search view: filters All / My library / Tidal)
   var SEARCH_SRC = 'all', tsTimer = null;
   try { SEARCH_SRC = localStorage.getItem('oppoMusic.searchSrc') || 'all'; } catch (e) { /* default */ }
-  function tidalSearch(q, box, bestBox, grouped) {
+  function tidalSearch(q, box, bestBox, grouped, live) {
+    live = live || function () { return QUERY.trim() === q; };
     clearTimeout(tsTimer);
     var path = 'tidal/search?q=' + encodeURIComponent(q), hit = tcached(path);
     if (grouped) box.appendChild(el('div', { 'class': 'group-h', text: 'Tidal' }));
@@ -8848,7 +8876,7 @@ details.su-dbg summary,
     if (hit) return draw(hit);
     // one request once the typing stops (and kept a few minutes)
     tsTimer = setTimeout(function () {
-      tget(path).then(function (r) { if (QUERY.trim() === q && document.body.contains(box)) draw(r); })
+      tget(path).then(function (r) { if (live() && document.body.contains(box)) draw(r); })
         .catch(function (e) { if (document.body.contains(box)) hold.textContent = errText(e); });
     }, 450);
   }
@@ -8886,7 +8914,7 @@ details.su-dbg summary,
     if (NP.subKey !== subKey) {
       NP.subKey = subKey; NP.sub.textContent = '';
       if (artist) NP.sub.appendChild(artistId ? el('a', { href: '#/' + svc + '/artist/' + artistId, text: artist })
-        : el('a', { href: '#/search', text: artist, onclick: function () { QUERY = artist; SEARCH_SRC = svc; } }));
+        : el('a', { href: '#/' + svc + '/search/' + encodeURIComponent(artist), text: artist }));
       if (artist && album) NP.sub.appendChild(document.createTextNode(' — '));
       if (album) NP.sub.appendChild(albumId ? el('a', { href: '#/' + svc + '/album/' + encodeURIComponent(albumId), style: 'color:inherit;font-weight:inherit', text: album }) : document.createTextNode(album));
     }
@@ -9276,7 +9304,7 @@ details.su-dbg summary,
     qbFavLoad();
     if (!what || what === 'picks' || what === 'foryou') return viewQobuzHome(main, what);
     if (what === 'more' && id) return viewQobuzMore(main, id, decodeURIComponent(h[3] || ''));
-    if (what === 'search') return viewQobuzSearch(main);
+    if (what === 'search') return viewQobuzSearch(main, id);
     if (what === 'favorites' || what === 'purchases') return viewQobuzLists(main, what, id);
     var ok = { album: /^[A-Za-z0-9_-]{1,40}$/, artist: /^\d+$/, playlist: /^\d+$/ }[what];
     if (!ok || !ok.test(id)) { ambient(); return main.appendChild(el('div', { 'class': 'empty', text: t('no_result') })); }
@@ -9446,7 +9474,8 @@ details.su-dbg summary,
       markCurrent();
     }).catch(function () { hold.textContent = t('no_result'); });
   }
-  function viewQobuzSearch(main) {
+  function viewQobuzSearch(main, carried) {
+    if (carried) QB_QUERY = carried;
     setTitle(t('nav_search')); ambient();
     var input = el('input', { id: 'qb-q', type: 'search', placeholder: t('qb_search_ph'), autocomplete: 'off', 'aria-label': t('nav_search') });
     var res = el('div');
@@ -9466,7 +9495,14 @@ details.su-dbg summary,
     function run() {
       var q = input.value.trim();
       QB_QUERY = input.value;
-      if (q.length < 2) { res.textContent = ''; res.appendChild(el('p', { 'class': 'note', style: 'margin-top:18px', text: t('qb_search_hint') })); return; }
+      if (q.length < 2) {
+        res.textContent = ''; last = '';
+        res.appendChild(el('p', { 'class': 'note', style: 'margin-top:18px', text: t('qb_search_hint') }));
+        res.appendChild(el('div', { 'class': 'td-list', 'data-sec': 'qb-links' }, [['favorites', 'qb_favorites', 'heart'], ['purchases', 'qb_purchases', 'library']].map(function (r) {
+          return el('a', { 'class': 'td-lrow', href: '#/qobuz/' + r[0] + '/albums' }, [svgIcon(r[2]), el('span', { 'class': 'grow', text: t(r[1]) }), el('span', { 'class': 'go', text: '›' })]);
+        })));
+        return;
+      }
       if (q === last) return;
       last = q;
       res.textContent = ''; res.appendChild(el('div', { 'class': 'empty', text: t('loading') }));
