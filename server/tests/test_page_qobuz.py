@@ -529,7 +529,7 @@ class QobuzPage(unittest.TestCase):
         self.assertEqual((o["artistName"], o["artistTop"], o["similar"]), ("The Quiet Meridian", 1, 1))
         self.assertEqual((o["favPills"], o["favAlbums"], o["favHires"]), (["Albums", "Tracks", "Artists"], 2, 1))
         self.assertEqual((o["buyPills"], o["buyAlbums"]), (["Albums", "Tracks"], 1))
-        self.assertEqual(o["searchSecs"], ["Albums", "Tracks", "Artists"])
+        self.assertEqual(o["searchSecs"], ["Albums", "Artists", "Tracks"])
         self.assertTrue(o["badId"])
         self.assertIn("Test Listener", o["connectedSettings"])
 
