@@ -92,6 +92,10 @@ try:                                     # Qobuz browsing (foundation, off by de
     import qobuz
 except ImportError:                      # pragma: no cover
     qobuz = None
+try:                                     # Tidal's home / explore / landing pages, next to server.py
+    import tidalhome
+except ImportError:                      # pragma: no cover
+    tidalhome = None
 MUSIC_ROOT = os.path.abspath(ENV("MUSIC_ROOT", "/music"))
 PORT = int(ENV("PORT", "8098"))
 DATA_DIR = ENV("DATA_DIR", "/data")
@@ -12026,7 +12030,9 @@ class TidalCatalog:
         self.formats = None
         self.album_covers, self.mix_images = {}, {}      # album id -> cover image id; mix id -> its image URLs
         self.seen = {}                  # track id -> track_json of the tracks shown (a queue of track ids needs no request)
+        self.pages = tidalhome.TidalHome(self, log) if tidalhome else None      # home feed, explore, landing pages (tidalhome.py)
         account.on_change.append(self.clear)
+        account.on_change.append(lambda: self.pages and self.pages.more_paths.clear())
 
     # -- caches
 
@@ -12199,6 +12205,10 @@ class TidalCatalog:
         out = dict(self.cached("home", self.HOME_TTL, self._home))
         out["newReleases"], out["newReleasesState"] = self.new_releases()
         return out
+
+    def collection(self):
+        """The Collection page's data: the home answer without the new releases of the favourite artists (no gathering started)."""
+        return dict(self.cached("home", self.HOME_TTL, self._home))
 
     def _home(self):
         s, epoch = self.account.get(), self.epoch("fav-ids:albums")
@@ -21017,6 +21027,20 @@ a{color:#9db4f5}main{max-width:30em;padding:24px}</style></head><body><main><h2>
                 return self.send_json({"tracks": []})
             if what == "home":
                 return self.send_json(TIDAL_CATALOG.home())
+            if what == "collection":
+                return self.send_json(TIDAL_CATALOG.collection())
+            if TIDAL_CATALOG.pages and what in ("shelves", "explore", "page", "more", "recent"):
+                pg, lang = TIDAL_CATALOG.pages, "fr" if arg("lang") == "fr" else "en"
+                if what == "shelves" and ident:             # /api/tidal/shelves/<foryou|picks>?lang=fr
+                    return self.send_json(pg.shelves(ident, lang))
+                if what == "explore":
+                    return self.send_json(pg.explore(lang))
+                if what == "recent":
+                    return self.send_json(pg.recent(lang))
+                if what == "page":                          # /api/tidal/page?path=pages/<name>&lang
+                    return self.send_json(pg.page(arg("path"), lang))
+                if what == "more" and ident:                # /api/tidal/more/<token>?offset&limit&lang
+                    return self.send_json(pg.more(ident, number("offset", 0), number("limit", 30), lang))
             if what == "favorites":
                 return self.send_json(TIDAL_CATALOG.favorites(arg("kind", "albums"), number("offset", 0), number("limit", 50)))
             if what in ("album", "artist", "playlist", "mix", "track") and ident:

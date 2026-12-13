@@ -25,6 +25,8 @@ class TidalTexts(unittest.TestCase):
         self.assertGreater(len(keys), 30)
         for k in sorted(keys):
             self.assertFalse(k.startswith(("qb_", "s_qb_", "err_qobuz_")), "Qobuz key used by Tidal: " + k)
+            if k == "s_cache_ptr":          # the one text that names both services on purpose: the track cache is shared
+                continue
             for v in all_texts.get(k, []):
                 self.assertNotRegex(v, r"(?i)qobuz", "%s: %s" % (k, v))
 

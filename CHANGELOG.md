@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.0.38 — Unreleased
+
+- **A richer Tidal home.** The Tidal tab now opens on two views under its title: *For you* (the shelves of Tidal's own home: shortcuts, Essentials,
+  recently played, your mixes and daily discovery, your listening history recaps, forgotten favourites, suggested new albums and tracks, user playlists,
+  genre shelves, personal radios, your favourite artists...) and *Staff picks* (the editorial home). Each shelf is shown as Tidal sends it, in its order;
+  a shelf Tidal refuses or leaves empty is simply not shown, and every shelf that has more has a *See all* page. A view costs one request to Tidal and
+  is kept 6 hours. Titles are asked in French when the page is in French (and translated when Tidal answers in English).
+- **Tidal search home.** In Search, the Tidal filter now opens on genres, moods and decades (chips with *See all*) and the ways to browse (new releases,
+  top, Hi-Res); a chip opens that genre, mood or decade as a page of shelves. Search results read Albums, Artists, Tracks, Playlists.
+- **Tidal Collection.** The favourites are now the *Collection*: Mixes & Radio, Playlists, Albums, Tracks, Artists and Recent activity, each with its count.
+  The new releases of your artists (one request per artist) are only gathered when you open that page.
+- Test fix: the Tidal texts test accepts the one text that names both services on purpose (the shared track cache).
+
 ## 1.0.37 — Unreleased
 
 - **Qobuz search: artists before tracks.** The results now read Albums, Artists, Tracks, Playlists (the artists were far down, after a long track list), in the Qobuz tab's search and in the main search.
