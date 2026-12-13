@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.0.36 — Unreleased
+## 1.0.36 — 2026-12-13
 
 - **Settings: section titles are readable again.** In Settings (Services, Players, Library, Sound, Radio, Remote, General...)
   the titles ("Tidal", "Qobuz", "Compte Qobuz", "Cache des morceaux"...) were smaller and lighter than the field labels
