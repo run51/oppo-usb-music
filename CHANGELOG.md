@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.36 — Unreleased
+
+- **Settings: section titles are readable again.** In Settings (Services, Players, Library, Sound, Radio, Remote, General...)
+  the titles ("Tidal", "Qobuz", "Compte Qobuz", "Cache des morceaux"...) were smaller and lighter than the field labels
+  under them, so the sections were hard to find. Titles are now 17.5 px, semi-bold, full colour, with a thin line above;
+  field labels are a little smaller and softer, and help text is muted. Styling only; no text or behaviour changed.
+
 ## 1.0.35 — 2026-12-13
 
 - **USB DAC firmware update notice.** Settings > General > Updates now shows the USB DAC's firmware when the DAC runs this

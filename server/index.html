@@ -1575,6 +1575,16 @@ details.su-dbg summary,
 .fchip[aria-pressed="true"], .seg button[aria-pressed="true"] { background: var(--text); color: var(--ink); border-color: var(--text); }
 .searchbox { border-radius: 18px; background: var(--tint-2); -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px); }
 .pill, .fchip, .seg { -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); }
+/* settings hierarchy: section titles clearly above the field labels (the labels were bigger and bolder than the titles) */
+.settings h2, .sgroup > h3 { font: 650 17.5px/1.3 var(--font-display); letter-spacing: -.005em; text-transform: none; color: var(--text); margin: 34px 0 12px; padding-top: 18px; border-top: 1px solid var(--line); }
+.sgroup > h3 { margin: 0 0 12px 4px; padding-top: 0; border-top: 0; }
+.set-pane .settings > h2:first-child, .set-pane .settings > .sgroup:first-child, .set-pane .settings > .welcome:first-child { margin-top: 20px; }
+.settings > h2:first-child, .settings > .welcome + h2 { border-top: 0; padding-top: 0; }
+.settings .adv summary { font: 600 14.5px/1.3 var(--font-display); letter-spacing: 0; text-transform: none; color: var(--text); margin-bottom: 14px; }
+.field label { font-size: 14.5px; font-weight: 550; line-height: 1.3; color: color-mix(in srgb, var(--text) 88%, transparent); margin-bottom: 7px; }
+.settings .help { font-size: 12.5px; line-height: 1.45; color: var(--muted); }
+.settings .fb-h { font-size: 15.5px; font-weight: 650; color: var(--text); margin-bottom: 6px; }
+.settings .cb-h { margin-top: 24px; }
 </style>
 </head>
 <body>
@@ -7694,7 +7704,7 @@ details.su-dbg summary,
       var timer = null;
       function draw(r) {
         cbBox.textContent = '';
-        cbBox.appendChild(el('div', { style: 'font-weight:600;margin-bottom:4px', text: t('cb_title') }));
+        cbBox.appendChild(el('div', { 'class': 'fb-h cb-h', text: t('cb_title') }));
         if (r.running) {
           cbBox.appendChild(el('div', { 'class': 'help', text: t('cb_running', r.done, r.total) }));
           clearTimeout(timer); timer = setTimeout(function () { if (document.body.contains(cbBox)) api('covers/batch').then(draw); }, 2000);
