@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.0.37 — Unreleased
+
+- **A richer Qobuz home.** The Qobuz tab now has three views under its title: *Home*, *Our picks* and *For you*.
+  Home: new releases, Qobuz playlists (with their tag), ideal discography, playlists by category (tiles), new releases
+  from the artists you follow, and artists to follow (with a Follow button that adds them to your Qobuz favourites).
+  Our picks: album of the week, Qobuzissimes, press awards, most streamed. For you: similar to one of your artists, and
+  albums of another. Every shelf has a "See all" page. A shelf Qobuz refuses or leaves empty is simply not shown; Qobuz
+  offers no weekly mix to third-party apps, so there is none. The editorial shelves come from one request.
+- Fix: the "Album of the week" shelf was silently missing (Qobuz refuses that type on the old call); it now uses its own list.
+- Artist pictures of Qobuz now show (round cards, similar artists).
+
 ## 1.0.36 — 2026-12-13
 
 - **Settings: section titles are readable again.** In Settings (Services, Players, Library, Sound, Radio, Remote, General...)

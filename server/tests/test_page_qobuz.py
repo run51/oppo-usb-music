@@ -27,6 +27,22 @@ DETAIL = dict(ALB, cover600=COVER, label="Blue Door", genre="Jazz", upc="0123456
                       "available": True, "preview": True, "explicit": False, "credits": []}])
 TRACK = {"id": 1001, "title": "Opening", "artist": "The Quiet Meridian", "album": "Harbour Lights", "albumId": "abc123", "duration": 200, "quality": "hires", "cover": COVER}
 PNG = bytes.fromhex("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360f8cfc0f01f0005000201a5f645a60000000049454e44ae426082")
+PLAYLIST = {"id": "777", "title": "Christmas Jazz", "tracks": 105, "duration": 23584, "cover": COVER, "creator": "Qobuz", "tags": [{"slug": "advent", "name": "Christmas"}]}
+ARTIST1 = {"id": 10118, "name": "Herbie Hancock", "picture": None, "albums": 1327}
+ARTIST2 = {"id": 6251, "name": "Chick Corea", "picture": COVER, "albums": 1}
+REL = dict(ALB, id="rel1", title="Fresh Release", date="2026-12-11")
+SHELVES = {
+    "home": [{"key": "new", "kind": "albums", "more": "new", "items": [ALB, CD, MP]},
+             {"key": "playlists", "kind": "playlists", "more": "playlists", "items": [PLAYLIST]},
+             {"key": "ideal", "kind": "albums", "more": "ideal", "items": [CD]},
+             {"key": "tags", "kind": "tags", "items": [{"slug": "advent", "name": "Christmas"}, {"slug": "jazz", "name": "Jazz"}]}],
+    "releases": [{"key": "releases", "kind": "albums", "items": [REL]}],
+    "follow": [{"key": "follow", "kind": "artists", "items": [ARTIST1, ARTIST2]}],
+    "picks": [{"key": "aotw", "kind": "feature", "more": "aotw", "items": [dict(ALB, awards=["Album of the week"]), CD]},
+              {"key": "qobuzissims", "kind": "albums", "more": "qobuzissims", "items": [CD]},
+              {"key": "top", "kind": "albums", "more": "top", "items": [MP]}],
+    "foryou": [{"key": "similar", "kind": "artists", "more": "similar:10118", "seed": {"id": 10118, "name": "Herbie Hancock", "picture": None}, "items": [ARTIST2]},
+               {"key": "because", "kind": "albums", "seed": {"id": 6251, "name": "Chick Corea", "picture": None}, "items": [CD]}]}
 ST = {"connected": False}
 CALLS = []
 PLAYS = []
@@ -42,6 +58,16 @@ def answer(path, query):
         return 401, {"error": "qobuz_not_connected"}
     if path == "/api/qobuz/home":
         return {"rows": [{"key": "album-of-the-week", "items": [ALB]}, {"key": "qobuzissims", "items": [CD]}, {"key": "new-releases", "items": [MP, ALB]}]}
+    if path.startswith("/api/qobuz/shelves/"):
+        return {"shelves": SHELVES[path.rsplit("/", 1)[1]]}
+    if path.startswith("/api/qobuz/more/"):
+        key = urllib.parse.unquote(path.rsplit("/", 1)[1])
+        off = int((urllib.parse.parse_qs(query).get("offset") or ["0"])[0])
+        if key == "playlists":
+            return {"kind": "playlists", "items": [PLAYLIST], "total": 1}
+        if key.startswith("similar:"):
+            return {"kind": "artists", "items": [ARTIST1, ARTIST2], "total": 2}
+        return {"kind": "albums", "items": [ALB, CD, MP][off:off + 2], "total": 3}
     if path == "/api/qobuz/search":
         return {"albums": [ALB], "tracks": [TRACK], "artists": [{"id": 42, "name": "The Quiet Meridian", "picture": None}], "playlists": []}
     if path == "/api/qobuz/album/abc123":
@@ -190,6 +216,7 @@ BODY_ON = r"""
       location.hash = '#/qobuz'; await wait(900);
       out.homeH1 = text('#main h1');
       out.rows = qa('#main .sec .sec-h h2').map(function (n) { return n.textContent; });
+      out.pills = qa('#main .pill').map(function (n) { return n.textContent; });
       out.cards = qa('#main .acard').length;
       out.badges = qa('#main .acard .badge').map(function (n) { return n.textContent; });
       out.cardHref = q('#main .acard').getAttribute('href');
@@ -221,6 +248,40 @@ BODY_ON = r"""
       out.badId = text('#main .empty');
       location.hash = '#/settings/qobuz'; await wait(800);
       out.connectedSettings = text('#s-qb-state');
+"""
+
+BODY_VIEWS = r"""
+      await wait(800);
+      var rows = function () { return qa('#main .sec .sec-h h2').map(function (n) { return n.textContent; }); };
+      location.hash = '#/qobuz'; await wait(1300);
+      out.home = rows();
+      out.tiles = qa('#main .qb-tile').map(function (n) { return n.textContent + '|' + n.getAttribute('href'); });
+      out.tag = text('#main .acard .qb-tag');
+      out.relBadge = text('[data-shelf="releases"] .rel');
+      out.followBtns = qa('[data-shelf="follow"] .qb-follow').map(function (b) { return b.textContent; });
+      out.roundPics = qa('[data-shelf="follow"] .pp').length;
+      out.seeAll = qa('#main .sec-h a.more').map(function (a) { return a.getAttribute('href'); });
+      out.fits = document.documentElement.scrollWidth <= window.innerWidth;
+      var fb = q('[data-shelf="follow"] .qb-follow'); fb.click(); await wait(600);
+      out.followedAfter = [fb.textContent, fb.getAttribute('aria-pressed')];
+      fb.click(); await wait(600);
+      out.followedBack = fb.textContent;
+      qa('#main .pill')[1].click(); await wait(1300);
+      out.picksHash = location.hash; out.picks = rows();
+      out.feature = text('#main .qb-feature h3'); out.featureChips = qa('#main .qb-feature .chip').map(function (n) { return n.textContent; });
+      out.featureBtn = text('#main .qb-feature .play-btn');
+      q('#main .qb-feature .play-btn').click(); await wait(300);
+      qa('#main .pill')[2].click(); await wait(1300);
+      out.foryouHash = location.hash; out.foryou = rows();
+      out.pillSel = qa('#main .pill').map(function (n) { return n.getAttribute('aria-selected'); });
+      location.hash = '#/qobuz/more/new'; await wait(900);
+      out.moreTitle = text('#main h1'); out.moreCards = qa('#main .acard').length; out.moreBtn = text('#main .more-row .btn');
+      q('#main .more-row .btn').click(); await wait(700);
+      out.moreCards2 = qa('#main .acard').length; out.moreBtn2 = !!q('#main .more-row .btn');
+      location.hash = '#/qobuz/more/playlists/advent'; await wait(900);
+      out.tagTitle = text('#main h1'); out.tagCards = qa('#main .acard').length;
+      location.hash = '#/qobuz/more/similar%3A10118'; await wait(900);
+      out.simCards = qa('#main .pcard').length;
 """
 
 BODY_RADIO = r"""
@@ -273,7 +334,12 @@ class QobuzPage(unittest.TestCase):
         del CALLS[:]
         cls.on = P.run(cls.httpd, BODY_ON, width=420, ua=P.WEB_UA, lang="en")
         cls.on_calls = list(CALLS)
-        cls.on_fr = P.run(cls.httpd, "await wait(800); location.hash = '#/qobuz'; await wait(900); out.rows = qa('#main .sec .sec-h h2').map(function (n) { return n.textContent; }); out.tab = text('#tabbar a[data-nav=\"qobuz\"]');", width=420, ua=P.WEB_UA, lang="fr")
+        del FAVS[:]
+        cls.views = P.run(cls.httpd, BODY_VIEWS, width=420, ua=P.WEB_UA, lang="en")
+        cls.view_favs = list(FAVS)
+        cls.view_calls = list(CALLS)
+        del CALLS[:]
+        cls.on_fr = P.run(cls.httpd, "await wait(800); location.hash = '#/qobuz'; await wait(1200); out.rows = qa('#main .sec .sec-h h2').map(function (n) { return n.textContent; }); out.tab = text('#tabbar a[data-nav=\"qobuz\"]');", width=420, ua=P.WEB_UA, lang="fr")
         del PLAYS[:]
         cls.radio = P.run(cls.httpd, BODY_RADIO, width=420, ua=P.WEB_UA, lang="en")
         cls.radio_plays = list(PLAYS)
@@ -301,7 +367,7 @@ class QobuzPage(unittest.TestCase):
         cls.httpd.shutdown()
 
     def test_no_script_error(self):
-        for r in (self.off, self.on, self.on_fr, self.radio, self.radio_fr, self.away):
+        for r in (self.off, self.on, self.views, self.on_fr, self.radio, self.radio_fr, self.away):
             self.assertNotIn("error", r)
 
     def test_no_tab_when_not_connected(self):
@@ -327,12 +393,36 @@ class QobuzPage(unittest.TestCase):
         o = self.on
         self.assertIn("qobuz", o["tabs"])
         self.assertTrue(o["sideFav"])
-        self.assertEqual(o["rows"], ["Album of the week", "Qobuzissime", "New releases"])
-        self.assertEqual(o["cards"], 4)
-        self.assertEqual(o["badges"], ["Hi-Res 24/96", "FLAC 16/44.1", "MP3", "Hi-Res 24/96"])
+        self.assertEqual(o["rows"], ["New releases", "Qobuz playlists", "Ideal discography", "Playlists by category", "New from your artists", "Artists to follow"])
+        self.assertEqual(o["pills"], ["Home", "Our picks", "For you"])
+        self.assertEqual(o["cards"], 6)
+        self.assertEqual(o["badges"], ["Hi-Res 24/96", "FLAC 16/44.1", "MP3", "FLAC 16/44.1", "Hi-Res 24/96"])
         self.assertEqual(o["cardHref"], "#/qobuz/album/abc123")
         self.assertEqual(o["coverSrc"], "api/qobuz/cover/abcdef1234567?s=320")
         self.assertTrue(o["fits"])
+
+    def test_views_shelves_follow_and_see_all(self):
+        o = self.views
+        self.assertEqual(o["home"][:4], ["New releases", "Qobuz playlists", "Ideal discography", "Playlists by category"])
+        self.assertEqual(o["tiles"], ["Christmas|#/qobuz/more/playlists/advent", "Jazz|#/qobuz/more/playlists/jazz"])
+        self.assertEqual(o["tag"], "Christmas")
+        self.assertEqual(o["relBadge"], "11 Dec")
+        self.assertEqual((o["followBtns"], o["roundPics"]), (["Follow", "Follow"], 2))
+        self.assertEqual(o["seeAll"], ["#/qobuz/more/new", "#/qobuz/more/playlists", "#/qobuz/more/ideal"])
+        self.assertTrue(o["fits"])
+        self.assertEqual(o["followedAfter"], ["Following", "true"])
+        self.assertEqual(o["followedBack"], "Follow")
+        self.assertEqual(self.view_favs[:2], [{"kind": "artist", "id": "10118", "on": True}, {"kind": "artist", "id": "10118", "on": False}])
+        self.assertEqual(o["picksHash"], "#/qobuz/picks")
+        self.assertEqual(o["picks"], ["Album of the week", "Qobuzissime", "Most streamed"] + o["picks"][3:])
+        self.assertEqual(o["feature"], "Harbour Lights")
+        self.assertIn("Album of the week", o["featureChips"])
+        self.assertIn("POST /api/qobuz/play " + json.dumps(["id", "kind", "start"]), self.view_calls)
+        self.assertEqual(o["foryouHash"], "#/qobuz/foryou")
+        self.assertEqual(o["foryou"], ["New from your artists", "Artists to follow", "Similar to Herbie Hancock", "Because you follow Chick Corea"])
+        self.assertEqual(o["pillSel"], ["false", "false", "true"])
+        self.assertEqual((o["moreTitle"], o["moreCards"], o["moreCards2"], o["moreBtn2"]), ("New releases", 2, 3, False))
+        self.assertEqual((o["tagTitle"], o["tagCards"], o["simCards"]), ("Christmas", 1, 2))
 
     def test_album_artist_lists_search(self):
         o = self.on
@@ -370,7 +460,7 @@ class QobuzPage(unittest.TestCase):
     def test_french(self):
         self.assertEqual(self.radio_fr["btn"], "Radio à partir de cet artiste")
         self.assertEqual(self.radio_fr["item"], "Radio à partir de ce titre")
-        self.assertEqual(self.on_fr["rows"], ["Album de la semaine", "Qobuzissime", "Nouveautés"])
+        self.assertEqual(self.on_fr["rows"], ["Nouveautés", "Playlists Qobuz", "Discothèque idéale", "Playlists par catégorie", "Vos sorties à ne pas manquer", "Artistes à suivre"])
         self.assertEqual(self.on_fr["tab"], "Qobuz")
 
     def test_now_playing_shows_covers_and_links(self):

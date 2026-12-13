@@ -20816,7 +20816,7 @@ class Handler(BaseHTTPRequestHandler):
             pass
 
     def qobuz_get(self, url, q):
-        """GET /api/qobuz/status, home, search?q, album|artist|playlist/<id>, favorites|purchases?kind, cover/<id>?s=N
+        """GET /api/qobuz/status, home, shelves/<part>, more/<key>, search?q, album|artist|playlist/<id>, favorites|purchases?kind, cover/<id>?s=N
         (read only; Qobuz is 'configured' when a token was accepted; never served on the remote listener)."""
         if qobuz is None:
             return self.send_json({"connected": False, "error": "qobuz_missing"} if url.path == "/api/qobuz/status"
@@ -20844,6 +20844,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_image(path, "public, max-age=2592000")
             if what == "home":
                 return self.send_json(QOBUZ_CATALOG.home())
+            if what == "shelves" and ident:             # /api/qobuz/shelves/<home|picks|releases|follow|foryou>?lang=fr
+                return self.send_json(QOBUZ_CATALOG.shelves(ident, arg("lang", "en")))
+            if what == "more" and ident:                # /api/qobuz/more/<shelf key>?offset&limit&tag&lang: one page of "Voir tout"
+                return self.send_json(QOBUZ_CATALOG.more(urllib.parse.unquote(ident), number("offset", 0), number("limit", 30), arg("tag") or None, arg("lang", "en")))
             if what == "favorite-ids":
                 return self.send_json({k: sorted(v) for k, v in QOBUZ_CATALOG.fav_ids().items()})
             if what == "search":

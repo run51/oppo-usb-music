@@ -73,11 +73,16 @@ def image_of(item, order=("large", "extralarge", "mega", "medium", "small", "thu
 COVER_DIRS = {}                     # cover id -> "xx/yy" folders seen in the answers (the proxy rebuilds the address)
 COVER_ID_RE = re.compile(r"^[0-9A-Za-z]{4,40}$")
 COVER_SIZES = (50, 230, 300, 600)   # the sizes static.qobuz.com serves (plus "org", never asked)
+ARTIST_ID_RE = re.compile(r"^ar([0-9a-f]{32})$")      # an artist picture's id for the proxy: "ar" + the hash of its file
+ARTIST_SIZES = (("small", 150), ("medium", 300), ("large", 600))
 
 
 def cover_path(url, size):
     """Our proxy's path of a Qobuz image: /api/qobuz/cover/<file name without extension>?s=<size> (the proxy rebuilds
     the URL; a Qobuz cover is https://static.qobuz.com/images/covers/<xx>/<yy>/<id>_<size>.jpg)."""
+    a = re.match(r"^https://static\.qobuz\.com/images/artists/covers/(?:small|medium|large)/([0-9a-f]{32})\.jpg$", url or "")
+    if a:                                            # an artist's picture: "ar<hash>"
+        return "/api/qobuz/cover/ar%s?s=%d" % (a.group(1), size)
     m = re.match(r"^https://static\.qobuz\.com/images/covers/([0-9a-z]{2}/[0-9a-z]{2})/([0-9A-Za-z]+)_[0-9]+\.jpg$", url or "")
     if not m:
         return None
@@ -89,12 +94,16 @@ def cover_path(url, size):
 
 def cover_url(cover_id, size):
     """static.qobuz.com address of a cover id at the nearest served size, or None when the id or the host is not ours."""
-    if not COVER_ID_RE.match(str(cover_id or "")):
+    if not COVER_ID_RE.match(str(cover_id or "")) and not ARTIST_ID_RE.match(str(cover_id or "")):
         return None
     try:
         size = int(size)
     except (TypeError, ValueError):
         return None
+    art = ARTIST_ID_RE.match(str(cover_id))
+    if art:
+        name = min(ARTIST_SIZES, key=lambda x: (abs(x[1] - size), x[1]))[0]
+        return "https://static.qobuz.com/images/artists/covers/%s/%s.jpg" % (name, art.group(1))
     size = min(COVER_SIZES, key=lambda n: (abs(n - size), n))
     folders = COVER_DIRS.get(cover_id) or "%s/%s" % (cover_id[-2:], cover_id[-4:-2])
     return "https://static.qobuz.com/images/covers/%s/%s_%d.jpg" % (folders.lower(), cover_id, size)
@@ -113,7 +122,8 @@ class QobuzCovers:
         url = cover_url(cover_id, size)
         if not url or not IMAGE_RE.match(url):
             return None
-        n = int(re.search(r"_([0-9]+)\.jpg$", url).group(1))
+        m = re.search(r"_([0-9]+)\.jpg$", url)
+        n = int(m.group(1)) if m else dict(ARTIST_SIZES)[url.rsplit("/", 2)[1]]
         path = os.path.join(self.dir, "%s-%d.jpg" % (cover_id, n))
         if os.path.isfile(path):
             try:
@@ -225,16 +235,70 @@ def credits_of(t):
     return out
 
 
+def _portrait(ar):
+    """The picture address of an artist/page answer (images.portrait = {hash, format}), or None."""
+    p = ((ar.get("images") or {}).get("portrait")) if isinstance(ar.get("images"), dict) else None
+    h = p.get("hash") if isinstance(p, dict) else None
+    return "https://static.qobuz.com/images/artists/covers/large/%s.jpg" % h if isinstance(h, str) and re.match(r"^[0-9a-f]{32}$", h) else None
+
+
 def artist_json(ar):
-    return {"id": ar.get("id"), "name": _name(ar), "picture": cover_path(image_of(ar), 320)}
+    return {"id": ar.get("id"), "name": _name(ar), "picture": cover_path(image_of(ar) or _portrait(ar), 320)}
 
 
 def playlist_json(p):
-    imgs = p.get("images300") or p.get("images150") or p.get("images") or []
+    imgs = p.get("images300") or p.get("images150") or p.get("images") or (p.get("image") or {}).get("covers") or []
     cover = cover_path(imgs[0], 320) if imgs and isinstance(imgs[0], str) else None
     owner = (p.get("owner") or {}).get("name")
     return {"id": str(p.get("id")), "title": p.get("name") or "", "tracks": p.get("tracks_count"),
             "duration": p.get("duration"), "cover": cover, "creator": owner}
+
+
+def release_json(a):
+    """album_json for an album of any list: the album/* shape, or the newer one of discover/* and artist/getReleasesList
+    (artists[], dates{}, audio_info{}, rights{}, track_count / tracks_count)."""
+    if "audio_info" not in a and "rights" not in a:
+        return album_json(a)
+    ai, dates = a.get("audio_info") or {}, a.get("dates") or {}
+    artists = [x for x in (a.get("artists") or []) if isinstance(x, dict)]
+    who = artists[0] if artists else (a.get("artist") or {})
+    date = dates.get("original") or dates.get("stream")
+    title, version = a.get("title") or "", a.get("version")
+    if version and version.casefold() not in title.casefold():
+        title += " (%s)" % version
+    out = {"id": str(a.get("id")), "title": title, "artist": _name(who), "artistId": who.get("id"),
+           "year": int(str(date or "0")[:4] or 0) or None, "date": date,
+           "tracks": a.get("track_count", a.get("tracks_count")), "duration": a.get("duration"), "quality": quality_of(a),
+           "atmos": False, "cover": cover_path(image_of(a), 320), "explicit": bool(a.get("parental_warning")),
+           "type": a.get("release_type") or "album"}
+    if ai.get("maximum_bit_depth") and ai.get("maximum_sampling_rate"):
+        out["format"] = {"bits": int(ai["maximum_bit_depth"]), "rate": int(round(float(ai["maximum_sampling_rate"]) * 1000))}
+    awards = [x.get("name") for x in (a.get("awards") or []) if isinstance(x, dict) and x.get("name")]
+    if awards:
+        out["awards"] = awards[:2]
+    return out
+
+
+def tags_of(p, lang="en"):
+    """[{slug, name}] of a playlist: discover/* gives {slug, name}, playlist/* gives {slug, name_json: '{"fr": ..., "en": ...}'}."""
+    out = []
+    for t in (p.get("tags") or []):
+        if not isinstance(t, dict) or not t.get("slug"):
+            continue
+        name = t.get("name")
+        if not name:
+            try:
+                names = json.loads(t.get("name_json") or "{}")
+            except ValueError:
+                names = {}
+            name = (names.get(lang) or names.get("en") or names.get("fr")) if isinstance(names, dict) else None
+        if name:
+            out.append({"slug": str(t["slug"]), "name": str(name)})
+    return out
+
+
+def playlist_card(p, lang="en"):
+    return playlist_json(p) | {"tags": tags_of(p, lang)[:3]}
 
 
 def album_detail(a):
@@ -586,12 +650,15 @@ class QobuzCatalog:
     def artist(self, artist_id):
         artist_id = str(int(artist_id))
         def build():
-            raw = self.client.get("artist/page", {"artist_id": artist_id})
+            raw = self._artist_raw(artist_id)
             bio = _plain(((raw.get("biography") or {}).get("content")))
             top = [track_json(t) for t in (raw.get("top_tracks") or []) if isinstance(t, dict)]
             return artist_json(raw) | {"bio": bio, "top": top,
                                        "similar": [artist_json(a) for a in ((raw.get("similar_artists") or {}).get("items") or []) if isinstance(a, dict)]}
         return self.cached("artist:" + artist_id, self.PAGE_TTL, build)
+
+    def _artist_raw(self, artist_id):
+        return self.cached("artistraw:" + artist_id, self.PAGE_TTL, lambda: self.client.get("artist/page", {"artist_id": artist_id}))
 
     def playlist(self, playlist_id):
         playlist_id = str(int(playlist_id))
@@ -605,6 +672,203 @@ class QobuzCatalog:
         """One track by id (track/get): used to build a play queue of loose tracks, as the Tidal tab's `track` does."""
         track_id = str(int(track_id))
         return self.cached("track:" + track_id, self.PAGE_TTL, lambda: track_json(self.client.get("track/get", {"track_id": track_id})))
+
+
+    # ------------------------------------------------------------------ the home views (Home / Our picks / For you)
+    # What really answers (see notes/qobuz-home.md): discover/index gives the editorial shelves in ONE call; the personal ones
+    # are built from the followed artists (favorite/getUserFavorites), artist/getReleasesList, artist/getSimilarArtists and
+    # artist/page. A shelf that is refused or empty is simply left out. There is no weekly mix / recommendation service
+    # (discover/weekly, discover/recommendations answer 503), so there is no such shelf.
+    INDEX_TTL, SIMILAR_LIMIT, RELEASE_ARTISTS, RELEASES_EACH, FOLLOW_MAX = 600, 12, 5, 3, 16
+    # shelf -> (discover/index container, fallback call, where its items are in the fallback's answer)
+    SOURCES = {
+        "new": ("new_releases", "album/getFeatured", {"type": "new-releases", "limit": 20, "offset": 0}, "albums.items"),
+        "ideal": ("ideal_discography", "album/getFeatured", {"type": "ideal-discography", "limit": 20, "offset": 0}, "albums.items"),
+        "qobuzissims": ("qobuzissims", "album/getFeatured", {"type": "qobuzissims", "limit": 20, "offset": 0}, "albums.items"),
+        "press": ("press_awards", "album/getFeatured", {"type": "press-awards", "limit": 20, "offset": 0}, "albums.items"),
+        "top": ("most_streamed", "album/getFeatured", {"type": "most-streamed", "limit": 20, "offset": 0}, "albums.items"),
+        "aotw": ("album_of_the_week", "discover/albumOfTheWeek", {"limit": 10}, "items"),
+        "playlists": ("playlists", "playlist/getFeatured", {"type": "editor-picks", "limit": 20, "offset": 0}, "playlists.items"),
+        "tags": ("playlists_tags", "playlist/getTags", {}, "tags"),
+    }
+    # "Voir tout": key -> (method, fixed params, where the items are, where the total is)
+    MORE = {
+        "new": ("album/getFeatured", {"type": "new-releases"}, "albums"), "ideal": ("album/getFeatured", {"type": "ideal-discography"}, "albums"),
+        "qobuzissims": ("album/getFeatured", {"type": "qobuzissims"}, "albums"), "press": ("album/getFeatured", {"type": "press-awards"}, "albums"),
+        "top": ("album/getFeatured", {"type": "most-streamed"}, "albums"), "aotw": ("discover/albumOfTheWeek", {}, None),
+        "playlists": ("playlist/getFeatured", {"type": "editor-picks"}, "playlists"),
+    }
+
+    def _index(self):
+        return self.cached("index", self.INDEX_TTL, lambda: (self.client.get("discover/index", {"limit": 10}).get("containers") or {}))
+
+    @staticmethod
+    def _dig(raw, path):
+        for part in path.split("."):
+            raw = raw.get(part) if isinstance(raw, dict) else None
+        return [x for x in (raw or []) if isinstance(x, dict)]
+
+    @staticmethod
+    def _fatal(ex):
+        return ex.code in ("qobuz_not_connected", "qobuz_login_required", "qobuz_paused")
+
+    def _source(self, key):
+        """The raw items of an editorial shelf: from discover/index, else from the older call that gives the same thing."""
+        container, method, params, path = self.SOURCES[key]
+        try:
+            got = self._dig(self._index().get(container) or {}, "data.items")
+            if got:
+                return got
+        except QobuzError as ex:
+            if self._fatal(ex):
+                raise
+        def build():
+            try:
+                return self._dig(self.client.get(method, params), path)
+            except QobuzError as ex:
+                if self._fatal(ex):
+                    raise
+                return []
+        return self.cached("src:" + key, self.INDEX_TTL, build)
+
+    def _fav_artists(self):
+        """[{id, name, picture, albums}] the followed artists, the most recently followed first (at most 30)."""
+        def build():
+            raw = self.client.get("favorite/getUserFavorites", {"type": "artists", "limit": 30, "offset": 0}, signed="auto")
+            items = [x for x in (((raw.get("artists") or {}).get("items")) or []) if isinstance(x, dict) and x.get("id")]
+            items.sort(key=lambda x: -(x.get("favorited_at") or 0))
+            return [artist_json(x) | {"albums": x.get("albums_count")} for x in items]
+        return self.cached("favartists", self.FAV_TTL, build)
+
+    def _releases(self, artist_id):
+        def build():
+            raw = self.client.get("artist/getReleasesList", {"artist_id": artist_id, "release_type": "album", "limit": self.RELEASES_EACH, "offset": 0})
+            return [release_json(x) for x in (raw.get("items") or []) if isinstance(x, dict)]
+        return self.cached("rel:%s" % artist_id, self.PAGE_TTL, build)
+
+    def shelves(self, part, lang="en"):
+        """{shelves: [...]} of one home part: home | picks | releases | follow | foryou. A shelf is
+        {key, kind: albums|playlists|tags|artists|feature, items, more?, seed?}; the empty or refused ones are not in the list."""
+        if part not in ("home", "picks", "releases", "follow", "foryou"):
+            raise ValueError("bad_request")
+        lang = "fr" if lang == "fr" else "en"
+        def build():
+            out = []
+            for make in getattr(self, "_part_" + part)(lang):
+                try:
+                    shelf = make()
+                except QobuzError as ex:
+                    if self._fatal(ex):
+                        raise
+                    self.client.log("qobuz shelf left out:", part, ex.code)
+                    continue
+                if shelf and shelf.get("items"):
+                    out.append(shelf)
+            return {"shelves": out}
+        return self.cached("shelves:%s:%s" % (part, lang), self.HOME_TTL, build)
+
+    def _albums(self, key, kind="albums", limit=20):
+        return lambda lang: {"key": key, "kind": kind, "more": key, "items": [release_json(a) for a in self._source(key)[:limit]]}
+
+    def _part_home(self, lang):
+        def playlists():
+            return {"key": "playlists", "kind": "playlists", "more": "playlists", "items": [playlist_card(p, lang) for p in self._source("playlists")[:20]]}
+        def tags():
+            items = []
+            for t in self._source("tags"):
+                if t.get("is_discover") in ("false", False):
+                    continue
+                name = t.get("name") or (tags_of({"tags": [t]}, lang) or [{}])[0].get("name")
+                if t.get("slug") and name:
+                    items.append({"slug": str(t["slug"]), "name": str(name)})
+            return {"key": "tags", "kind": "tags", "items": items[:16]}
+        return [lambda: self._albums("new")(lang), playlists, lambda: self._albums("ideal")(lang), tags]
+
+    def _part_picks(self, lang):
+        def aotw():
+            items = [release_json(a) for a in self._source("aotw")[:10]]
+            return {"key": "aotw", "kind": "feature", "more": "aotw", "items": items}
+        return [aotw, lambda: self._albums("qobuzissims")(lang), lambda: self._albums("press")(lang), lambda: self._albums("top")(lang)]
+
+    def _part_releases(self, lang):
+        def releases():
+            found, seen = [], set()
+            for ar in self._fav_artists()[:self.RELEASE_ARTISTS]:
+                for a in self._releases(ar["id"]):
+                    if a["id"] not in seen:
+                        seen.add(a["id"])
+                        found.append(a)
+            found.sort(key=lambda a: a.get("date") or "", reverse=True)
+            return {"key": "releases", "kind": "albums", "items": found[:20]}
+        return [releases]
+
+    def _similar_pool(self, seeds):
+        pool, seen = [], set()
+        for sd in seeds:
+            for a in self.similar_artists(sd["id"], self.SIMILAR_LIMIT):
+                if a["id"] not in seen:
+                    seen.add(a["id"])
+                    pool.append(a)
+        return pool
+
+    def _part_follow(self, lang):
+        def follow():
+            favs = self._fav_artists()
+            mine = {str(a["id"]) for a in favs}
+            pool = [a for a in self._similar_pool(favs[:2]) if str(a["id"]) not in mine]
+            return {"key": "follow", "kind": "artists", "items": pool[:self.FOLLOW_MAX]}
+        return [follow]
+
+    def _part_foryou(self, lang):
+        def similar():
+            favs = self._fav_artists()
+            if not favs:
+                return None
+            return {"key": "similar", "kind": "artists", "more": "similar:%s" % favs[0]["id"], "seed": {"id": favs[0]["id"], "name": favs[0]["name"], "picture": favs[0]["picture"]},
+                    "items": self.similar_artists(favs[0]["id"], self.SIMILAR_LIMIT)}
+        def because():
+            favs = self._fav_artists()
+            if not favs:
+                return None
+            seed = favs[1] if len(favs) > 1 else favs[0]
+            raw = self._artist_raw(str(int(seed["id"])))
+            albums = []
+            for grp in (raw.get("releases") or []):
+                if isinstance(grp, dict) and grp.get("type") == "album":
+                    albums = [release_json(x) for x in (grp.get("items") or []) if isinstance(x, dict)]
+                    break
+            return {"key": "because", "kind": "albums", "seed": {"id": seed["id"], "name": seed["name"], "picture": seed["picture"]}, "items": albums[:12]}
+        return [similar, because]
+
+    def more(self, key, offset=0, limit=30, tag=None, lang="en"):
+        """One page of a 'Voir tout': {items, total (None when Qobuz gives only has_more), kind}."""
+        offset, limit = max(0, int(offset)), max(1, min(50, int(limit)))
+        lang = "fr" if lang == "fr" else "en"
+        if key.startswith("similar:"):
+            aid = str(int(key.split(":", 1)[1]))
+            def build():
+                raw = self.client.get("artist/getSimilarArtists", {"artist_id": aid, "limit": limit, "offset": offset})
+                node = raw.get("artists") or {}
+                return {"kind": "artists", "items": [artist_json(a) for a in (node.get("items") or []) if isinstance(a, dict) and a.get("id")], "total": node.get("total")}
+            return self.cached("more:%s:%d:%d" % (key, offset, limit), self.PAGE_TTL, build)
+        if key not in self.MORE:
+            raise ValueError("bad_request")
+        method, fixed, node = self.MORE[key]
+        if tag is not None and not re.match(r"^[a-z0-9_-]{1,40}$", tag or ""):
+            raise ValueError("bad_request")
+        def build():
+            params = dict(fixed, limit=limit, offset=offset)
+            if tag and key == "playlists":
+                params["tags"] = tag
+            raw = self.client.get(method, params)
+            box = raw.get(node) if node else raw
+            box = box if isinstance(box, dict) else {}
+            items = [x for x in (box.get("items") or []) if isinstance(x, dict)]
+            total = box.get("total")
+            if key == "playlists":
+                return {"kind": "playlists", "items": [playlist_card(p, lang) for p in items], "total": total}
+            return {"kind": "albums", "items": [release_json(a) for a in items], "total": total, "has_more": bool(box.get("has_more"))}
+        return self.cached("more:%s:%s:%d:%d:%s" % (key, tag, offset, limit, lang), self.PAGE_TTL, build)
 
     # ------------------------------------------------------------------ radios
     # Qobuz has no radio of its own. What exists (checked against a real account, see notes/qobuz-radio.md):
@@ -780,7 +1044,7 @@ class QobuzCatalog:
             raise ValueError("bad_id")
         self.client.post_form("favorite/create" if on else "favorite/delete", {kind + "_ids": item_id})
         with self.lock:
-            for key in [k for k in self.cache if k.startswith(("fav:", "fav-ids", "home"))]:
+            for key in [k for k in self.cache if k.startswith(("fav:", "fav-ids", "home", "favartists", "shelves:"))]:
                 del self.cache[key]
         return {"ok": True, "kind": kind, "id": item_id, "favorite": bool(on)}
 
