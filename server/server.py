@@ -11839,12 +11839,17 @@ class TidalCache:
                         used += os.path.getsize(os.path.join(root, name))
                     except OSError:
                         pass
+            # one probe file per call and thread: two requests testing at the same moment used to share one name, the
+            # second remove() then failed and the folder was reported as not writable for a minute (or longer)
+            probe = os.path.join(self.dir, ".oppo-music-write-test-%d-%d" % (os.getpid(), threading.get_ident()))
             try:
-                probe = os.path.join(self.dir, ".oppo-music-write-test")
                 with open(probe, "w"):
                     pass
-                os.remove(probe)
                 writable = True
+            except OSError:
+                pass
+            try:
+                os.remove(probe)
             except OSError:
                 pass
         self.known = {"dir": self.dir, "nfs": self.nfs, "used_bytes": used, "cap_bytes": self.cap, "writable": writable,
