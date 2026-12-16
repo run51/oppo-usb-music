@@ -133,13 +133,24 @@ Memory: a DST SACD conversion keeps about 100 MB in flight; at most 2 run at onc
 
 ### On a Synology
 
-A package for DSM 7 (no Container Manager needed), attached to each release (`oppo-usb-music-<version>.spk`).
+A package for DSM 7 (no Container Manager needed). Add our package source once, and Package Center installs it and
+offers each new version like any other package.
 
-1. **Python 3.11**: add the [SynoCommunity](https://synocommunity.com) package source (Package Center › Settings ›
-   Package Sources: `https://packages.synocommunity.com`). The Package Center installs its "Python 3.11" with the app.
-2. **Package Center › Manual Install**: the `.spk`. DSM warns that the publisher is not verified (the package is not
-   signed by Synology): confirm. The one question: your music's shared folder, as File Station shows it in Properties
-   (for example `/volume1/music`).
+1. **Package sources** (Package Center › Settings › Package Sources › Add):
+   - ours, `https://run51.github.io/synology-packages/index.json` (it holds all our Synology packages: this app and the
+     [Emby OPPO plugin](https://github.com/run51/emby-oppo-remote));
+   - [SynoCommunity](https://synocommunity.com), `https://packages.synocommunity.com`, for "Python 3.11", which the
+     Package Center installs with the app.
+
+   Then Package Center › Settings › General › **Trust Level: Any publisher** (our package is not signed by Synology,
+   so Package Center hides it otherwise).
+2. **Package Center › Community › OPPO USB Music › Install**. DSM warns that the publisher is not verified: confirm.
+   The one question: your music's shared folder, as File Station shows it in Properties (for example `/volume1/music`).
+
+   Without our package source, the `.spk` attached to each release (`oppo-usb-music-<version>.spk`) installs the same
+   way with **Package Center › Manual Install**, but Package Center then never offers its updates (it does not know
+   where it came from). Add the source at any time: it recognises the package already installed and offers the next
+   versions. The app's own **Settings › Updates** works either way.
 3. **Let the app read your music**: DSM 7 gives a package no shared folder by itself. Control Panel › Shared Folder ›
    your music folder › Edit › Permissions › in the list at the top, **System internal user** › `oppo-usb-music`:
    **Read only**. Until then the library says so; the albums appear by themselves once it can read them.
