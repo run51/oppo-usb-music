@@ -1,35 +1,50 @@
 # OPPO USB Music
 
 **Your OPPO UDP-205 as the DAC of a Roon-like music system.** A small USB player (a Raspberry Pi or a mini PC) plays
-your library, SACD disc images included, Tidal and internet radio straight into the OPPO's USB DAC input, in stereo
-and multichannel, DSD native. A web app, on your phone, tablet or computer, browses everything, shows the whole signal
-path down to the OPPO's DAC, and drives the OPPO, the amplifier and the volume.
+your library, SACD disc images included, Tidal, Qobuz and internet radio straight into the OPPO's USB DAC input, in
+stereo and multichannel, DSD native. A web app, on your phone, tablet or computer, browses everything, shows the whole
+signal path down to the OPPO's DAC, and drives the OPPO, the amplifier and the volume. The OPPO's own screen gets a
+music page too, and an Android app takes the library with you, to the car included.
 
 ![Now playing: a SACD disc image, DSD64 5.1, native from the USB player to the OPPO's DAC](docs/screenshots/desktop-now-playing.jpg)
 
+*Every screenshot below is made from sample data: a made-up library, generated covers and made-up services.*
+
 ## What it does
 
-- **Your library, the way it deserves.** FLAC, DSF/DFF, WAV, ALAC, AIFF… and **SACD disc images (ISO) played as they
-  are**: DSD sent natively to the OPPO, DST decoded losslessly, the multichannel or the stereo area of hybrid discs at
-  a tap. Multichannel FLAC up to 7.1. Covers, credits, biographies, "appears on", dynamic range (DR) of every track,
-  genres, and filters by format, channels, decade, DR or label.
+- **Your library, the way it deserves.** FLAC, DSF/DFF, WAV, ALAC, AIFF, WavPack… and **SACD disc images (ISO) played
+  as they are**: DSD sent natively to the OPPO, DST decoded losslessly, the multichannel or the stereo area of hybrid
+  discs at a tap. Multichannel FLAC up to 7.1, hi-res and DXD marked on the covers. Covers, credits, biographies,
+  "appears on", dynamic range (DR) of every track, genres, filters by format, channels, decade, DR or label, and **smart
+  lists** (saved rules such as "never played", "added this month" or "DR 12 and up").
+- **A new look.** The Onest font, calm translucent panels over the blurred cover, a floating tab bar on phones and a
+  side panel on computers; the page takes its colours (backdrop and accent) from the cover of what plays, or of the
+  album or artist page you are on. The home page shows what plays, the library and your recent albums.
 - **The signal path, honestly.** From the file to the USB player, the OPPO's USB receiver and DAC (ES9038PRO), and the
   amplifier's decoding: native, converted (and how), or muted, as it really happens.
-- **Tidal** with your own account: mixes, new releases of your artists, favourites, search; hi-res FLAC played by the
-  USB player.
-- **Qobuz** with your own account (personal use, unofficial: Qobuz has no public programme for individuals): search,
-  albums, artists, playlists, favourites, radios, hi-res FLAC played by the USB player. You sign in once in your
-  browser on Qobuz's own page; the server keeps only the token.
+- **Tidal** with your own account: a home of its own (*For you* with your mixes, daily discovery and recent plays, and
+  *Staff picks*), a search that opens on genres, moods and decades, your *Collection* (albums, artists, tracks,
+  playlists, mixes), new releases of your artists; hi-res FLAC played by the USB player.
+- **Qobuz** with your own account (personal use, unofficial: Qobuz has no public programme for individuals): a tab with
+  *Home* (new releases, playlists, the ideal discography, artists to follow), *Our picks* (album of the week,
+  Qobuzissimes, press awards) and *For you* (built from what you listen to), search, albums, artists, playlists,
+  favourites, radios, hi-res FLAC played by the USB player. You sign in once in your browser on Qobuz's own page; the
+  server keeps only the token.
 - **Internet radio**: the Radio Browser directory plus a checked list of lossless stations (FLAC, up to 24-bit), your
   favourites first.
 - **Endless play and radios** from a track, an album or an artist, built from your own library first, learning which
   artists go together from Tidal (and ListenBrainz) in the background.
 - **DSP** on the USB player: parametric EQ and upsampling in the source's own family (44.1 kHz to 176.4, 48 to 192),
   with CamillaDSP. DSD always stays native, untouched.
-- **Volume, power and the OPPO**: the volume of a Denon amplifier (RS-232 or IP) or the OPPO's own; the whole chain on
-  or off in one tap; Pure Audio; the OPPO's remote.
-- **Phones**: the Android app adds lock-screen controls and the phone's **volume keys**. Optional AirPlay, Spotify
-  Connect and UPnP renderers on the USB player play through the same chain.
+- **Volume, power and the OPPO**: the volume of a Denon amplifier (RS-232 or IP) or the OPPO's own; the amplifier
+  goes to its stereo or multichannel input as soon as an album starts; the whole chain on or off in one tap; Pure
+  Audio; the OPPO's remote.
+- **Phones**: the Android app adds lock-screen controls, the phone's **volume keys** and gapless playback. Optional
+  AirPlay, Spotify Connect and UPnP renderers on the USB player play through the same chain.
+- **Away from home** (remote access, see below): the app plays your library and your radio stations on the phone, with
+  the quality you choose for Wi-Fi and for mobile data, and keeps albums downloaded for when there is no network.
+- **On the TV**: with the OPPO's player patch, a *OPPO Music* page on the OPPO's own screen (home, library, Tidal, radios,
+  search, what plays, the signal chain) and a full-screen player with an optional live spectrum.
 - **In the car, with Android Auto** (Android app): your music on the phone, never the OPPO at home. Tabs *Home*,
   *Downloaded*, *Library* and *Radio stations*, a playback screen with the cover, progress, previous / next, a heart
   and "Radio from this track", and voice ("Hey Google, play <artist> on OPPO USB Music"). Checked in a car on one
@@ -56,7 +71,8 @@ path down to the OPPO's DAC, and drives the OPPO, the amplifier and the volume.
 
   No terminal, almost nothing to type. The Android app finds the server by itself too.
 - **Keeps itself up to date.** The app, the USB player and the OPPO's patch update with one button (the patch even by
-  itself, at the OPPO's start). The Android app tells you with a notification when a new version is out.
+  itself, at the OPPO's start), and Settings says when a newer USB DAC firmware is available. The Android app tells
+  you with a notification when a new version is out.
 - **Nothing of the music lost at the start.** The OPPO keeps its outputs muted for about 3.5 s when a USB stream
   starts: the USB player plays a few seconds of silence first, so the music starts at its very beginning. A pause keeps
   the stream open: playing again is immediate.
@@ -68,8 +84,8 @@ path down to the OPPO's DAC, and drives the OPPO, the amplifier and the volume.
  NAS / server (Docker)               USB player (Raspberry Pi 4/5, mini PC…)       OPPO UDP-205
  ┌─────────────────────────┐ network ┌───────────────────────────────┐   USB    ┌──────────────────────┐
  │ OPPO USB Music server   │───────▶ │ MPD (SACD build), CamillaDSP  │────────▶ │ USB DAC 7.1 firmware │──▶ amplifier
- │ library, web app, Tidal │         │ agent; AirPlay, Spotify, UPnP │          │ ES9038PRO DAC        │   (7.1 analog
- │ radio, control          │         │ reads the music, read only    │          │                      │    or XLR)
+ │ library, web app,       │         │ agent; AirPlay, Spotify, UPnP │          │ ES9038PRO DAC        │   (7.1 analog
+ │ Tidal, Qobuz, radio     │         │ reads the music, read only    │          │                      │    or XLR)
  └─────────────────────────┘         └───────────────────────────────┘          └──────────────────────┘
         ▲ web app (phone, tablet, computer) and Android app
 ```
@@ -163,26 +179,34 @@ the albums' dynamic range.
 
 ## Screenshots
 
+The page takes its colours from the cover of what plays (or of the album or artist page you are on), so the tint changes
+from one screenshot to the next: here every screenshot plays a different sample album, and the TV renderings follow the
+same rule.
+
+On a computer:
+
 | | |
 |---|---|
-| ![Home](docs/screenshots/desktop-home.jpg) | ![SACD album](docs/screenshots/desktop-album-sacd.jpg) |
-| ![Library](docs/screenshots/desktop-library.jpg) | ![Artist](docs/screenshots/desktop-artist.jpg) |
-| ![Tidal](docs/screenshots/desktop-tidal.jpg) | ![Radio](docs/screenshots/desktop-radio.jpg) |
+| ![Home](docs/screenshots/desktop-home.jpg) | ![Now playing, with the signal chain](docs/screenshots/desktop-now-playing.jpg) |
+| ![Library](docs/screenshots/desktop-library.jpg) | ![SACD album](docs/screenshots/desktop-album-sacd.jpg) |
+| ![Artist](docs/screenshots/desktop-artist.jpg) | ![Equalizer](docs/screenshots/desktop-equalizer.jpg) |
+| ![Tidal: For you](docs/screenshots/desktop-tidal.jpg) | ![Qobuz: Home](docs/screenshots/desktop-qobuz.jpg) |
+| ![Qobuz: For you](docs/screenshots/desktop-qobuz-foryou.jpg) | ![Radio](docs/screenshots/desktop-radio.jpg) |
 
 On a phone:
 
 | | | | |
 |---|---|---|---|
 | ![Home](docs/screenshots/phone-home.jpg) | ![Now playing](docs/screenshots/phone-now-playing.jpg) | ![Signal path](docs/screenshots/phone-signal-chain.jpg) | ![SACD album](docs/screenshots/phone-album-sacd.jpg) |
-| ![Library](docs/screenshots/phone-library.jpg) | ![Radio](docs/screenshots/phone-radio.jpg) | ![Remote](docs/screenshots/phone-remote.jpg) | ![Equalizer](docs/screenshots/phone-equalizer.jpg) |
+| ![Library](docs/screenshots/phone-library.jpg) | ![Tidal](docs/screenshots/phone-tidal.jpg) | ![Qobuz](docs/screenshots/phone-qobuz.jpg) | ![Radio](docs/screenshots/phone-radio.jpg) |
+| ![Remote](docs/screenshots/phone-remote.jpg) | ![Equalizer](docs/screenshots/phone-equalizer.jpg) | ![Settings, General: language and updates](docs/screenshots/phone-update.jpg) | |
 
-Away from home (remote access, here on mobile data: the player page with its four-box signal chain and *Converted* badge, the
-queue button, the radio with genres and *Explore*, and the mini-player whose cover is a disc that turns while the music plays;
-simulated data):
+Away from home (remote access, here on mobile data: the player page with its four-box signal chain and *Converted* badge,
+the radio, and the album page under the mini-player whose cover is a disc that turns while the music plays):
 
 | | | |
 |---|---|---|
-| ![Away from home: now playing, signal chain, Remote 4G pill](docs/screenshots/phone-remote-now.jpg) | ![Away from home: radio with genres and Explore](docs/screenshots/phone-remote-radio.jpg) | ![Album page with the mini-player disc](docs/screenshots/phone-mini-disc.jpg) |
+| ![Away from home: now playing, signal chain, Remote 4G pill](docs/screenshots/phone-remote-now.jpg) | ![Away from home: radio](docs/screenshots/phone-remote-radio.jpg) | ![Album page with the mini-player disc](docs/screenshots/phone-mini-disc.jpg) |
 
 On the TV, the OPPO's own page (player patch 1.5: the *OPPO Music* tile of the player's Home menu; renderings of the
 scenes the player draws):
@@ -197,24 +221,24 @@ without a key), in three looks on the yellow key. With player patch 1.5.22, a Ra
 [spectrum install](docs/spectrum-install.md), live level bars follow the music (off by default).
 
 The three looks (D, C and G) with the spectrum frozen in the picture (renderings of the scene the player draws, made-up
-levels, a generated cover; the live bars need player patch 1.5.22 and MPD on the Raspberry Pi):
+levels, generated covers; the live bars need player patch 1.5.22 and MPD on the Raspberry Pi):
 
 | | | |
 |---|---|---|
 | ![Full-screen player, look D](docs/screenshots/tv-fullscreen-d.jpg) | ![Full-screen player, look C](docs/screenshots/tv-fullscreen-c.jpg) | ![Full-screen player, look G](docs/screenshots/tv-fullscreen-g.jpg) |
 
-The first setup: the assistant, the OPPO's player patch installed from the app, its USB DAC firmware written through
-the Pi, the test of the 8 channels:
+The first setup, in seven steps (the assistant is played here on made-up answers): the welcome page, the OPPO and its
+player patch, the USB DAC firmware written through the Pi, the test of the 8 channels:
 
 | | | | |
 |---|---|---|---|
 | ![Welcome](docs/screenshots/phone-setup-welcome.jpg) | ![The OPPO and its player patch](docs/screenshots/phone-setup-oppo.jpg) | ![Writing the USB DAC firmware](docs/screenshots/phone-setup-firmware.jpg) | ![Test of the 8 channels](docs/screenshots/phone-setup-channels.jpg) |
 
-Installing the USB player from the app, and updates:
+Installing the USB player from the app (made-up network and Pi):
 
-| | | | |
-|---|---|---|---|
-| ![Finding the Pi](docs/screenshots/phone-install-find.jpg) | ![Checks, music share, renderers](docs/screenshots/phone-install-setup.jpg) | ![Installing](docs/screenshots/phone-install-progress.jpg) | ![Updates](docs/screenshots/phone-update.jpg) |
+| | | |
+|---|---|---|
+| ![Finding the Pi](docs/screenshots/phone-install-find.jpg) | ![Checks, music share, renderers](docs/screenshots/phone-install-setup.jpg) | ![Installing](docs/screenshots/phone-install-progress.jpg) |
 
 ## Credits
 
