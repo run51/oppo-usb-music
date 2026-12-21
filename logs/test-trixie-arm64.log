@@ -1,0 +1,7 @@
+installed: mpd-sacd-oppo 0.25+oppo.11bb8bf685~trixie, 1936 kB
+Music Player Daemon 0.25 (4dd6e883d+)
+plugins: sacdiso dvdaiso dsdiff dsf flac ffmpeg alsa
+running: mpd version: 0.25.0
+database update: ok
+clean stop: ok
+TEST-OK
