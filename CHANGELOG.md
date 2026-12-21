@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.39 — 2026-12-21
+
+Fix for the USB player (Raspberry Pi) installer.
+
+- **The live spectrum on the TV player survives an update of the USB player.** The installer (`player/install.sh`) rewrote
+  `mpd.conf` from its template at every run, which removed the `spectrum` output that `player/spectrum/install.sh` adds:
+  after an update of the Pi the TV full-screen player's spectrum analyser stopped (the server logged "MPD has no output
+  named 'spectrum'"). The installer now puts the block back, and the installer test in CI runs it twice to check.
+  A Pi already updated needs `player/spectrum/install.sh` run once more.
+
 ## 1.0.38 — 2026-12-13
 
 Qobuz and Tidal get a much richer home, with the sign-ins and searches that go with it. (Version 1.0.37 was never published: its work is in this release.)
