@@ -22,4 +22,10 @@ dpkg-query -W -f='mpd-sacd-oppo ${Version}\n' mpd-sacd-oppo
 for b in /usr/local/bin/mpd /usr/local/bin/camilladsp /usr/bin/shairport-sync /usr/bin/librespot /usr/bin/upmpdcli; do
   [ -x "$b" ] || { echo "missing: $b"; exit 1; }
 done
+# an update (install.sh run again) must keep the live-spectrum output that player/spectrum/install.sh added to mpd.conf
+{ echo; cat /src/player/spectrum/mpd-spectrum.conf; } >>/usr/local/etc/mpd.conf
+MPD_PKG_URL=http://127.0.0.1:8000 /src/player/install.sh --server http://127.0.0.1:9 \
+  --music nfs://127.0.0.1/music --airplay --spotify --upnp --yes
+grep -q 'name[[:space:]]*"spectrum"' /usr/local/etc/mpd.conf || { echo "an update removed the spectrum output of mpd.conf"; exit 1; }
+[ "$(grep -c '^# >>> oppo-spectrum' /usr/local/etc/mpd.conf)" = 1 ] || { echo "the spectrum block is there more than once"; exit 1; }
 echo INSTALLER-OK

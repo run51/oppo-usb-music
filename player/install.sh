@@ -217,6 +217,12 @@ else
   if [ -n "$TMP" ]; then rm -rf "$TMP"; fi
 fi
 install -d /usr/local/etc
+# The live-spectrum output (player/spectrum/install.sh) lives in mpd.conf between two markers: an update that rewrites
+# the file from the template must put it back, else the TV player's spectrum analyser stops (MPD has no 'spectrum' output).
+SPECTRUM_BLOCK=""
+if [ -f /usr/local/etc/mpd.conf ] && grep -q '^# >>> oppo-spectrum' /usr/local/etc/mpd.conf; then
+  SPECTRUM_BLOCK=$(sed -n '/^# >>> oppo-spectrum/,/^# <<< oppo-spectrum/p' /usr/local/etc/mpd.conf)
+fi
 install -m 644 "$HERE/mpd.conf" /usr/local/etc/mpd.conf
 if [ "$DSP" = 1 ]; then
   cat >>/usr/local/etc/mpd.conf <<'EOF'
@@ -237,6 +243,10 @@ audio_output {
     enabled         "no"
 }
 EOF
+fi
+if [ -n "$SPECTRUM_BLOCK" ]; then
+  printf '\n%s\n' "$SPECTRUM_BLOCK" >>/usr/local/etc/mpd.conf
+  info "kept the live-spectrum output of mpd.conf"
 fi
 sed "s/^User=.*/User=$MPD_USER/" "$HERE/mpd.service" >/etc/systemd/system/mpd.service
 systemctl disable --now mpd.socket >/dev/null 2>&1 || true
